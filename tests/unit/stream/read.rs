@@ -282,7 +282,7 @@ fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
         let receive = scope.spawn(move || {
             // RIC=1, Base=0, post-Base index 0: this would wait for an insert.
             let payload = Bytes::from_static(&[0x02, 0x80, 0x10]);
-            let mut decoding = Box::pin(receiving.decode(&receiving_qpack, payload));
+            let mut decoding = std::pin::pin!(receiving.decode(&receiving_qpack, payload));
             receiving_headers_read.wait();
             receiving_resume_decode.wait();
             let mut cx = Context::from_waker(futures::task::noop_waker_ref());

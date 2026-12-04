@@ -25,8 +25,15 @@ pub(crate) use varint::be_varint;
 
 /// Local per-buffer budget for HTTP/3 frame payloads and QPACK literals/field sections.
 /// DATA and unknown frame payloads are streamed without this size limit.
+#[cfg(target_os = "espidf")]
+pub(crate) const MAX_BUFFERED_FRAME_PAYLOAD: usize = 4 * 1024;
+#[cfg(not(target_os = "espidf"))]
 pub(crate) const MAX_BUFFERED_FRAME_PAYLOAD: usize = 64 * 1024;
-// BufferReader DEFAULT_BUF_SIZE
+
+/// Maximum DATA chunk and receive body window.
+#[cfg(target_os = "espidf")]
+pub(crate) const MAX_DATA_CHUNK: usize = 2 * 1024;
+#[cfg(not(target_os = "espidf"))]
 pub(crate) const MAX_DATA_CHUNK: usize = 8 * 1024;
 
 pub(crate) use cancel_push::CancelPush;
