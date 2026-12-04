@@ -398,6 +398,12 @@ impl Settings {
 }
 
 impl Default for Settings {
+    #[cfg(target_os = "espidf")]
+    fn default() -> Self {
+        Self::new(2 * 1024, 0, 0).unwrap()
+    }
+
+    #[cfg(not(target_os = "espidf"))]
     fn default() -> Self {
         Self::new(64 * 1024, 4096, 16).unwrap()
     }

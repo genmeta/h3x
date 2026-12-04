@@ -29,6 +29,9 @@ use encoder::Encoder;
 pub(super) const MAX_PENDING_INSTRUCTION: usize = 16;
 
 /// Aggregate field bytes retained while waiting for dynamic-table insertions.
+#[cfg(target_os = "espidf")]
+const MAX_BLOCKED_FIELD_SECTION_BYTES: usize = 4 * 1024;
+#[cfg(not(target_os = "espidf"))]
 const MAX_BLOCKED_FIELD_SECTION_BYTES: usize = 64 * 1024;
 
 /// Local policy permitted by RFC 9204 section 7.1.3; not an RFC-mandated list.

@@ -33,6 +33,55 @@ fn configured(capacity: u64, blocked_streams: u64) -> (Encoder, Arc<Mutex<Vec<Ba
 }
 
 #[test]
+fn configured_capacity_respects_local_and_peer_limits() {
+    let local_capacity = if cfg!(target_os = "espidf") {
+        4 * 1024
+    } else {
+        64 * 1024
+    };
+    for peer_capacity in [0, 128, local_capacity, local_capacity + 1, VARINT_MAX] {
+        let (_, batches) = configured(peer_capacity, 1);
+        let capacity = peer_capacity.min(local_capacity);
+        let expected = if capacity == 0 {
+            vec![]
+        } else {
+            vec![vec![EncoderInstruction::SetDynamicTableCapacity(capacity)]]
+        };
+        assert_eq!(*batches.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn capped_capacity_preserves_peer_required_insert_count_range() {
+    let peer_capacity = 128 * 1024;
+    let (mut encoder, _) = configured(peer_capacity, 1);
+    encoder.on_instruction(|_| Ok(()));
+    // Reach the wrap boundary that a 64 KiB local table maximum would use.
+    let insert_count = 2 * (64 * 1024 / 32);
+    let mut wire = Bytes::new();
+    for count in 1..=insert_count {
+        wire = encoder
+            .encode(
+                0,
+                vec![Field {
+                    name: Bytes::from_static(b"x-limit"),
+                    value: Bytes::from(count.to_string()),
+                    never_index: false,
+                }],
+            )
+            .unwrap();
+        encoder.record_insert_written();
+        encoder
+            .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(0))
+            .unwrap();
+    }
+    let (_, prefix) =
+        crate::qpack::codec::field::be_field_section_prefix(&wire, peer_capacity, insert_count)
+            .unwrap();
+    assert_eq!(prefix.required_insert_count, insert_count);
+}
+
+#[test]
 fn dynamic_encoding_queues_each_instruction_form_and_accepts_feedback() {
     let (mut encoder, batches) = configured(256, 4);
     let first = encoder

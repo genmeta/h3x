@@ -345,7 +345,7 @@ fn local_goaway_freezes_acceptance_and_preserves_registered_streams() {
         let _rejected = insert(&streams, first + 8);
         let mut guard = streams.lock().unwrap();
         guard.accept(sid(first + 4)).unwrap();
-        let mut notification = Box::pin(guard.local_goaway());
+        let mut notification = std::pin::pin!(guard.local_goaway());
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         assert!(notification.as_mut().poll(&mut cx).is_pending());
         guard.goaway(&qpack()).unwrap();
@@ -363,7 +363,7 @@ fn local_goaway_freezes_acceptance_and_preserves_registered_streams() {
         assert!(guard.reads.contains_key(&(first + 4)));
         assert!(!guard.reads.contains_key(&(first + 8)));
         guard.goaway(&qpack()).unwrap();
-        let mut late = Box::pin(guard.local_goaway());
+        let mut late = std::pin::pin!(guard.local_goaway());
         assert_eq!(late.as_mut().poll(&mut cx), Poll::Ready(sid(first + 8)));
     }
 }
@@ -375,7 +375,7 @@ fn remote_goaway_blocks_opening_without_starting_local_drain() {
     let _rejected = insert(&streams, 4);
     let mut drain = streams.drain();
     let mut guard = streams.lock().unwrap();
-    let mut notification = Box::pin(guard.recv_goway());
+    let mut notification = std::pin::pin!(guard.recv_goway());
     let mut cx = Context::from_waker(futures::task::noop_waker_ref());
     assert!(notification.as_mut().poll(&mut cx).is_pending());
     guard.on_goaway(sid(4), qpack()).unwrap();

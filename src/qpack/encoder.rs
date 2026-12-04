@@ -70,7 +70,16 @@ mod tests;
 
 // Sending state and dynamic reference lifetime, RFC 9204 section 2.1.
 
+/// Local capacity budget, independent of the maximum advertised by the peer.
+#[cfg(target_os = "espidf")]
+const MAX_ENCODER_TABLE_CAPACITY: u64 = 4 * 1024;
+#[cfg(not(target_os = "espidf"))]
+const MAX_ENCODER_TABLE_CAPACITY: u64 = 64 * 1024;
+
 /// Budget for the estimated reference metadata retained until section ACKs arrive.
+#[cfg(target_os = "espidf")]
+const MAX_UNACKED_SECTION_METADATA_BYTES: usize = 4 * 1024;
+#[cfg(not(target_os = "espidf"))]
 const MAX_UNACKED_SECTION_METADATA_BYTES: usize = 64 * 1024;
 
 /// Connection-scoped encoder; contains no transport handles or async operations.
@@ -114,10 +123,10 @@ impl State {
     pub(super) fn configure(&mut self, peer: Settings, max_fields: u64) -> Result<()> {
         self.apply_peer_settings(peer)?;
         self.max_field_section_size = max_fields;
-        if peer.max_table_capacity != 0 {
-            self.queue_instruction(EncoderInstruction::SetDynamicTableCapacity(
-                peer.max_table_capacity,
-            ))?;
+        // Preserve the peer maximum for Required Insert Count arithmetic.
+        let capacity = peer.max_table_capacity.min(MAX_ENCODER_TABLE_CAPACITY);
+        if capacity != 0 {
+            self.queue_instruction(EncoderInstruction::SetDynamicTableCapacity(capacity))?;
         }
         Ok(())
     }

@@ -20,6 +20,9 @@ use crate::{
     qpack::Field,
 };
 
+#[cfg(target_os = "espidf")]
+const SEND_WINDOW_BYTES: usize = 4 * 1024;
+#[cfg(not(target_os = "espidf"))]
 const SEND_WINDOW_BYTES: usize = 64 * 1024;
 
 /// Application-owned write direction, sharing state with the connection registry.

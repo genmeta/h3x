@@ -15,6 +15,9 @@ use crate::{ErrorCode, Result};
 pub(crate) type Batch = Vec<DecoderInstruction>;
 // Bound actual instruction storage, rather than a small number of producer batches.
 // Half remains available for synchronous reset/Drop/GOAWAY cancellation.
+#[cfg(target_os = "espidf")]
+pub(super) const MAX_PENDING_FEEDBACK: usize = 4 * 1024 / size_of::<DecoderInstruction>();
+#[cfg(not(target_os = "espidf"))]
 pub(super) const MAX_PENDING_FEEDBACK: usize = 64 * 1024 / size_of::<DecoderInstruction>();
 const MAX_PENDING_ACKS: usize = MAX_PENDING_FEEDBACK / 2;
 
