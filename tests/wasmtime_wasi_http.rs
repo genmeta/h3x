@@ -22,11 +22,8 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{
-    WasiHttpCtx,
-    p2::{
-        WasiHttpCtxView, WasiHttpView,
-        bindings::{Proxy, http::types},
-    },
+    Error as WasiHttpError, WasiHttpCtx, WasiHttpCtxView, WasiHttpView,
+    p2::bindings::{Proxy, http::types},
 };
 
 #[derive(Clone, Copy)]
@@ -145,7 +142,7 @@ async fn handle_wasm(
     request: AxumRequest,
 ) -> AxumResponse {
     let (parts, body) = request.into_parts();
-    let body = body.map_err(|error| types::ErrorCode::InternalError(Some(error.to_string())));
+    let body = body.map_err(|error| WasiHttpError::InternalError(Some(error.to_string())));
 
     let mut linker = Linker::new(&engine);
     wasmtime_wasi_http::p2::add_to_linker_async(&mut linker).unwrap();

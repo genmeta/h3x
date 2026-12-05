@@ -1,6 +1,7 @@
 mod support;
 
 use std::{
+    future::Future,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -17,13 +18,9 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{
-    WasiHttpCtx,
-    p2::{
-        HttpResult, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
-        bindings::{Proxy, http::types},
-        body::HyperOutgoingBody,
-        types::{HostFutureIncomingResponse, IncomingResponse, OutgoingRequestConfig},
-    },
+    Error as WasiHttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
+    WasiHttpView,
+    p2::bindings::{Proxy, http::types},
 };
 
 const CHUNK_SIZE: usize = 4096;
@@ -43,14 +40,15 @@ fn fixture() -> &'static (Engine, Component) {
 }
 
 type UploadJob = tokio::task::JoinHandle<h3x::Result<()>>;
+type HttpFuture<T> = Box<dyn Future<Output = Result<T, WasiHttpError>> + Send>;
 
 struct H3Hooks {
     connection: h3x::H3Connection<Connection>,
     uploads: Arc<Mutex<Vec<UploadJob>>>,
 }
 
-fn body_error(error: impl std::fmt::Display) -> types::ErrorCode {
-    types::ErrorCode::InternalError(Some(error.to_string()))
+fn body_error(error: impl std::fmt::Display) -> WasiHttpError {
+    WasiHttpError::InternalError(Some(error.to_string()))
 }
 
 // A test-only WASI HTTP -> h3x adapter. Upload and response headers progress
@@ -58,41 +56,35 @@ fn body_error(error: impl std::fmt::Display) -> types::ErrorCode {
 impl WasiHttpHooks for H3Hooks {
     fn send_request(
         &mut self,
-        request: http::Request<HyperOutgoingBody>,
-        config: OutgoingRequestConfig,
-    ) -> HttpResult<HostFutureIncomingResponse> {
-        assert!(config.use_tls);
+        request: http::Request<WasiBody>,
+        _options: Option<RequestOptions>,
+        response_done: HttpFuture<()>,
+    ) -> HttpFuture<(http::Response<WasiBody>, HttpFuture<()>)> {
+        assert_eq!(request.uri().scheme_str(), Some("https"));
         let connection = self.connection.clone();
         let uploads = self.uploads.clone();
-        Ok(HostFutureIncomingResponse::pending(
-            wasmtime_wasi::runtime::spawn(async move {
-                let result = async {
-                    let (writer, reader) = connection.open_bi().await.map_err(body_error)?;
-                    let method = request.method().clone();
-                    let request = request.map(|source| {
-                        source
-                            .map_err(|error| -> h3x::BoxError {
-                                std::io::Error::other(error.to_string()).into()
-                            })
-                            .boxed_unsync()
-                    });
-                    uploads.lock().unwrap().push(tokio::spawn(
-                        writer.write_request(request, connection.qpack().clone()),
-                    ));
-                    let response = reader
-                        .read_response(method, connection.qpack().clone())
-                        .await
-                        .map_err(body_error)?;
-                    Ok(IncomingResponse {
-                        resp: response.map(|source| source.map_err(body_error).boxed_unsync()),
-                        worker: None,
-                        between_bytes_timeout: config.between_bytes_timeout,
+        Box::new(async move {
+            let (writer, reader) = connection.open_bi().await.map_err(body_error)?;
+            let method = request.method().clone();
+            let request = request.map(|source| {
+                source
+                    .map_err(|error| -> h3x::BoxError {
+                        std::io::Error::other(error.to_string()).into()
                     })
-                }
-                .await;
-                Ok(result)
-            }),
-        ))
+                    .boxed_unsync()
+            });
+            uploads.lock().unwrap().push(tokio::spawn(
+                writer.write_request(request, connection.qpack().clone()),
+            ));
+            let response = reader
+                .read_response(method, connection.qpack().clone())
+                .await
+                .map_err(body_error)?;
+            Ok((
+                response.map(|source| source.map_err(body_error).boxed_unsync()),
+                response_done,
+            ))
+        })
     }
 }
 
@@ -144,7 +136,7 @@ async fn guest(client: h3x::H3Connection<Connection>, path: &str) {
         .unwrap();
     let request = http::Request::builder()
         .uri(format!("https://trigger.test{path}"))
-        .body(Empty::<Bytes>::new().map_err(|error| -> types::ErrorCode { match error {} }))
+        .body(Empty::<Bytes>::new().map_err(|error| -> WasiHttpError { match error {} }))
         .unwrap();
     let request = store
         .data_mut()
