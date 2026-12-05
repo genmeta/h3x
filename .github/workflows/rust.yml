@@ -24,9 +24,7 @@ jobs:
       - name: Build
         run: cargo build --verbose
       - name: Run tests
-        # Limit test parallelism to 1 thread to avoid resource contention
-        # GitHub runners have limited cores (ubuntu/windows=2, macos=3)
-        run: cargo test --workspace --verbose -- --test-threads=1
+        run: cargo test --workspace --verbose
 
   format:
     if: ${{ !endsWith(github.head_ref, '-dhttp-identity') && !endsWith(github.ref_name, '-dhttp-identity') }}

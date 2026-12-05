@@ -42,7 +42,7 @@ Run the normal CI checks and publication dry run against the registry dependenci
 
 ```sh
 cargo build --locked
-cargo test --workspace --all-features --all-targets --locked -- --test-threads=1
+cargo test --workspace --all-features --all-targets --locked
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --all-targets --all-features --locked -- -Dwarnings
 RUSTDOCFLAGS="-D warnings" cargo +nightly doc --no-deps --locked
