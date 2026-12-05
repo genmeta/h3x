@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0] - 2026-12-05
+
+### Changed
+
+- Use qbase and qrecovery 0.8.0 from the dquic 0.9.0 release.
+- Require transport adapters to use qbase and qrecovery 0.8. The shared `Role`
+  type and cancellation traits now come from that release series; update dquic
+  adapters together with h3x.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.7.0 | 0.8.0 |
+
 ## [0.7.0] - 2026-10-12
 
 ### Changed
