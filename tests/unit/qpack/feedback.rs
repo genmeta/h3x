@@ -1,3 +1,4 @@
+use futures::FutureExt;
 use tokio::io::AsyncReadExt;
 
 use super::*;
@@ -153,7 +154,7 @@ async fn count_progress_stays_before_ack_even_with_interleaved_insertions() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellations() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
@@ -353,76 +354,158 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_ack_pressure_waits_and_recovers_without_failing_connection() {
+    check_concurrent_feedback(32, decoder::MAX_PENDING_FEEDBACK / 32).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_ack_pressure_recovers_across_threads() {
+    check_concurrent_feedback(32, decoder::MAX_PENDING_FEEDBACK / 32).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "large pressure workload; run explicitly with --ignored"]
+async fn concurrent_ack_pressure_stress() {
+    check_concurrent_feedback(1000, 100).await;
+}
+
+async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-        qpack.with_state(|state| {
-            state.decoder.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
-            state.decoder.on_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
-                name: Bytes::from_static(b"x"), value: Bytes::from_static(b"value"),
-            })?;
-            Ok(())
-        }).unwrap();
+        qpack
+            .with_state(|state| {
+                state
+                    .decoder
+                    .on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
+                state.decoder.on_encoder_instruction(
+                    EncoderInstruction::InsertWithLiteralName {
+                        name: Bytes::from_static(b"x"),
+                        value: Bytes::from_static(b"value"),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
         let mut payload = Vec::new();
-        payload.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: 1, base: 0 }, 4096).unwrap();
-        payload.put_field_line(&FieldLine::IndexedPostBase { index: 0 }).unwrap();
+        payload
+            .put_field_section_prefix(
+                &FieldSectionPrefix {
+                    required_insert_count: 1,
+                    base: 0,
+                },
+                4096,
+            )
+            .unwrap();
+        payload
+            .put_field_line(&FieldLine::IndexedPostBase { index: 0 })
+            .unwrap();
         let payload = Bytes::from(payload);
+
+        // Fill ACK storage before starting the writer, reserving cancellation space.
+        let prefilled = decoder::MAX_PENDING_FEEDBACK / 2 - 1;
+        for id in 0..prefilled {
+            qpack
+                .decode(id as u64 * 4, payload.clone())
+                .now_or_never()
+                .expect("initial ACKs must fit without a writer")
+                .unwrap();
+        }
+
+        let total = prefilled + workers * sections_per_worker;
+        let (blocked, mut pending) = tokio::sync::mpsc::channel(workers);
+        let complete = Arc::new(AtomicUsize::new(0));
+        let mut decoding = tokio::task::JoinSet::new();
+        for worker in 0..workers {
+            let qpack = qpack.clone();
+            let payload = payload.clone();
+            let complete = complete.clone();
+            let blocked = blocked.clone();
+            decoding.spawn(async move {
+                let first_id = ((prefilled + worker * sections_per_worker) * 4) as u64;
+                let first = qpack.decode(first_id, payload.clone());
+                tokio::pin!(first);
+                assert!(futures::poll!(&mut first).is_pending());
+                blocked.send(()).await.unwrap();
+                drop(blocked);
+                first.await?;
+                complete.fetch_add(1, Ordering::SeqCst);
+                for sequence in 1..sections_per_worker {
+                    let id = first_id + sequence as u64 * 4;
+                    qpack.decode(id, payload.clone()).await?;
+                    complete.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok::<_, Error>(())
+            });
+        }
+        drop(blocked);
+        // Every producer must actually block; elapsed time is not evidence of backpressure.
+        for _ in 0..workers {
+            pending
+                .recv()
+                .await
+                .expect("producer stopped before blocking");
+        }
+        assert_eq!(complete.load(Ordering::SeqCst), 0);
+        assert!(qpack.error().is_none());
+        let cancellation_start = total as u64 * 4;
+        let cancellation_count = decoder::MAX_PENDING_FEEDBACK / 4;
+        qpack
+            .cancel_decode(
+                (0..cancellation_count)
+                    .map(|n| cancellation_start + n as u64 * 4)
+                    .collect(),
+            )
+            .unwrap();
+        assert!(qpack.error().is_none());
+
         let (mut writer, mut reader) = tokio::io::duplex(1);
         let writing = {
             let qpack = qpack.clone();
             tokio::spawn(async move { qpack.write_decoder(&mut writer).await })
         };
-        let complete = Arc::new(AtomicUsize::new(0));
-        let mut decoding = {
-            let qpack = qpack.clone(); let complete = complete.clone();
-            tokio::spawn(async move {
-                futures::future::try_join_all((0..1000).map(|worker| {
-                    let qpack = qpack.clone(); let complete = complete.clone(); let payload = payload.clone();
-                    async move {
-                        for sequence in 0..100 {
-                            let id = (worker * 100 + sequence) * 4;
-                            qpack.decode(id, payload.clone()).await?;
-                            complete.fetch_add(1, Ordering::SeqCst);
-                        }
-                        Ok::<_, Error>(())
-                    }
-                })).await
-            })
-        };
-        // No consumer: a one-byte output window is deliberately blocked.
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut decoding).await.is_err());
-        let paused_at = complete.load(Ordering::SeqCst);
-        assert!(paused_at < 100_000);
-        assert!(qpack.error().is_none());
-        qpack.cancel_decode((0..1024).map(|n| 2_000_000 + n * 4).collect()).unwrap();
-        assert!(qpack.error().is_none());
-        assert_eq!(reader.read_u8().await.unwrap(), StreamType::QpackDecoder as u8);
+        assert_eq!(
+            reader.read_u8().await.unwrap(),
+            StreamType::QpackDecoder as u8
+        );
         let mut acks = std::collections::HashSet::new();
         let mut cancellations = std::collections::HashSet::new();
         let mut insert_count = 0;
-        while acks.len() < 100_000 || cancellations.len() < 1024 {
-            match codec::instruction::be_decoder_instruction(&mut reader).await.unwrap() {
+        while acks.len() < total || cancellations.len() < cancellation_count {
+            match codec::instruction::be_decoder_instruction(&mut reader)
+                .await
+                .unwrap()
+            {
                 DecoderInstruction::InsertCountIncrement(n) => insert_count += n,
                 DecoderInstruction::SectionAcknowledgment(id) => {
-                    assert!(id < 400_000 && id % 4 == 0);
+                    assert!(id < total as u64 * 4 && id % 4 == 0);
                     assert!(acks.insert(id), "duplicate ACK {id}");
                 }
                 DecoderInstruction::StreamCancellation(id) => {
-                    assert!((2_000_000..2_004_096).contains(&id) && id % 4 == 0);
+                    assert!(
+                        (cancellation_start..cancellation_start + cancellation_count as u64 * 4)
+                            .contains(&id)
+                            && id % 4 == 0
+                    );
                     assert!(cancellations.insert(id), "duplicate cancellation {id}");
                 }
             }
         }
-        decoding.await.unwrap().unwrap();
-        assert_eq!(complete.load(Ordering::SeqCst), 100_000);
+        while let Some(result) = decoding.join_next().await {
+            result.unwrap().unwrap();
+        }
+        assert_eq!(
+            complete.load(Ordering::SeqCst),
+            workers * sections_per_worker
+        );
         assert_eq!(insert_count, 1);
         assert!(qpack.error().is_none());
-        println!("1000 concurrent producers, 100000 ACKs, 1024 cancellations, one-byte output: paused at {paused_at}; complete recovery without connection failure");
         let ended = ErrorCode::NoError.connection("test complete");
         qpack.on_connection_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), ended);
-    }).await.unwrap();
+    })
+    .await
+    .expect("QPACK feedback stopped making progress");
 }
 
 #[test]
@@ -442,7 +525,7 @@ fn cancellation_memory_exhaustion_still_fails_the_connection() {
     assert!(qpack.error().is_some());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_encoding() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();

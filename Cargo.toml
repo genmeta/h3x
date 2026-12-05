@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["macros", "rt", "io-util", "sync", "time"] 
 [dev-dependencies]
 scopeguard = "1"
 axum = { version = "0.8", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
 wasmtime = "51"
