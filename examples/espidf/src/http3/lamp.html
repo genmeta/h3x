@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wall-E 灯控</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:440px;margin:8vh auto;padding:24px;color:#18253a;background:#f4f7fb}main{background:white;border-radius:16px;padding:28px;box-shadow:0 8px 32px #18253a12}h1{font-size:24px;margin-top:0}p{line-height:1.6}button{box-sizing:border-box;width:100%;font:inherit;padding:14px;border-radius:8px;border:0;margin-top:16px;background:#195ed1;color:white;cursor:pointer}button:disabled{opacity:.55}#off{background:#53647b}#status{white-space:pre-line}
+</style>
+<main>
+<h1>Wall-E 灯控</h1>
+<p>选择操作，控制设备上的灯。</p>
+<button id="on" type="button">开灯</button>
+<button id="off" type="button">关灯</button>
+<p id="status" role="status" aria-live="polite">等待操作。</p>
+</main>
+<script>
+const buttons=[document.getElementById('on'),document.getElementById('off')],statusText=document.getElementById('status');
+async function control(action){
+ buttons.forEach(button=>button.disabled=true);statusText.textContent='正在操作…';
+ try{
+  const response=await fetch('/lamp/'+action,{method:'POST'}),data=await response.json();
+  if(!response.ok)throw new Error(data.error||'操作失败');
+  statusText.textContent=data.lamp==='on'?'灯已打开。':'灯已关闭。';
+ }catch(error){statusText.textContent='操作失败，请确认已与设备连接同一 Wi-Fi 后重试。';}
+ buttons.forEach(button=>button.disabled=false);
+}
+buttons.forEach(button=>button.addEventListener('click',()=>control(button.id)));
+</script>
+</html>
