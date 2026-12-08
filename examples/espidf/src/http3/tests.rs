@@ -3,11 +3,31 @@ use std::{
     time::Duration,
 };
 
-use dquic::{Dock, NameService, RootCerts, SystemDNS};
+use std::{fmt, net::SocketAddr, sync::Arc};
+use dquic::{Dock, NameService, RootCerts, CertificateDer, Endpoint, PrivateKeyDer, Scope};
+use dquic::qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
+use qtls::PemObject;
+use futures_util::{StreamExt, stream};
 use futures_util::FutureExt;
 use tokio::time::timeout;
 
 use super::*;
+
+#[derive(Debug)]
+struct Targets(SocketAddr);
+impl fmt::Display for Targets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("test mDNS targets") }
+}
+impl Resolve for Targets {
+    fn lookup<'a>(&'a self, _: &'a str, _: &'a str, _: Option<Family>) -> ResolveFuture<'a> {
+        async move { Ok(stream::iter([(Source::Mdns { nic_ip: self.0.ip() }, EndpointAddr::direct(self.0))]).boxed()) }.boxed()
+    }
+}
+impl Publish for Targets {
+    fn publish<'a>(&'a self, _: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        async { Ok(()) }.boxed()
+    }
+}
 
 static LAMP: AtomicBool = AtomicBool::new(false);
 static WRITES: AtomicUsize = AtomicUsize::new(0);
@@ -21,35 +41,59 @@ fn mock_lamp(on: bool) -> Result<bool, Error> {
 #[tokio::test]
 async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
     timeout(Duration::from_secs(30), async {
-        RootCerts::set([CertificateDer::from(include_bytes!("../../keychain/ca.der").as_slice())])?;
-        NameService::add(Arc::new(SystemDNS));
+        RootCerts::set(CertificateDer::pem_slice_iter(include_bytes!("../../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?)?;
         let dock = Dock::global();
         let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
         let _client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
         let bound = server_socket.socket().address();
-        listen(mock_lamp)?;
+        NameService::add(Arc::new(Targets(bound)));
+        for (name, chain, key, ocsp, scopes) in [
+            ("init.device.dhttp.net", include_bytes!("../../keychain/init.device/ssl/fullchain.crt").as_slice(),
+                include_bytes!("../../keychain/init.device/ssl/privkey.pem").as_slice(),
+                include_bytes!("../../keychain/init.device/ssl/stapling.ocsp").as_slice(), Scope::Loopback | Scope::Internal),
+            ("walle.lamp.dhttp.net", include_bytes!("../../keychain/walle.lamp/ssl/fullchain.crt").as_slice(),
+                include_bytes!("../../keychain/walle.lamp/ssl/privkey.pem").as_slice(),
+                include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").as_slice(), Scope::Loopback | Scope::Internal | Scope::External),
+        ] {
+            let identity = Endpoint::new(name, CertificateDer::pem_slice_iter(chain).collect::<Result<Vec<_>, _>>()?,
+                PrivateKeyDer::from_pem_slice(key)?, ocsp.to_vec())?;
+            let mut endpoint = QuicEndpoint::from(identity);
+            configure(&mut endpoint, Role::Server)?;
+            endpoint.listen(scopes, move |(_, _, native)| {
+                tokio::spawn(async move {
+                    if name == "init.device.dhttp.net" {
+                        let _ = serve_connection(native, crate::provisioning::respond).await;
+                    } else {
+                        let _ = serve_connection(native, |request| lamp(request, mock_lamp)).await;
+                    }
+                });
+            })?;
+        }
+        let registry = dquic::qconnection::ServerRegistry::global();
+        assert!(!registry.get(Some("init.device.dhttp.net")).unwrap().scopes.contains(Scope::External));
+        assert!(registry.get(Some("walle.lamp.dhttp.net")).unwrap().scopes.contains(Scope::External));
         let mut endpoint = QuicEndpoint::anonymous();
         configure(&mut endpoint, Role::Client)?;
-        let (_, remote, native) = endpoint.connect(format!("localhost:{}", bound.port())).await?;
+        let (_, remote, native) = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
         assert_eq!(native.alpn(), ALPN);
-        assert_eq!(remote.name(), "localhost");
+        assert_eq!(remote.name(), "walle.lamp.dhttp.net");
         let connection = http3_connection(native.clone(), Role::Client)?;
         let settings = connection.peer_settings().await?;
         assert_eq!(settings.get(h3x::SETTINGS_MAX_FIELD_SECTION_SIZE), Some(MAX_FIELD_SECTION_SIZE));
 
-        let (status, body) = request(&connection, Method::POST, "/lamp/on", b"").await?;
+        let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/on", b"").await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"{\"lamp\":\"on\",\"gpio\":6,\"level\":1}\n");
         assert!(LAMP.load(Ordering::SeqCst));
         assert_eq!(WRITES.load(Ordering::SeqCst), 1);
 
-        assert_eq!(request(&connection, Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(request(&connection, Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
-        assert_eq!(request(&connection, Method::POST, "/lamp/off", b"unexpected").await?.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/off", b"unexpected").await?.0, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(LAMP.load(Ordering::SeqCst));
         assert_eq!(WRITES.load(Ordering::SeqCst), 1);
 
-        let (status, body) = request(&connection, Method::POST, "/lamp/off", b"").await?;
+        let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/off", b"").await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"{\"lamp\":\"off\",\"gpio\":6,\"level\":0}\n");
         assert!(!LAMP.load(Ordering::SeqCst));
@@ -62,14 +106,30 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         native.close(0u32.into(), "test complete").await;
 
         for on in [true, false] {
-            let connected = endpoint.connect(format!("localhost:{}", bound.port())).await?;
+            let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
             let native = connected.2.clone();
             let (status, _) = control(connected, on).await?;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(LAMP.load(Ordering::SeqCst), on);
             assert!(native.close(0u32.into(), "test complete").now_or_never().is_some(), "control returned before QUIC termination");
         }
-        dquic::qconnection::ServerRegistry::global().remove("localhost");
+        let connected = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let (_, page) = fetch(connected, Method::GET, "/", b"").await?;
+        let page = std::str::from_utf8(&page)?;
+        assert!(page.contains("<select id=\"ssid\""));
+        assert!(!page.contains("192.168.4.1"));
+        let connected = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        assert_eq!(fetch(connected, Method::POST, "/lamp/on", b"").await?.0, StatusCode::NOT_FOUND);
+        assert!(!LAMP.load(Ordering::SeqCst));
+        let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+        assert_eq!(fetch(connected, Method::GET, "/configure", b"").await?.0, StatusCode::NOT_FOUND);
+        let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+        let (status, page) = fetch(connected, Method::GET, "/", b"").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(std::str::from_utf8(&page)?.contains("/lamp/"));
+        assert!(!LAMP.load(Ordering::SeqCst));
+        registry.remove("init.device.dhttp.net");
+        registry.remove("walle.lamp.dhttp.net");
         Ok::<(), Error>(())
     })
     .await?

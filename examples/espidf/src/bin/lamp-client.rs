@@ -12,6 +12,8 @@ use dquic::{
 };
 use futures_util::{FutureExt, StreamExt, stream};
 use tokio::time::timeout;
+use qtls::PemObject;
+use http::Method;
 
 type Error = dquic_esp_idf::Error;
 
@@ -61,8 +63,8 @@ fn interface_index(local: SocketAddr) -> Result<u32, Error> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.len() != 2 || !matches!(args[1].as_str(), "on" | "off") {
-        return Err("usage: lamp-client DEVICE_IP:4433 on|off".into());
+    if args.len() != 2 || !matches!(args[1].as_str(), "on" | "off" | "lamp-page" | "page" | "scan" | "status" | "configure") {
+        return Err("usage: lamp-client DEVICE_IP:PORT on|off|lamp-page|page|scan|status|configure (configure reads JSON on stdin)".into());
     }
     let target: SocketAddr = args[0].parse()?;
     let route = UdpSocket::bind(if target.is_ipv4() {
@@ -74,7 +76,7 @@ async fn main() -> Result<(), Error> {
     let mut local = route.local_addr()?;
     local.set_port(0);
     drop(route);
-    RootCerts::set([CertificateDer::from(include_bytes!("../../keychain/ca.der").as_slice())])?;
+    RootCerts::set(CertificateDer::pem_slice_iter(include_bytes!("../../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?)?;
     NameService::add(Arc::new(LampTarget(target)));
     #[cfg(target_os = "macos")]
     {
@@ -82,16 +84,25 @@ async fn main() -> Result<(), Error> {
         Dock::global().with_socket_factory(Arc::new(move |address| dquic::UdpSocket::bind(address, index)));
     }
     let socket = Dock::global().use_socket(local)?;
-    eprintln!("dquic + h3x: {} -> {target}, TLS identity localhost", socket.address());
+    let name = if matches!(args[1].as_str(), "on" | "off" | "lamp-page") { "walle.lamp.dhttp.net" } else { "init.device.dhttp.net" };
+    let path = match args[1].as_str() { "on" => "/lamp/on", "off" => "/lamp/off", "page" | "lamp-page" => "/", "scan" => "/scan", "status" => "/status", _ => "/configure" };
+    let method = if matches!(args[1].as_str(), "on" | "off" | "configure") { Method::POST } else { Method::GET };
+    let mut body = Vec::new();
+    if args[1] == "configure" {
+        use std::io::Read;
+        std::io::stdin().take(513).read_to_end(&mut body)?;
+        if body.len() > 512 { return Err("credentials exceed 512 bytes".into()); }
+    }
+    eprintln!("dquic + h3x: {} -> {target}, TLS identity {name}", socket.address());
     let started = Instant::now();
     let mut phase = "QUIC handshake";
     let result = timeout(Duration::from_secs(20), async {
         let mut endpoint = dquic_esp_idf::http3::client_endpoint()?;
         endpoint.set_keylog(std::env::var_os("SSLKEYLOGFILE").is_some());
-        let connection = endpoint.connect(format!("localhost:{}", target.port())).await?;
+        let connection = endpoint.connect(format!("{name}:{}", target.port())).await?;
         eprintln!("QUIC handshake complete in {:?}", started.elapsed());
         phase = "HTTP/3 request, response and connection shutdown";
-        dquic_esp_idf::http3::control(connection, args[1] == "on").await
+        dquic_esp_idf::http3::fetch(connection, method, path, &body).await
     })
     .await
     .map_err(|_| format!("timed out after {:?} during {phase}", started.elapsed()))??;
