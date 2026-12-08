@@ -580,7 +580,7 @@ async fn accepted_connections_are_reusable_during_build_and_survive_its_result()
             resume.notify_one();
             let built = building.await.unwrap();
             let waited = waiting.await.unwrap();
-            assert!(std::ptr::eq(waited.transport(), accepted[0].transport()));
+            assert!(std::ptr::eq(waited.transport(), built.transport()));
             if outcome == 0 {
                 assert!(!std::ptr::eq(built.transport(), accepted[0].transport()));
             } else {
@@ -642,8 +642,8 @@ async fn accepted_connection_exit_does_not_start_a_second_concurrent_build() {
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
-async fn cancelled_build_releases_waiter_and_different_keys_build_independently() {
+#[tokio::test(start_paused = true)]
+async fn first_request_timeout_leaves_shared_connect_and_other_keys_running() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let builds = Arc::new(AtomicUsize::new(0));
     let pool = h3x::Pool::new({
@@ -651,24 +651,29 @@ async fn cancelled_build_releases_waiter_and_different_keys_build_independently(
         move |key: u8, callback| {
             let builds = builds.clone();
             async move {
-                let build = builds.fetch_add(1, Ordering::SeqCst);
-                if key == 1 && build == 0 {
-                    pending::<()>().await;
+                builds.fetch_add(1, Ordering::SeqCst);
+                if key == 1 {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
                 }
                 Ok::<_, Error>(healthy_connection(callback))
             }
         }
     });
-    let mut cancelled = Box::pin(pool.get(&1));
-    assert!(futures::poll!(&mut cancelled).is_pending());
-    let mut waiting = Box::pin(pool.get(&1));
+    let mut first = Box::pin(tokio::time::timeout(
+        Duration::from_millis(100),
+        pool.get(&1),
+    ));
+    let mut waiting = Box::pin(tokio::time::timeout(Duration::from_secs(5), pool.get(&1)));
+    assert!(futures::poll!(&mut first).is_pending());
     assert!(futures::poll!(&mut waiting).is_pending());
     let independent = pool.get(&2).await.unwrap();
+    assert!(first.await.is_err());
+    let connection = waiting.await.unwrap().unwrap();
+    assert!(!std::ptr::eq(
+        connection.transport(),
+        independent.transport()
+    ));
     assert_eq!(builds.load(Ordering::SeqCst), 2);
-    drop(cancelled);
-    let retried = waiting.await.unwrap();
-    assert!(!std::ptr::eq(retried.transport(), independent.transport()));
-    assert_eq!(builds.load(Ordering::SeqCst), 3);
     assert_eq!(pool.drain().len(), 2);
 }
 
@@ -754,6 +759,7 @@ async fn factory_completion_failure_and_cancellation_wake_all_waiters() {
         assert_eq!(builds.load(Ordering::SeqCst), 1);
         if outcome == 2 {
             drop(building);
+            resume.notify_one();
         } else {
             resume.notify_one();
             assert_eq!(building.await.is_ok(), outcome == 0);
@@ -765,17 +771,19 @@ async fn factory_completion_failure_and_cancellation_wake_all_waiters() {
         }
         let mut connections = Vec::new();
         for (waiting, _) in waiters {
-            connections.push(waiting.await.unwrap());
+            let result = waiting.await;
+            if outcome == 1 {
+                assert_eq!(result.err().unwrap().reason, "factory failed");
+            } else {
+                connections.push(result.unwrap());
+            }
         }
         assert!(
             connections
                 .iter()
                 .all(|connection| std::ptr::eq(connection.transport(), connections[0].transport()))
         );
-        assert_eq!(
-            builds.load(Ordering::SeqCst),
-            if outcome == 0 { 1 } else { 2 }
-        );
-        assert_eq!(pool.drain().len(), 1);
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.drain().len(), usize::from(outcome != 1));
     }
 }

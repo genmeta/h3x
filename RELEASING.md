@@ -1,8 +1,8 @@
-# Release preparation for v0.8.0
+# Release preparation for v0.8.1
 
 | Package | Previous published version | Prepared version |
 | --- | --- | --- |
-| `h3x` | 0.7.0 | 0.8.0 |
+| `h3x` | 0.8.0 | 0.8.1 |
 
 ## Dependency order
 
@@ -55,6 +55,6 @@ commit.
 
 ## Publication
 
-Planned tag: `v0.8.0`. Release through the repository's GitHub Actions workflow.
+Planned tag: `v0.8.1`. Release through the repository's GitHub Actions workflow.
 Use an annotated tag with the changelog entry as its release notes. Actual
 publication and production deployment remain separate from this preparation PR.
