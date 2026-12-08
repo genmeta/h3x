@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 echo = ["dep:dquic"]
-wifi = ["dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util"]
+wifi = ["dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util", "dep:serde", "dep:serde_json", "dep:socket2", "dep:x509-cert"]
 lamp-client = ["wifi", "dep:nix"]
 
 [dependencies]
@@ -21,6 +21,10 @@ h3x = { path = "../..", version = "0.8", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 qtls = "0.2.1"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+socket2 = { version = "0.6", features = ["all"], optional = true }
+x509-cert = { version = "0.3", optional = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

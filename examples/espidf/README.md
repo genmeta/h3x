@@ -29,7 +29,7 @@ qconnection 0.11.0、qtransport 0.3.0、qtls 0.2.1；共享 qbase/qrecovery 0.8�
 | echo（dev） | 3,475,248 | 653,520 | 计数器回绕、UDP 边界/截断、QUIC 握手、18 字节回显和双向 FIN |
 | wifi（release，`z`、fat LTO） | 2,444,704 | 14,266,976 | 联网、校时、STUN、HTTP/3 GPIO6 开关灯 |
 
-Wi-Fi 应用镜像为 2.331 MiB，应用分区剩余 13.606 MiB。实际镜像与烧录文件
+前一轮单域名 Wi-Fi 应用镜像为 2.331 MiB，应用分区剩余 13.606 MiB。实际镜像与烧录文件
 逐字节比对一致，烧录工具校验了写入摘要。刷入前的完整 16 MiB Flash 已备份，
 并通过 `verify_flash` 与板上摘要比对。
 
@@ -132,32 +132,29 @@ python tools/monitor.py PORT
 本机实测重新打开 USB 串口会触发一次设备复位；建议先打开监视器，再进行
 手机配网。NVS 中保存的凭据不受普通复位影响。
 
-配网使用 ESP-IDF Wi-Fi SoftAP、HTTP server 和一个固件内置网页。
-不启用 Bluetooth/NimBLE，也不依赖官方配网 App 或 protocomm。
-每台设备的热点密码在首次启动时由硬件熵源生成并保存到 NVS；
-固件不包含家庭 Wi-Fi SSID、密码，也不打印收到的家庭 Wi-Fi 密码。
+配网由 ESP-IDF SoftAP 和 HTTP/3 提供。热点名称固定为 `smartdev`，密码 `12345678`。
+网页内置于固件，不需要外网；浏览器需要支持 DHTTP mDNS E record 和 HTTP/3（例如 AnySee）。
 
-1. 在手机或电脑的 Wi-Fi 设置中连接 `DQUIC_` 开头的热点，输入串口
-   `PROVISIONING: SoftAP` 一行的 `password`。提示没有互联网时选择继续连接。
-2. 浏览器打开 **http://192.168.4.1**，无需 App，也无需等待自动弹窗。
-3. 填写家里 **2.4 GHz Wi-Fi** 的名称和密码，点击“保存并连接”。
-   支持开放网络（密码留空），SSID 按 UTF-8 字节数限制为 32。
-4. 页面显示“已连接 Wi-Fi”和设备 IP 后，设备热点将在 15 秒内关闭。
-   手机切回原 Wi-Fi；设备开始双栈 STUN 和 QUIC 初始化。
-   失败时热点保持开启，页面显示原因码，可以重新提交。
+1. 手机连接 `smartdev`，提示没有互联网时继续连接。
+2. AnySee 打开 **https://init.device.dhttp.net/**，也可使用 **https://init.device~/**。
+3. 页面自动扫描附近 2.4 GHz Wi-Fi，在下拉列表中选择 SSID，输入密码并保存。
+   开放网络密码留空，SSID 最多 32 字节，密码为 8–63 字节或 64 位十六进制 PSK。
+4. 页面显示连接成功后，把手机切回同一目标 Wi-Fi。设备 SoftAP 在 15 秒后关闭。
+5. 打开 **https://walle.lamp.dhttp.net/**，通过“开灯”和“关灯”按钮控制 GPIO6。
 
-首次切换到 SoftAP 固件会保持热点，等待网页提交配置，不删除旧 Wi-Fi 凭据。
-完成一次网页配网后，凭据保存在 NVS，以后开机自动连接；启动时仍短暂提供配网页面，
-拿到 IPv4 后自动关闭热点。已有凭据无法连接时，热点会保留，允许修改配置。
-APSTA 配网时设备可能跟随路由器切换信道；手机若掉线，重新连接设备热点
-并刷新页面即可。没有实现强制门户 DNS，使用上述 HTTP 地址访问。
+灯控 API 是 `POST /lamp/on`、`POST /lamp/off`；直接在地址栏打开 API 会使用 GET，
+请访问上述灯控首页。配网 API 为 `GET /scan`、`GET /status`、`POST /configure`。
+它们分别监听在证书中的域名下，不需要输入固定 IP 或端口。
+
+凭据保存在 NVS。配网完成后开机自动重连，并短暂提供 SoftAP；无法连接时热点保留。
+APSTA 配网期间可能跟随路由器切换信道；手机若断开，重新连接 `smartdev` 后刷新页面。
 
 重新配网：正常上电、等设备启动后，按住 **BOOT（GPIO9）至少 3 秒再松开**。
 设备会重启并保持热点等待网页提交，热点名称和密码保持不变。
 必须在松开后才重启，避免 [GPIO9 在复位时拉低进入下载模式](https://docs.espressif.com/projects/esptool/en/latest/esp32c6/advanced-topics/boot-mode-selection.html)。
 
 需要彻底清除配置时，停止串口监视器并执行下列命令，再重新上电。
-这会清除 Wi-Fi 凭据和设备热点密码；新热点密码从串口获取：
+这会清除 Wi-Fi 凭据；SoftAP 名称与密码保持上述固定值：
 
 ```sh
 python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
@@ -165,83 +162,41 @@ python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
 
 联网流程：
 
-- `WIFI_EVENT`、`IP_EVENT` 通过 Tokio watch 通知应用；定时复查处理 IPv6
-  地址生命周期及绑定重试。IPv6 link-local 带接口 scope，全球地址取决于路由器 RA。
-- Wi-Fi 关联或拿到 IP 都不表示公网可用。配网完成后，请求
-  `http://www.msftconnecttest.com/connecttest.txt`，要求 HTTP 200 且正文严格
-  匹配 `Microsoft Connect Test`；重定向、门户页、超时或正文异常均继续等待。
-  原理见 [Microsoft NCSI](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview)。
-  DNS 按系统超时结束，TCP/HTTP 阶段超时 8 秒；失败后定时重试。
-  该检查证明探测点可达；若此域名被单独屏蔽也会等待，实际 UDP 通路由后续
-  STUN 确认。探测不需要 TLS 校时，也不添加依赖。
-- 首次探测成功后才初始化 RootCerts、NameService、地址簿发布及 Dock；
-  初始化只执行一次，网络地址变化后重新探测，再登记新地址，保留已有 socket。
-- 注册 `NameService::add(SystemDNS)`，分别查询 `nat.genmeta.net:20002` 的
-  A、AAAA，调用 `bootstrap4`、`bootstrap6` 后，把已分配 IPv4、IPv6 地址
-  以 UDP 4433 登记到 `Dock::use_socket`。此处是仓库的 dquic STUN 协议，
-  不是 Google 等通用 RFC STUN 服务。
-- DNS 暂时失败时重试，准备好 bootstrap 后再登记新 socket。同地址已存活的
-  socket 直接复用；地址变化及 STUN 节点更新不主动关闭已有 socket。
-  socket 的退出、路由撤销和资源回收沿用 dquic 原有的收发错误处理。
-- 地址簿变化发布给已注册 NameService；串口打印本地/公网映射和 NAT 类型。
-  SystemDNS 的发布操作为空实现，不会向公共 DNS 写记录。
-- 使用本目录的 `keychain/ca.der` 注册 RootCerts；SNTP 校时后启动
-  示例身份 `localhost` 的 HTTP/3 灯控，携带样例证书、私钥及 OCSP。
-  这些是仓库示例身份，接入实际服务时应换成对应的信任根和设备身份。
-- HTTP/3 一次最多接纳一个已握手连接，限制流控窗口、请求头 2 KiB；
-  两个双向请求流，三个 HTTP/3 必需单向流，QPACK 动态表容量为零。
-  配网阶段与 QUIC 业务阶段错开，联网固件不启用回环测试的 SAR 熵源或编译时钟。
+- `WIFI_EVENT`、`IP_EVENT` 通知 Tokio，周期快照补充 IPv6 地址生命周期变化。
+  AP、STA 分别枚举 IPv4/IPv6；新地址调用 `Dock::use_socket`，过期地址撤销 Dock 路由并释放 socket。
+- 提交新凭据后会重试临时认证失败；DHCP 成功即保存配网完成标志，复位后自动重连。
+  SoftAP 仍延迟 15 秒关闭，完成标志的保存不依赖这段延迟。
+- USB 供电的灯控示例使用 `WIFI_PS_NONE`，以提高 mDNS 多播接收的及时性。
+  这会增加功耗；参见 [ESP-IDF Wi-Fi 省电说明](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32c6/api-guides/wifi.html)。
+- 启动即注册两个原生 `QuicEndpoint::listen` 监听器，HTTP/3 配网不等待外网或 SNTP。
+  `init.device.dhttp.net` 使用 Loopback/Internal，`walle.lamp.dhttp.net` 使用 Loopback/Internal/External。
+- 根证书来自 `keychain/root-bundle.pem`；各域名加载对应目录中的 fullchain、私钥和 OCSP。
+  TLS SNI 和 HTTP authority 保留 `.dhttp.net`。
+- mDNS 按网卡和地址族管理多播 socket，使用 ddns 的 E=266 记录、主证书标记和设备序号。
+  `init.device.dhttp.net` 映射为 `init.device._dhttp.local`，灯控同理。
+  每个网络只发布该网卡上的实际 QUIC 地址，地址变化时撤回旧记录。
+- STA 获得地址后，在后台用 SystemDNS 查询 `bootstrap.genmeta.net:20002` 的 A/AAAA，
+  分别传给 `Dock::bootstrap4`、`bootstrap6`；失败重试，网络变化撤销旧任务。
+  此处是 dquic 的 STUN 服务，不是通用 RFC STUN。串口输出本地/公网映射和 NAT 类型。
+- init 仅经 mDNS 发现；灯控的 DoH 上报接入暂留空，当前局域网测试通过 mDNS 发现。
+- 两个域名共享一个已握手 HTTP/3 请求处理名额，保留小流控窗口、2 KiB 请求头和零容量 QPACK 动态表。
+  配网状态返回 connected 后结束配网连接，释放名额供浏览器切网后打开灯控页。
 
-串口依次可见 `READY: SoftAP browser provisioning`、`PROVISIONING: complete`、
-`NETWORK: addresses`、`NETWORK: Internet reachable (HTTP probe verified)`、
-`NETWORK: RootCerts and SystemDNS registered`、`STUN: bootstrap4=... bootstrap6=...`、
-`NETWORK: registered`，校时后显示 `READY: HTTP/3 lamp server`。
-未获得 IPv6 地址或 STUN 服务没有 AAAA 时，相应列表为空，IPv4 可独立工作。
-构建和配网就绪检查不等于已经验证真实 Wi-Fi、STUN 或 IPv6 公网连通性。
+当前双域名固件为 2,493,920 字节（2.378 MiB），比前一轮增加 49,216 字节，应用分区剩余 13.559 MiB。
+验证记录保存在 `target/hardware/esp32c6/2026-12-08/http3-provisioning/`。
+本机真实 QUIC 测试覆盖双证书、路由隔离、配网页面与灯控首页。
+ESP32-C6 已完成连续 10 次灯控（含空闲 65 秒后重连），无复位或 OOM；
+SystemDNS 返回 IPv4/IPv6 bootstrap，并测得公网 STUN 映射。
+已使用 ddns 仓库的 Mdns::query 从实际局域网发现两个域名的 IPv4/IPv6 和设备序号 0/1。
+手机连接 SoftAP、AnySee 页面配网与切网操作由用户实际验收。
 
-此前的 SoftAP 固件已在 C6 revision 0.2 / 16 MiB Flash 上验证网页配网和公网探测。
-已用保存的凭据自动连接家庭 Wi-Fi，
-验证公网 HTTP 探测通过之后才注册 RootCerts/SystemDNS，再完成双栈 bootstrap
-解析、STA IPv4/link-local IPv6 socket 登记、SNTP 校时及公网 STUN 映射。
-h3x HTTP/3 灯控已使用我们自己的 dquic+h3x 客户端完成实际 Wi-Fi 请求，
-开灯/关灯均返回 HTTP/3 200，GPIO6 数字回读分别为 1/0。生成组件列表及最终 ELF
-均检查过，不含 BT/NimBLE、wifi_provisioning 和 protocomm 驱动。
+Wi-Fi 状态回归测试在主机编译实际 C 事件回调，用 SDK 调用替身验证首次配网重试、
+DHCP 后立即保存完成状态，以及 15 秒内复位后的自动重连：
 
-| 项目 | 实测/分区预算 |
-| --- | --- |
-| 旧版 debug 应用镜像 | 4,333,456 字节（4.133 MiB） |
-| release 应用镜像（`z`、fat LTO） | 2,315,072 字节（2.208 MiB） |
-| 相比 debug 版减少 | 2,018,384 字节（46.58%） |
-| 系统区预留（应用前） | 64 KiB，含 bootloader、分区表、NVS 和 PHY 区域 |
-| 16 MiB Flash 中应用分区剩余 | 14,396,608 字节（13.730 MiB） |
-| 默认可分配堆总量 | 405,788 字节（396.3 KiB） |
-| Wi-Fi 启动前空闲堆 | 320,696 字节（313.2 KiB） |
-| HTTP/3 就绪时空闲堆 | 220,944 字节（215.8 KiB） |
-| release 串行开关灯 20 次期间最低空闲堆 | 117,448 字节（114.7 KiB） |
+```sh
+python3 tools/test_network_state.py
+```
 
-同样使用 fat LTO 时，`s` 版应用镜像为 2,602,672 字节。
-就绪时约有 180.5 KiB 总堆已占用，其中约 97.4 KiB 是从 Wi-Fi 启动前到灯控就绪的增量。
-公网 IPv4 STUN 已收到映射及 NAT 类型；网络只分配了
-IPv6 link-local 地址，IPv6 公网收发尚未验证。当前板上保留本版联网固件。
-BOOT 长按入口已构建进固件，尚未进行人工按键验证。
-日志和镜像仅保存在受 Git 忽略的 `target/hardware/esp32c6/`。
-
-## HTTP/3 GPIO6 灯控
-
-接线：**GPIO6 → 220 Ω 电阻 → LED 正极；LED 负极 → GND**。
-上电默认低电平关灯。配置为输入输出模式，可读取 GPIO6 数字电平确认写入。
-两条接口由 h3x core 直接处理，没有 Hyper、Axum 等 Web 框架：
-
-| 请求 | 作用 | 成功正文 |
-| --- | --- | --- |
-| `POST /lamp/on` | GPIO6 高电平 | `{"lamp":"on","gpio":6,"level":1}` |
-| `POST /lamp/off` | GPIO6 低电平 | `{"lamp":"off","gpio":6,"level":0}` |
-
-未知路径返回 404，已知路径的其他方法返回 405（`Allow: POST`），非空请求体
-返回 413，不改变灯状态。GPIO 写入/回读异常返回 500。连接最多保持 60 秒，
-单次请求最多 8 秒。
-
-示例通过 `h3x = { path = "../..", version = "0.8" }` 使用本仓库的 h3x 0.8，
 通过 `src/http3/transport.rs` 对接 dquic 0.9.1 的流接口。两个灯控路由使用
 h3x 的 `H3Connection` 和标准 `http::Request` / `Response`。
 dquic 0.9.1、qconnection 0.11、qtransport 0.3 和 qtls 0.2.1 使用 crates.io 版本，
@@ -260,7 +215,7 @@ cargo run --locked --target x86_64-apple-darwin --features lamp-client --bin lam
 避免选中 h3x 库本身。
 
 IP 以串口 `NETWORK: IPv4` 为准。客户端显式绑定正确本地接口，保持 TLS
-身份 `localhost` 并验证样例 CA，不关闭证书校验。客户端收到响应后发送并
+身份 `walle.lamp.dhttp.net` 并验证 `root-bundle.pem`，不关闭证书校验。客户端收到响应后发送并
 确认 HTTP/3 GOAWAY，然后打印结果并退出。连续测试时由脚本在两次调用间
 执行 `sleep 3`，为 C6 回收连接留出时间。电脑与 C6 需要能够相互访问。
 

@@ -9,6 +9,12 @@ pub const BLOCKING_TASK_STACK_SIZE: usize = 8 * 1024;
 #[cfg(feature = "wifi")]
 pub mod http3;
 
+#[cfg(feature = "wifi")]
+pub mod provisioning;
+
+#[cfg(feature = "wifi")]
+pub mod mdns;
+
 /// Initialize networking and Tokio's eventfd integration without a test clock or SAR entropy.
 #[cfg(target_os = "espidf")]
 pub fn initialize_network() -> Result<(), Error> {

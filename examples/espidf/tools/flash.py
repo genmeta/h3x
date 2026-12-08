@@ -44,7 +44,8 @@ markers = ["PASS: Tokio UDP loopback", "PASS: qtls QUIC TLS handshake"] if binar
     "PASS: qudp datagram boundaries, truncation and buffer reuse",
     "PASS: verified QUIC handshake", "PASS: bidirectional echo"]
 if binary == "wifi":
-    markers = ["LAMP: GPIO6 initialized off", "READY: SoftAP browser provisioning", "READY: Wi-Fi firmware running"]
+    markers = ["LAMP: GPIO6 initialized off", "READY: SoftAP HTTP/3 provisioning", "READY: Wi-Fi firmware running",
+               "READY: HTTP/3 init.device.dhttp.net and walle.lamp.dhttp.net"]
 else:
     markers += ["Returned from app_main()"]
 captured = b""

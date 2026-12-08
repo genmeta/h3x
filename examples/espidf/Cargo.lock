@@ -749,7 +749,11 @@ dependencies = [
  "http-body-util",
  "nix 0.32.0",
  "qtls",
+ "serde",
+ "serde_json",
+ "socket2",
  "tokio",
+ "x509-cert",
 ]
 
 [[package]]
