@@ -11,17 +11,20 @@ publish = false
 default = []
 echo = ["dep:dquic"]
 wifi = ["dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util"]
-lamp-client = ["wifi"]
+lamp-client = ["wifi", "dep:nix"]
 
 [dependencies]
 bytes = "1"
-dquic = { version = "0.9", optional = true }
+dquic = { version = "0.9.1", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 h3x = { path = "../..", version = "0.8", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
-qtls = "0.2"
+qtls = "0.2.1"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", optional = true, features = ["net"] }
 
 [target.'cfg(target_os = "espidf")'.dependencies]
 esp-idf-sys = "0.38.1"
