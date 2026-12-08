@@ -115,7 +115,8 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
                 atomic_store(&disconnect_reason, failure->reason);
                 atomic_store(&setup_state, SETUP_FAILED);
                 printf("NETWORK: Wi-Fi disconnected (reason=%u)\n", failure->reason);
-                if (atomic_load(&provisioned)) esp_wifi_connect();
+                // Retry saved credentials before the startup portal has closed, too.
+                if (atomic_load(&provisioned) || !setup_required) esp_wifi_connect();
             }
         }
     } else if (base == IP_EVENT) {

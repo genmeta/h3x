@@ -8,10 +8,53 @@
 - `echo`：ESP UDP 后端的报文边界/截断/缓冲复用、32 位指标回绕及采样差值、完整 dquic 握手、一个双向流的回显及双向 FIN。
 - `wifi`：SoftAP 网页配网、STA 自动重连、网络/IP 变化监听、双栈 STUN bootstrap、名称服务、根证书及裸 h3x HTTP/3 灯控。
 
-两端均运行于同一芯片的 ESP-IDF/lwIP 回环接口。C3 使用官方 QEMU，
-C6 使用 USB 连接的实物开发板；Wi-Fi 联网收发需要另行验证。
+`dependencies` 和 `echo` 的两端运行于同一芯片的 ESP-IDF/lwIP 回环接口。
+C3 使用官方 QEMU，C6 使用 USB 连接的实物开发板；`wifi` 使用真实无线网络。
 
-文中的实板、QEMU 结果及内存数据为迁移前的历史验证记录。
+除下面的 2026-12-08 结果外，后文实板、QEMU 结果及内存数据均为迁移前的历史记录。
+当前板上保留的固件以本节结果为准。
+
+## 2026-12-08 C6 迁移后实板验证
+
+设备为 ESP32-C6 revision 0.2 / 16 MiB Flash，原生 USB 端口为
+`/dev/cu.usbmodem1411401`。使用 Rust 1.88.0、ESP-IDF v5.4.2 和 GCC 14.2.0。
+对照 dquic 删除旧示例前的 `60feea4f^`，核对了组件、构建/烧录工具及应用源码；
+证书、私钥、OCSP 和生成脚本与原 `dquic/examples/keychain/` 一致。
+迁移后的示例使用本仓库 h3x 0.8，以及 crates.io 的 dquic 0.9.1、
+qconnection 0.11.0、qtransport 0.3.0、qtls 0.2.1；共享 qbase/qrecovery 0.8。
+
+| 固件 | 应用镜像（字节） | 应用分区剩余（字节） | 实板结果 |
+| --- | ---: | ---: | --- |
+| dependencies（dev） | 2,065,296 | 2,063,472 | UDP 回环、证书验证 TLS 握手、正常返回 |
+| echo（dev） | 3,475,248 | 653,520 | 计数器回绕、UDP 边界/截断、QUIC 握手、18 字节回显和双向 FIN |
+| wifi（release，`z`、fat LTO） | 2,444,704 | 14,266,976 | 联网、校时、STUN、HTTP/3 GPIO6 开关灯 |
+
+Wi-Fi 应用镜像为 2.331 MiB，应用分区剩余 13.606 MiB。实际镜像与烧录文件
+逐字节比对一致，烧录工具校验了写入摘要。刷入前的完整 16 MiB Flash 已备份，
+并通过 `verify_flash` 与板上摘要比对。
+
+正式客户端 IPv4 连续开关灯 20 次、空闲 65 秒后的开关灯 2 次，全部返回
+HTTP/3 200，GPIO6 回读正确，最终为低电平。期间最低空闲堆 119,344 字节
+（116.5 KiB），最大连续空闲块最低为 92,160 字节；未见 OOM、崩溃或自动重启。
+主机 HTTP/3 回归覆盖开关灯、404/405/413、拒绝请求不写 GPIO 和连接终止；
+Mac 接口选择回归也通过。
+
+连续三次复位均获得 IPv4，最后一次正常启动 HTTP/3，随后 IPv4 和 IPv6
+link-local 直连均返回 200。接口选择单元测试可这样复跑：
+
+```sh
+cargo test --locked --target x86_64-apple-darwin --features lamp-client --bin lamp-client
+```
+
+本轮实板定位并修复了两个问题：已保存凭据启动时，首次认证失败发生在配网
+页面关闭之前，原逻辑不会重连，现在该阶段也会重试；Mac 客户端默认接口索引
+0 时 IPv4 握手超时，指定实际 Wi-Fi 接口后成功，现在按系统选中的源 IP 查找
+接口，并通过 `Dock::with_socket_factory` 和 `UdpSocket::bind` 绑定。
+接口查询复用 UDP 后端已有的 `nix` 包，仅用于 Mac 的 `lamp-client`。
+
+镜像、大小/内存摘要、原始串口日志、失败复现和回归脚本保存在忽略目录
+`target/hardware/esp32c6/2026-12-08/`。本轮结果是有界验证，未覆盖长期运行和
+IPv6 公网通信。
 
 ## 构建
 
@@ -199,9 +242,10 @@ BOOT 长按入口已构建进固件，尚未进行人工按键验证。
 单次请求最多 8 秒。
 
 示例通过 `h3x = { path = "../..", version = "0.8" }` 使用本仓库的 h3x 0.8，
-通过 `src/http3/transport.rs` 对接 dquic 0.9 的流接口。两个灯控路由使用
+通过 `src/http3/transport.rs` 对接 dquic 0.9.1 的流接口。两个灯控路由使用
 h3x 的 `H3Connection` 和标准 `http::Request` / `Response`。
-dquic 0.9 和 qtls 0.2 使用 crates.io 版本，与 h3x 共享 qbase/qrecovery 0.8，
+dquic 0.9.1、qconnection 0.11、qtransport 0.3 和 qtls 0.2.1 使用 crates.io 版本，
+与 h3x 共享 qbase/qrecovery 0.8，
 不需要检出相邻的 dquic 仓库或添加本地 patch。样例证书和生成脚本位于 `keychain/`。
 
 运行我们自己的 dquic+h3x 客户端（Mac Intel；其他主机替换原生 target）：

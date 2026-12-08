@@ -36,6 +36,28 @@ impl Publish for LampTarget {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn interface_index(local: SocketAddr) -> Result<u32, Error> {
+    if let SocketAddr::V6(address) = local
+        && address.scope_id() != 0
+    {
+        return Ok(address.scope_id());
+    }
+    for interface in nix::ifaddrs::getifaddrs()? {
+        let Some(address) = interface.address else {
+            continue;
+        };
+        let matches = match local {
+            SocketAddr::V4(local) => address.as_sockaddr_in().is_some_and(|address| address.ip() == *local.ip()),
+            SocketAddr::V6(local) => address.as_sockaddr_in6().is_some_and(|address| address.ip() == *local.ip()),
+        };
+        if matches {
+            return Ok(nix::net::if_::if_nametoindex(interface.interface_name.as_str())?);
+        }
+    }
+    Err(format!("no network interface owns {}", local.ip()).into())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -54,6 +76,11 @@ async fn main() -> Result<(), Error> {
     drop(route);
     RootCerts::set([CertificateDer::from(include_bytes!("../../keychain/ca.der").as_slice())])?;
     NameService::add(Arc::new(LampTarget(target)));
+    #[cfg(target_os = "macos")]
+    {
+        let index = interface_index(local)?;
+        Dock::global().with_socket_factory(Arc::new(move |address| dquic::UdpSocket::bind(address, index)));
+    }
     let socket = Dock::global().use_socket(local)?;
     eprintln!("dquic + h3x: {} -> {target}, TLS identity localhost", socket.address());
     let started = Instant::now();
@@ -73,4 +100,15 @@ async fn main() -> Result<(), Error> {
         return Err("lamp server rejected the request".into());
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_binding_selects_its_interface() -> Result<(), Error> {
+        assert_eq!(interface_index("127.0.0.1:0".parse()?)?, nix::net::if_::if_nametoindex("lo0")?);
+        Ok(())
+    }
 }
