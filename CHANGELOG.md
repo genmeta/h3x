@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.8.1] - 2026-12-08
+
+### Fixed
+
+- Share in-flight `Pool::get` factory results (both successes and errors) across
+  concurrent callers for the same key so dial failures do not trigger serial
+  retry storms.
+- Preserve an active shared dial when the first or partial callers are
+  cancelled, and synchronously drop the factory future and prune empty entries
+  when the last waiter leaves.
+
+### Changed
+
+- `Pool::get` now returns `Result<H3Connection<T>, Arc<E>>`. The error type
+  `E` can be non-`Clone` and must implement `Send + Sync + 'static` on `Pool`
+  methods and `From<h3x::Error>` on `Pool::get`.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.8.0 | 0.8.1 |
+
 ## [0.8.0] - 2026-12-05
 
 ### Changed

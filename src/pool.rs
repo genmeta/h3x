@@ -3,16 +3,21 @@ use std::{
     future::Future,
     hash::Hash,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use dashmap::{DashMap, mapref::entry::Entry as MapEntry};
-use tokio::sync::watch;
+use futures::{FutureExt, future::Shared};
 
 use crate::{ErrorCode, H3Connection, Transport, UnreusableCallback};
 
 type ConnectFuture<T, E> = Pin<Box<dyn Future<Output = Result<H3Connection<T>, E>> + Send>>;
 type Factory<K, T, E> = dyn Fn(K, UnreusableCallback<T>) -> ConnectFuture<T, E> + Send + Sync;
+type SharedConnect<T, E> =
+    Shared<Pin<Box<dyn Future<Output = Result<H3Connection<T>, Arc<E>>> + Send>>>;
 const MAX_CONNECTIONS: usize = 2;
 
 // Pool admission must check protocol state as well as the asynchronous eviction
@@ -35,22 +40,26 @@ pub struct Pool<K: Eq + Hash, T: Transport, E = crate::Error> {
 
 struct PoolInner<K: Eq + Hash, T: Transport, E> {
     factory: Box<Factory<K, T, E>>,
-    entries: DashMap<K, Arc<Mutex<Entry<T>>>>,
+    entries: DashMap<K, Entry<K, T, E>>,
 }
 
-struct Entry<T: Transport> {
+struct Entry<K: Eq + Hash, T: Transport, E> {
     ready: Vec<H3Connection<T>>,
-    // Only the caller running the factory owns the sender. Closing it wakes
-    // every waiter, including when that caller is cancelled or panics.
-    connecting: Option<watch::Receiver<()>>,
+    connecting: Option<Weak<Connecting<K, T, E>>>,
 }
 
-impl<T: Transport> Entry<T> {
-    fn new() -> Self {
+impl<K: Eq + Hash, T: Transport, E> Default for Entry<K, T, E> {
+    fn default() -> Self {
         Self {
             ready: Vec::new(),
             connecting: None,
         }
+    }
+}
+
+impl<K: Eq + Hash, T: Transport, E> Entry<K, T, E> {
+    fn connecting(&self) -> Option<Arc<Connecting<K, T, E>>> {
+        self.connecting.as_ref()?.upgrade()
     }
 
     fn reusable(&mut self) -> Option<H3Connection<T>> {
@@ -76,6 +85,33 @@ impl<T: Transport> Entry<T> {
     }
 }
 
+struct Connecting<K: Eq + Hash, T: Transport, E> {
+    future: SharedConnect<T, E>,
+    done: AtomicBool,
+    pool: Weak<PoolInner<K, T, E>>,
+    key: K,
+}
+
+impl<K: Eq + Hash, T: Transport, E> Drop for Connecting<K, T, E> {
+    fn drop(&mut self) {
+        if self.done.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(inner) = self.pool.upgrade() {
+            inner.entries.remove_if_mut(&self.key, |_, entry| {
+                if entry
+                    .connecting
+                    .as_ref()
+                    .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), self as *const Self))
+                {
+                    entry.connecting = None;
+                }
+                entry.ready.is_empty() && entry.connecting.is_none()
+            });
+        }
+    }
+}
+
 impl<K: Eq + Hash, T: Transport, E> Clone for Pool<K, T, E> {
     fn clone(&self) -> Self {
         Self {
@@ -88,7 +124,7 @@ impl<K, T, E> Pool<K, T, E>
 where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     T: Transport,
-    E: 'static,
+    E: Send + Sync + 'static,
 {
     pub fn new<F, Fut>(factory: F) -> Self
     where
@@ -104,67 +140,88 @@ where
     }
 
     /// Reuse the first healthy connection, regardless of its origin.
-    /// Only one factory runs per entry; accepted connections may enter while it runs.
-    pub async fn get(&self, key: &K) -> Result<H3Connection<T>, E>
+    /// Concurrent callers for the same key share a single in-flight factory result,
+    /// including any factory error. Errors are returned as `Arc<E>`.
+    pub async fn get(&self, key: &K) -> Result<H3Connection<T>, Arc<E>>
     where
         E: From<crate::Error>,
     {
-        let entry = self
-            .inner
-            .entries
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(Entry::new())))
-            .clone();
-        let finished = loop {
-            let mut waiting = {
-                let mut entry = entry.lock().unwrap();
-                if let Some(connection) = entry.reusable() {
-                    return Ok(connection);
+        if let Some(mut entry) = self.inner.entries.get_mut(key)
+            && let Some(connection) = entry.reusable()
+        {
+            return Ok(connection);
+        }
+
+        let connecting = {
+            let mut entry = self.inner.entries.entry(key.clone()).or_default();
+            if let Some(connection) = entry.reusable() {
+                return Ok(connection);
+            }
+            if let Some(connecting) = entry.connecting() {
+                connecting
+            } else {
+                let pool = self.clone();
+                let key = key.clone();
+                let connecting = Arc::new_cyclic(|weak| Connecting {
+                    future: pool.connect(key.clone(), weak.clone()).boxed().shared(),
+                    done: AtomicBool::new(false),
+                    pool: Arc::downgrade(&self.inner),
+                    key,
+                });
+                entry.connecting = Some(Arc::downgrade(&connecting));
+                connecting
+            }
+        };
+
+        let connection = connecting.future.clone().await?;
+        drop(connecting);
+        if let Some(error) = connection_error(&connection) {
+            return Err(Arc::new(E::from(error)));
+        }
+        Ok(connection)
+    }
+
+    async fn connect(
+        self,
+        key: K,
+        weak: Weak<Connecting<K, T, E>>,
+    ) -> Result<H3Connection<T>, Arc<E>>
+    where
+        E: From<crate::Error>,
+    {
+        let mut result = (self.inner.factory)(key.clone(), self.on_unreusable(key.clone()))
+            .await
+            .and_then(|connection| match connection_error(&connection) {
+                Some(error) => Err(E::from(error)),
+                None => Ok(connection),
+            });
+
+        self.inner.entries.remove_if_mut(&key, |_, entry| {
+            let same = entry
+                .connecting
+                .as_ref()
+                .is_some_and(|current| Weak::ptr_eq(current, &weak));
+            if !same {
+                return false;
+            }
+            entry.connecting = None;
+            match &result {
+                Ok(connection) => {
+                    let _ = entry.insert(connection.clone());
                 }
-                match &entry.connecting {
-                    // No values are sent: an open channel means the factory is running.
-                    Some(waiting) if waiting.has_changed().is_ok() => waiting.clone(),
-                    _ => {
-                        let (finished, waiting) = watch::channel(());
-                        entry.connecting = Some(waiting);
-                        break finished;
+                Err(_) => {
+                    if let Some(accepted) = entry.reusable() {
+                        result = Ok(accepted);
                     }
                 }
-            };
-            // No lock is held while waiting. Channel closure is sticky, so a
-            // factory completing before this await cannot lose the wakeup.
-            let _ = waiting.changed().await;
-        };
-        let result = match (self.inner.factory)(key.clone(), self.on_unreusable(key.clone())).await
-        {
-            Ok(connection) => {
-                // Publish into this entry only. remove/drain can detach it while building.
-                // If accepted connections filled the cache, the caller owns this result.
-                let _ = entry.lock().unwrap().insert(connection.clone());
-                if let Some(error) = connection_error(&connection) {
-                    self.remove_connection(key, &connection);
-                    entry
-                        .lock()
-                        .unwrap()
-                        .reusable()
-                        .ok_or_else(|| E::from(error))
-                } else {
-                    Ok(connection)
-                }
             }
-            Err(error) => entry.lock().unwrap().reusable().ok_or(error),
-        };
-        drop(finished);
-        // An early driver exit cannot remove a building entry. Clean it up now,
-        // unless another get still holds it and may retry construction.
-        if let MapEntry::Occupied(current) = self.inner.entries.entry(key.clone())
-            && Arc::ptr_eq(current.get(), &entry)
-            && Arc::strong_count(current.get()) == 2
-            && entry.lock().unwrap().ready.is_empty()
-        {
-            current.remove();
+            entry.ready.is_empty()
+        });
+
+        if let Some(connecting) = weak.upgrade() {
+            connecting.done.store(true, Ordering::Release);
         }
-        result
+        result.map_err(Arc::new)
     }
 
     /// Install before constructing an accepted connection. Both origins use this callback.
@@ -187,9 +244,7 @@ where
         self.inner
             .entries
             .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(Entry::new())))
-            .lock()
-            .unwrap()
+            .or_default()
             .insert(connection)
     }
 
@@ -204,7 +259,7 @@ where
             .collect::<Vec<_>>();
         keys.into_iter()
             .filter_map(|key| self.inner.entries.remove(&key))
-            .flat_map(|(_, entry)| entry.lock().unwrap().ready.clone())
+            .flat_map(|(_, entry)| entry.ready)
             .collect()
     }
 
@@ -215,20 +270,22 @@ where
 
     /// Remove only the matching connection, preserving replacements and pending construction.
     pub fn remove_connection(&self, key: &K, connection: &H3Connection<T>) -> bool {
-        let MapEntry::Occupied(entry) = self.inner.entries.entry(key.clone()) else {
+        let MapEntry::Occupied(mut entry) = self.inner.entries.entry(key.clone()) else {
             return false;
         };
-        let mut state = entry.get().lock().unwrap();
+        let state = entry.get_mut();
         let before = state.ready.len();
         state
             .ready
             .retain(|current| !Arc::ptr_eq(&current.transport, &connection.transport));
         let removed = state.ready.len() != before;
-        let empty = state.ready.is_empty();
-        drop(state);
-        if empty && Arc::strong_count(entry.get()) == 1 {
+        if state.ready.is_empty() && state.connecting().is_none() {
             entry.remove();
         }
         removed
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pool.rs"]
+mod tests;

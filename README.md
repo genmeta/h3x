@@ -90,7 +90,7 @@ the factory, and use a different key or `remove(&key)` when identity policy chan
 Each key caches up to two established connections in one collection, regardless
 of whether they were accepted or dialed. Reuse follows insertion order, skipping
 unusable connections. A short synchronous lock protects each entry, which records
-one pending factory call through a completion channel. No lock is held while
+at most one weak reference to an active shared factory call. No lock is held while
 connecting or waiting for that call.
 
 `H3Connection::new(transport, settings, on_unreusable)` installs a callback before
@@ -118,18 +118,19 @@ joins the same collection if there is room; otherwise it is returned uncached to
 the original caller. Connections outside the cache still need a receive loop
 and caller-managed shutdown; rejection does not close a transport.
 
-- `get(&key).await` reuses a connection, starts construction, or waits for the
-  current factory call's completion channel to close. Different keys connect
-  independently. Completion, failure and cancellation close the channel and wake
-  all waiters to check the entry again.
-  Calls already waiting for construction may continue waiting until it finishes
-  or is cancelled, even if an accepted connection enters the cache meanwhile.
-  Cancelling or failing construction allows the next waiter to try again. The
-  factory error type must implement `From<h3x::Error>`; the default is `h3x::Error`.
+- `get(&key).await` reuses a healthy connection or joins a single shared factory
+  call for the key. Waiters in the same flight share its result (success or
+  error) without looping to retry on failure. Different keys connect
+  independently. Cancelling the first or partial waiters leaves the shared
+  factory call running for remaining waiters; dropping the last waiter
+  synchronously drops the factory future and prunes any empty entry. A new
+  request after failure or cancellation starts a fresh factory call.
+  `get` returns `Result<H3Connection<T>, Arc<E>>`, where `E` implements
+  `From<h3x::Error> + Send + Sync + 'static` and defaults to `h3x::Error`.
   A connection already unusable when construction returns is reported as an
   error instead of being cached or returned, unless another cached connection
-  can be reused. `get` rechecks the result before
-  returning it; a connection can still fail after it has been returned.
+  can be reused. `get` rechecks the result before returning it; a connection can
+  still fail after it has been returned.
 - `remove(&key)` removes the entry from reuse without sending GOAWAY or closing
   the transport. Calls already holding the removed entry may still finish and
   return its connection; they do not reinsert it or modify a replacement entry.
