@@ -106,6 +106,7 @@ impl WasmHandler {
     }
 }
 
+// Compile guest fixtures before entering the HTTP exchange deadlines.
 fn fixture_router() -> Router {
     let engine = Engine::default();
 
@@ -246,8 +247,9 @@ async fn streams_large_bodies_and_trailers() {
         );
         assert_eq!(received.to_bytes(), b"world-world-".repeat(64));
     };
+    let router = fixture_router();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(fixture_router(), server), client_side)
+        tokio::join!(serve(router, server), client_side)
     })
     .await
     .unwrap();
@@ -294,8 +296,9 @@ async fn sends_headers_before_request_body_finishes() {
         assert_eq!(received.to_bytes(), "request-body");
         sending.await.unwrap().unwrap();
     };
+    let router = fixture_router();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(fixture_router(), server), client_side)
+        tokio::join!(serve(router, server), client_side)
     })
     .await
     .unwrap();
@@ -324,8 +327,9 @@ async fn cancelling_response_unblocks_guest() {
         );
         drop(response);
     };
+    let router = fixture_router();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(fixture_router(), server), client_side)
+        tokio::join!(serve(router, server), client_side)
     })
     .await
     .unwrap();
