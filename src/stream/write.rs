@@ -99,7 +99,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
         };
         let mut io = match mem::replace(stream, H3Stream::Transition) {
             H3Stream::Idle(io) | H3Stream::Polling(io, _) => io,
-            H3Stream::Finished | H3Stream::Transition => unreachable!(),
+            H3Stream::Finished | H3Stream::Transition | H3Stream::Draining(_, _) => unreachable!(),
         };
         match Pin::new(&mut io).poll_write(cx, buf) {
             Poll::Pending => {
@@ -139,7 +139,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
         };
         let mut io = match mem::replace(stream, H3Stream::Transition) {
             H3Stream::Idle(io) | H3Stream::Polling(io, _) => io,
-            H3Stream::Finished | H3Stream::Transition => unreachable!(),
+            H3Stream::Finished | H3Stream::Transition | H3Stream::Draining(_, _) => unreachable!(),
         };
         match Pin::new(&mut io).poll_flush(cx) {
             Poll::Pending => {
@@ -179,7 +179,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
         };
         let mut io = match mem::replace(stream, H3Stream::Transition) {
             H3Stream::Idle(io) | H3Stream::Polling(io, _) => io,
-            H3Stream::Finished | H3Stream::Transition => unreachable!(),
+            H3Stream::Finished | H3Stream::Transition | H3Stream::Draining(_, _) => unreachable!(),
         };
         match Pin::new(&mut io).poll_shutdown(cx) {
             Poll::Pending => {

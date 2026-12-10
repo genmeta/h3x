@@ -322,7 +322,7 @@ impl<T: Transport> H3Connection<T> {
     /// Apply the failure observed by stream I/O and wake H3-level waiters.
     fn on_terminated(&self, error: Error) {
         let error = self.qpack.on_connection_error(error);
-        self.bi_streams.lock().unwrap().close(error);
+        self.bi_streams.lock().unwrap().close_after_transport(error);
     }
 
     /// Apply a locally observed connection failure before transport termination is observed.

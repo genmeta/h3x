@@ -1,16 +1,28 @@
 use std::{
     future::pending,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
 
-use h3x::{Error, ErrorCode, H3Connection, Result, Role, Settings, Transport, TransportError};
-use qbase::{error::AppError, frame::ResetStreamError, varint::VarInt};
+use bytes::Bytes;
+use h3x::{
+    Body, Error, ErrorCode, H3Connection, ReadResponse, Result, Role, Settings, Transport,
+    TransportError,
+};
+use http_body_util::BodyExt;
+use qbase::{
+    error::AppError,
+    frame::ResetStreamError,
+    varint::{VarInt, WriteVarInt},
+};
 use qrecovery::{recv::StopSending, send::CancelStream, streams::error::StreamError};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::watch,
 };
 
@@ -50,19 +62,59 @@ impl TransportError for Writer {
     }
 }
 
-struct Reader;
+#[derive(Clone, Copy)]
+enum ResponseEnd {
+    Fin,
+    Pending,
+    ConnectionError,
+}
+
+#[derive(Default)]
+struct ReadProgress {
+    bytes_read: AtomicUsize,
+    end_polls: AtomicUsize,
+    stops: Mutex<Vec<u64>>,
+}
+
+struct Reader {
+    wire: Bytes,
+    end: ResponseEnd,
+    failure: watch::Receiver<Option<Error>>,
+    progress: Arc<ReadProgress>,
+}
 
 impl StopSending for Reader {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, code: u64) {
+        self.progress.stops.lock().unwrap().push(code);
+    }
 }
 
 impl AsyncRead for Reader {
     fn poll_read(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
-        _: &mut ReadBuf<'_>,
+        buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Poll::Pending
+        if !self.wire.is_empty() {
+            let count = self.wire.len().min(buf.remaining());
+            buf.put_slice(&self.wire.split_to(count));
+            self.progress.bytes_read.fetch_add(count, Ordering::SeqCst);
+            return Poll::Ready(Ok(()));
+        }
+
+        self.progress.end_polls.fetch_add(1, Ordering::SeqCst);
+        match self.end {
+            ResponseEnd::Fin => Poll::Ready(Ok(())),
+            ResponseEnd::ConnectionError if self.failure.borrow().is_some() => {
+                let code = VarInt::try_from(ErrorCode::InternalError.as_u64()).unwrap();
+                let error = AppError::new(code, "connection closed during stream read");
+                Poll::Ready(Err(StreamError::Connection(qbase::error::Error::App(
+                    error,
+                ))
+                .into()))
+            }
+            ResponseEnd::Pending | ResponseEnd::ConnectionError => Poll::Pending,
+        }
     }
 }
 
@@ -159,6 +211,159 @@ impl Transport for IoFailureTransport {
         let _ = (reason, code);
         Ok(())
     }
+}
+
+struct ResponseTransport {
+    io: IoFailureTransport,
+    reader: Mutex<Option<Reader>>,
+}
+
+impl Transport for ResponseTransport {
+    type StreamReader = Reader;
+    type StreamWriter = Writer;
+
+    fn role(&self) -> Role {
+        self.io.role()
+    }
+
+    async fn open_bi(&self) -> Result<Option<(u64, (Reader, Writer))>> {
+        let reader = self.reader.lock().unwrap().take().unwrap();
+        Ok(Some((0, (reader, Writer(watch::channel(false).0)))))
+    }
+
+    async fn accept_bi(&self) -> Result<(u64, (Reader, Writer))> {
+        self.io.accept_bi().await
+    }
+
+    async fn open_uni(&self) -> Result<Option<(u64, Writer)>> {
+        self.io.open_uni().await
+    }
+
+    async fn accept_uni(&self) -> Result<(u64, Reader)> {
+        self.io.accept_uni().await
+    }
+
+    fn close(&self, reason: String, code: u64) -> Result<()> {
+        self.io.close(reason, code)
+    }
+}
+
+const BODY_CHUNK: usize = 8 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn terminate_after_first_response_chunk(
+    payload: &[u8],
+    end: ResponseEnd,
+) -> (Body, Error, Arc<ReadProgress>) {
+    // HEADERS with a QPACK static-table reference to :status: 200 (index 25).
+    let mut wire = vec![0x01, 0x03, 0x00, 0x00, 0xd9];
+    for chunk in payload.chunks(BODY_CHUNK) {
+        wire.push(0x00); // DATA
+        wire.put_varint(&VarInt::from_u32(chunk.len() as u32));
+        wire.extend_from_slice(chunk);
+    }
+    let wire_len = wire.len();
+    let (failure, failure_rx) = watch::channel(None);
+    let progress = Arc::new(ReadProgress::default());
+    let unreusable = Arc::new(tokio::sync::Notify::new());
+    let connection = H3Connection::new(
+        ResponseTransport {
+            io: IoFailureTransport {
+                failure: failure.clone(),
+                writers: Arc::default(),
+            },
+            reader: Mutex::new(Some(Reader {
+                wire: wire.into(),
+                end,
+                failure: failure_rx,
+                progress: progress.clone(),
+            })),
+        },
+        Settings::default(),
+        {
+            let unreusable = unreusable.clone();
+            move |_| unreusable.notify_one()
+        },
+    )
+    .unwrap();
+    let (mut writer, reader) = connection.open_bi().await.unwrap();
+    let response = reader
+        .read_response(http::Method::GET, connection.qpack().clone())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let mut body = response.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..], &payload[..BODY_CHUNK]);
+
+    if !matches!(end, ResponseEnd::Fin) {
+        while progress.end_polls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    let expected = ErrorCode::InternalError.connection("connection idle timeout");
+    failure.send_replace(Some(expected.clone()));
+    unreusable.notified().await;
+    assert_eq!(
+        connection.qpack().lock().unwrap().as_ref().err(),
+        Some(&expected)
+    );
+    assert_eq!(
+        Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()),
+        expected
+    );
+    if matches!(end, ResponseEnd::Fin) {
+        // Only one chunk was consumed, so the window still leaves bytes in the transport.
+        let bytes_read = progress.bytes_read.load(Ordering::SeqCst);
+        assert!((2 * BODY_CHUNK..wire_len).contains(&bytes_read));
+    }
+    (body, expected, progress)
+}
+
+#[tokio::test]
+async fn transport_close_drains_response_with_local_fin_through_backpressure() {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let payload: Vec<_> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
+        let (body, _, progress) =
+            terminate_after_first_response_chunk(&payload, ResponseEnd::Fin).await;
+        let remaining = body.collect().await.unwrap().to_bytes();
+        assert_eq!(&remaining[..], &payload[BODY_CHUNK..]);
+        assert_eq!(progress.end_polls.load(Ordering::SeqCst), 1);
+        assert!(progress.stops.lock().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transport_close_fails_response_when_reader_stays_pending() {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let payload = vec![b'x'; BODY_CHUNK];
+        let (mut body, expected, progress) =
+            terminate_after_first_response_chunk(&payload, ResponseEnd::Pending).await;
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.downcast_ref::<Error>(), Some(&expected));
+        assert_eq!(progress.end_polls.load(Ordering::SeqCst), 2);
+        assert_eq!(*progress.stops.lock().unwrap(), [expected.code.as_u64()]);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transport_close_propagates_connection_io_error_from_response_reader() {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let payload = vec![b'x'; BODY_CHUNK];
+        let (mut body, expected, progress) =
+            terminate_after_first_response_chunk(&payload, ResponseEnd::ConnectionError).await;
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.downcast_ref::<Error>(), Some(&expected));
+        assert_eq!(progress.end_polls.load(Ordering::SeqCst), 2);
+        assert!(progress.stops.lock().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

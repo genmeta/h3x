@@ -115,6 +115,18 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         }
         self.try_wake();
     }
+
+    pub(crate) fn close_after_transport(&mut self, error: Error) {
+        let reads = mem::take(&mut self.reads);
+        let writes = mem::take(&mut self.writes);
+        for read in reads.into_values() {
+            read.drain_on_close(error.clone());
+        }
+        for write in writes.into_values() {
+            write.fail(error.clone(), |io| io.cancel(error.code.as_u64()));
+        }
+        self.try_wake();
+    }
 }
 
 pub(crate) struct ArcBiStreams<R: StopSending, W: CancelStream> {
