@@ -1,7 +1,7 @@
 [package]
 name = "h3x"
 description = "HTTP/3 message, frame, and stream primitives"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 readme = "README.md"
 repository = "https://github.com/genmeta/h3x"
