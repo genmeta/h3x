@@ -416,6 +416,103 @@ fn close_clears_registries_propagates_error_and_completes_drain() {
     }
 }
 
+struct TransportCloseReader {
+    bytes: Option<&'static [u8]>,
+    stopped: Io,
+}
+
+impl AsyncRead for TransportCloseReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut self.bytes {
+            Some(bytes) => Pin::new(bytes).poll_read(cx, buf),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl StopSending for TransportCloseReader {
+    fn stop(&mut self, code: u64) {
+        self.stopped.stop(code);
+    }
+}
+
+impl TransportError for TransportCloseReader {
+    fn map_error(error: io::Error) -> Error {
+        Error::from_stream_io(error)
+    }
+}
+
+#[test]
+fn close_after_transport_clears_registries_and_drains_ready_readers() {
+    let streams = ArcBiStreams::<TransportCloseReader, Io>::new(Role::Server);
+    let qpack = qpack();
+    let mut drain = streams.drain();
+    let wakes = Arc::new(WakeCount::default());
+    let waker = waker(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let error = ErrorCode::InternalError.connection("transport closed");
+    let mut guard = streams.lock().unwrap();
+    guard.accept(sid(8)).unwrap();
+    let [ready, pending, abandoned] = [
+        (0, Some(&b"body"[..])),
+        (4, None),
+        (8, Some(&b"unread"[..])),
+    ]
+    .map(|(id, bytes)| {
+        let stopped = Io::default();
+        let send = Io::default();
+        let reader = TransportCloseReader {
+            bytes,
+            stopped: stopped.clone(),
+        };
+        let (read, write) = streams.insert(&mut guard, id, reader, send.clone(), qpack.clone());
+        (read, write, stopped, send)
+    });
+    guard.goaway(&qpack).unwrap();
+    assert!(Pin::new(&mut drain).poll(&mut cx).is_pending());
+
+    guard.close_after_transport(error.clone());
+    assert!(guard.reads.is_empty());
+    assert!(guard.writes.is_empty());
+    drop(guard);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    assert!(Pin::new(&mut drain).poll(&mut cx).is_ready());
+    for (_, _, stopped, send) in [&ready, &pending, &abandoned] {
+        assert!(stopped.codes().is_empty());
+        assert_eq!(send.codes(), [error.code.as_u64()]);
+    }
+
+    let (mut ready, _write, stopped, _) = ready;
+    for expected in [&b"bo"[..], &b"dy"[..], &b""[..]] {
+        let mut bytes = [0; 2];
+        let mut buf = ReadBuf::new(&mut bytes);
+        assert!(matches!(
+            Pin::new(&mut ready).poll_read(&mut cx, &mut buf),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(buf.filled(), expected);
+    }
+    drop(ready);
+    assert!(stopped.codes().is_empty());
+
+    let (mut pending, _write, stopped, _) = pending;
+    let mut bytes = [0];
+    let mut buf = ReadBuf::new(&mut bytes);
+    let Poll::Ready(Err(actual)) = Pin::new(&mut pending).poll_read(&mut cx, &mut buf) else {
+        panic!("a pending read must fail immediately after transport close");
+    };
+    assert_eq!(Error::from_stream_io(actual), error);
+    assert_eq!(stopped.codes(), [error.code.as_u64()]);
+
+    let (abandoned, _write, stopped, _) = abandoned;
+    drop(abandoned);
+    assert!(stopped.codes().is_empty());
+}
+
 struct ResetReader {
     bytes: &'static [u8],
     offset: usize,

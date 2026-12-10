@@ -26,6 +26,7 @@ pub(crate) type StreamEventHandler = Arc<dyn Fn(StreamEvent) + Send + Sync>;
 pub(crate) enum H3Stream<T> {
     Idle(T),
     Polling(T, Waker),
+    Draining(T, Error),
     Finished,
     Transition,
 }
@@ -57,7 +58,7 @@ impl<T> ArcH3Stream<T> {
         let waker = match state.as_mut() {
             Err(_) => return false,
             Ok(stream) => match mem::replace(stream, H3Stream::Transition) {
-                H3Stream::Idle(mut io) => {
+                H3Stream::Idle(mut io) | H3Stream::Draining(mut io, _) => {
                     terminate(&mut io);
                     None
                 }
@@ -70,6 +71,30 @@ impl<T> ArcH3Stream<T> {
             },
         };
         *state = Err(error);
+        drop(state);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        true
+    }
+
+    /// Let a reader consume data available locally after transport termination.
+    pub(crate) fn drain_on_close(&self, error: Error) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let waker = match state.as_mut() {
+            Err(_) | Ok(H3Stream::Draining(_, _) | H3Stream::Finished) => return false,
+            Ok(stream) => match mem::replace(stream, H3Stream::Transition) {
+                H3Stream::Idle(io) => {
+                    *stream = H3Stream::Draining(io, error);
+                    None
+                }
+                H3Stream::Polling(io, waker) => {
+                    *stream = H3Stream::Draining(io, error);
+                    Some(waker)
+                }
+                _ => unreachable!(),
+            },
+        };
         drop(state);
         if let Some(waker) = waker {
             waker.wake();

@@ -93,14 +93,24 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> AsyncRead for H3ReadSt
             Ok(H3Stream::Finished) => return Poll::Ready(Ok(())),
             Ok(stream) => stream,
         };
-        let mut io = match mem::replace(stream, H3Stream::Transition) {
-            H3Stream::Idle(io) | H3Stream::Polling(io, _) => io,
+        let (mut io, closing_error) = match mem::replace(stream, H3Stream::Transition) {
+            H3Stream::Idle(io) | H3Stream::Polling(io, _) => (io, None),
+            H3Stream::Draining(io, error) => (io, Some(error)),
             H3Stream::Finished | H3Stream::Transition => unreachable!(),
         };
         match Pin::new(&mut io).poll_read(cx, buf) {
             Poll::Pending => {
-                *stream = H3Stream::Polling(io, cx.waker().clone());
-                Poll::Pending
+                if let Some(error) = closing_error {
+                    io.stop(error.code.as_u64());
+                    *state = Err(error.clone());
+                    drop(io);
+                    drop(state);
+                    (self.handler)(Err(error.clone()));
+                    Poll::Ready(Err(error.into()))
+                } else {
+                    *stream = H3Stream::Polling(io, cx.waker().clone());
+                    Poll::Pending
+                }
             }
             Poll::Ready(Ok(value)) => {
                 if buf.filled().len() == before {
@@ -109,7 +119,10 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> AsyncRead for H3ReadSt
                     drop(state);
                     (self.handler)(Ok(()));
                 } else {
-                    *stream = H3Stream::Idle(io);
+                    *stream = match closing_error {
+                        Some(error) => H3Stream::Draining(io, error),
+                        None => H3Stream::Idle(io),
+                    };
                 }
                 Poll::Ready(Ok(value))
             }
@@ -119,7 +132,10 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> AsyncRead for H3ReadSt
                     io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
                 ) =>
             {
-                *stream = H3Stream::Idle(io);
+                *stream = match closing_error {
+                    Some(error) => H3Stream::Draining(io, error),
+                    None => H3Stream::Idle(io),
+                };
                 Poll::Ready(Err(error))
             }
             Poll::Ready(Err(error)) => {
