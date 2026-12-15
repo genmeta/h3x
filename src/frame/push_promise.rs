@@ -4,7 +4,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{
     EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType,
-    read_payload, varint::be_varint,
+    read_payload,
 };
 use crate::ErrorCode;
 
@@ -24,7 +24,7 @@ pub(crate) async fn be_push_promise_frame<T: AsyncRead + Unpin + ?Sized>(
             .into());
     }
     let mut payload = reader.take(length.into_u64());
-    let id = be_varint(&mut payload).await?.ok_or_else(|| {
+    let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
             ErrorCode::FrameError.connection("PUSH_PROMISE payload is missing a complete push ID"),
         )

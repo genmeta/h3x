@@ -8,7 +8,7 @@ use std::{
 };
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Read, Write, trailers::Trailers};

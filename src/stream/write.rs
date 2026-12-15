@@ -5,12 +5,12 @@ use std::{
 };
 
 use http_body_util::BodyExt;
-use qrecovery::send::CancelStream;
+use qtransport::CancelStream;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
 use crate::{
-    ArcQpack, ArcWndBuf, Body, Error, ErrorCode, Result, Trailers, TransportError,
+    ArcQpack, ArcWndBuf, Body, Error, ErrorCode, Result, Trailers,
     common::{
         Write,
         request::{Request, WriteRequest},
@@ -81,11 +81,11 @@ impl<W: CancelStream> CancelStream for &H3WriteStream<W> {
 
 impl<W: CancelStream> CancelStream for H3WriteStream<W> {
     fn cancel(&mut self, error_code: u64) {
-        qrecovery::send::CancelStream::cancel(&mut &*self, error_code);
+        qtransport::CancelStream::cancel(&mut &*self, error_code);
     }
 }
 
-impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3WriteStream<W> {
+impl<W: AsyncWrite + CancelStream + Unpin> AsyncWrite for H3WriteStream<W> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -120,7 +120,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
                 Poll::Ready(Err(error))
             }
             Poll::Ready(Err(error)) => {
-                let error = W::map_error(error);
+                let error = Error::from_stream_io(error);
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
@@ -160,7 +160,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
                 Poll::Ready(Err(error))
             }
             Poll::Ready(Err(error)) => {
-                let error = W::map_error(error);
+                let error = Error::from_stream_io(error);
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
@@ -203,7 +203,7 @@ impl<W: AsyncWrite + CancelStream + TransportError + Unpin> AsyncWrite for H3Wri
                 Poll::Ready(Err(error))
             }
             Poll::Ready(Err(error)) => {
-                let error = W::map_error(error);
+                let error = Error::from_stream_io(error);
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
@@ -229,7 +229,7 @@ impl<W: CancelStream> Drop for H3WriteStream<W> {
 
 impl<W, B> WriteRequest<B> for H3WriteStream<W>
 where
-    W: AsyncWrite + CancelStream + TransportError + Unpin + Send + 'static,
+    W: AsyncWrite + CancelStream + Unpin + Send + 'static,
     B: http_body::Body<Data = bytes::Bytes> + Send,
     B::Error: Into<crate::BoxError>,
 {
@@ -265,7 +265,7 @@ where
 
 impl<W> WriteRequest<ArcWndBuf> for H3WriteStream<W>
 where
-    W: AsyncWrite + CancelStream + TransportError + Unpin + Send + 'static,
+    W: AsyncWrite + CancelStream + Unpin + Send + 'static,
 {
     fn write_request(
         mut self,
@@ -299,7 +299,7 @@ where
 
 impl<W> WriteResponse for H3WriteStream<W>
 where
-    W: AsyncWrite + CancelStream + TransportError + Unpin + Send + 'static,
+    W: AsyncWrite + CancelStream + Unpin + Send + 'static,
 {
     async fn write_response(
         mut self,
@@ -348,7 +348,7 @@ where
 
 impl<W> H3WriteStream<W>
 where
-    W: AsyncWrite + CancelStream + TransportError + Unpin + Send + 'static,
+    W: AsyncWrite + CancelStream + Unpin + Send + 'static,
 {
     async fn write_frames(
         &mut self,
@@ -361,7 +361,9 @@ where
         let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
         let mut encoded = Vec::new();
         encoded.put_frame(&headers);
-        self.write_all(&encoded).await.map_err(W::map_error)?;
+        self.write_all(&encoded)
+            .await
+            .map_err(Error::from_stream_io)?;
 
         loop {
             let chunk = window
@@ -373,8 +375,12 @@ where
             }
             encoded.clear();
             encoded.put_frame(&Frame::new(Data(chunk.len())).map_err(Error::stream)?);
-            self.write_all(&encoded).await.map_err(W::map_error)?;
-            self.write_all(&chunk).await.map_err(W::map_error)?;
+            self.write_all(&encoded)
+                .await
+                .map_err(Error::from_stream_io)?;
+            self.write_all(&chunk)
+                .await
+                .map_err(Error::from_stream_io)?;
         }
 
         // The producer installs trailers before publishing window EOF.
@@ -384,9 +390,11 @@ where
             let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
             encoded.clear();
             encoded.put_frame(&headers);
-            self.write_all(&encoded).await.map_err(W::map_error)?;
+            self.write_all(&encoded)
+                .await
+                .map_err(Error::from_stream_io)?;
         }
-        self.shutdown().await.map_err(W::map_error)
+        self.shutdown().await.map_err(Error::from_stream_io)
     }
 }
 

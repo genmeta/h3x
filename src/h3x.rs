@@ -7,7 +7,6 @@ pub(crate) mod frame;
 pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
-pub(crate) mod transport;
 
 pub use common::{
     request::{ReadRequest, WriteRequest},
@@ -18,8 +17,8 @@ pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
 pub use pool::Pool;
 pub use qpack::{ArcQpack, Qpack};
+pub use qtransport::{Role, Transport};
 pub use stream::{read::H3ReadStream, write::H3WriteStream};
-pub use transport::{Role, Transport, TransportError};
 
 /// SETTINGS identifier for the peer's QPACK dynamic-table capacity, in bytes.
 pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY as u64;

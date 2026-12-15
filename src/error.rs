@@ -1,5 +1,7 @@
 use std::{fmt, io, sync::Arc};
 
+use qtransport::{StreamError, VarInt};
+
 /// An HTTP/3 error with the transport action required by its context.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum Error {
@@ -77,38 +79,61 @@ impl std::ops::DerefMut for Error {
     }
 }
 
-/// Recover an H3 error that crossed an `io::Error` boundary without losing
-/// its stream/connection scope.
-pub(crate) fn embedded_h3_error(error: &io::Error) -> Option<Error> {
-    let error = error
-        .get_ref()
-        .and_then(|error| error.downcast_ref::<Arc<io::Error>>())
-        .map_or(error, Arc::as_ref);
-    error
-        .get_ref()
-        .and_then(|error| error.downcast_ref::<Error>())
-        .cloned()
+impl From<qtransport::Error> for Error {
+    fn from(error: qtransport::Error) -> Self {
+        match error {
+            qtransport::Error::App(error) => ErrorCode::try_from(error.error_code())
+                .unwrap_or(ErrorCode::InternalError)
+                .connection(error.reason()),
+            qtransport::Error::Quic(error) => {
+                ErrorCode::InternalError.connection(error.to_string())
+            }
+        }
+    }
 }
 
 impl Error {
-    /// Preserve embedded protocol errors, using `fallback` for plain I/O failures.
+    /// Preserve protocol and connection errors on critical streams.
     pub(crate) fn from_io(error: io::Error, code: ErrorCode) -> Self {
-        Self::from_io_with(error, |_| code)
+        Self::from_io_with(error, |error| code.connection(error.to_string()))
     }
 
-    /// Preserve an embedded HTTP/3 error, treating an unclassified I/O error
-    /// as local to the stream.
+    /// A peer reset affects only this stream. Preserve the scope of embedded
+    /// HTTP/3 errors and QUIC connection failures.
     pub fn from_stream_io(error: io::Error) -> Self {
-        embedded_h3_error(&error).unwrap_or_else(|| Self::from(error).stream())
+        Self::from_io_with(error, |error| {
+            match error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<StreamError>())
+            {
+                Some(StreamError::Reset(reset)) => ErrorCode::try_from(reset.error_code())
+                    .unwrap_or(ErrorCode::InternalError)
+                    .stream(reset.to_string()),
+                _ => ErrorCode::InternalError.stream(error.to_string()),
+            }
+        })
     }
 
-    fn from_io_with(error: io::Error, fallback: impl FnOnce(io::ErrorKind) -> ErrorCode) -> Self {
+    fn from_io_with(error: io::Error, fallback: impl FnOnce(&io::Error) -> Self) -> Self {
         let error = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<Arc<io::Error>>())
             .map_or(&error, Arc::as_ref);
-        embedded_h3_error(error)
-            .unwrap_or_else(|| fallback(error.kind()).connection(error.to_string()))
+        if let Some(source) = error.get_ref() {
+            if let Some(error) = source.downcast_ref::<Self>() {
+                return error.clone();
+            }
+            if let Some(StreamError::Connection(error)) = source.downcast_ref::<StreamError>() {
+                return error.clone().into();
+            }
+        }
+        fallback(error)
+    }
+}
+
+impl From<ErrorCode> for VarInt {
+    fn from(code: ErrorCode) -> Self {
+        Self::from_u32(code as u32)
     }
 }
 

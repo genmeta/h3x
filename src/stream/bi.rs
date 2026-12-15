@@ -13,7 +13,7 @@ use std::{
 
 use futures::task::AtomicWaker;
 use qbase::{ArcReceiving, sid::StreamId};
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qtransport::{CancelStream, StopSending};
 
 use super::{ArcH3Stream, H3ReadStream, H3WriteStream, StreamEventHandler, view::StreamView};
 use crate::{ArcQpack, Error, ErrorCode, Result, Role};

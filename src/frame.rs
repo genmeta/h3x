@@ -15,13 +15,10 @@ mod headers;
 mod max_push_id;
 mod push_promise;
 mod settings;
-mod varint;
 
 #[cfg(test)]
 #[path = "../tests/unit/frame.rs"]
 mod tests;
-
-pub(crate) use varint::be_varint;
 
 /// Local per-buffer budget for HTTP/3 frame payloads and QPACK literals/field sections.
 /// DATA and unknown frame payloads are streamed without this size limit.
@@ -155,7 +152,7 @@ pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
     if reader.read(&mut first).await? == 0 {
         return Ok(None);
     }
-    let ty = be_varint(&mut first.as_slice().chain(reader)).await?;
+    let ty = VarInt::read_from(&mut first.as_slice().chain(reader)).await?;
     ty.ok_or_else(|| ErrorCode::FrameError.connection("frame is missing a complete type"))?
         .into_u64()
         .try_into()
@@ -166,7 +163,7 @@ pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
 pub(crate) async fn be_frame_length<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
 ) -> io::Result<VarInt> {
-    be_varint(reader).await?.ok_or_else(|| {
+    VarInt::read_from(reader).await?.ok_or_else(|| {
         io::Error::other(ErrorCode::FrameError.connection("frame is missing a complete length"))
     })
 }

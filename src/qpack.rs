@@ -257,7 +257,7 @@ impl ArcQpack {
         }
         .map_err(|error| {
             let error = self.on_connection_error(error);
-            let _ = transport.close(error.reason.clone(), error.code.as_u64());
+            drop(transport.close(error.code.into(), &error.reason));
             error
         })
     }
@@ -278,7 +278,7 @@ impl ArcQpack {
         }
         .map_err(|error| {
             let error = self.on_connection_error(error);
-            let _ = transport.close(error.reason.clone(), error.code.as_u64());
+            drop(transport.close(error.code.into(), &error.reason));
             error
         })
     }
