@@ -10,17 +10,14 @@ use std::{
 };
 
 use bytes::Bytes;
-use h3x::{
-    Body, Error, ErrorCode, H3Connection, ReadResponse, Result, Role, Settings, Transport,
-    TransportError,
-};
+use h3x::{Body, Error, ErrorCode, H3Connection, ReadResponse, Role, Settings, Transport};
 use http_body_util::BodyExt;
 use qbase::{
     error::AppError,
     frame::ResetStreamError,
     varint::{VarInt, WriteVarInt},
 };
-use qrecovery::{recv::StopSending, send::CancelStream, streams::error::StreamError};
+use qtransport::{CancelStream, StopSending, StreamError, StreamId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::watch,
@@ -56,12 +53,6 @@ impl AsyncWrite for Writer {
     }
 }
 
-impl TransportError for Writer {
-    fn map_error(error: std::io::Error) -> Error {
-        map_dquic_error(error)
-    }
-}
-
 #[derive(Clone, Copy)]
 enum ResponseEnd {
     Fin,
@@ -79,7 +70,7 @@ struct ReadProgress {
 struct Reader {
     wire: Bytes,
     end: ResponseEnd,
-    failure: watch::Receiver<Option<Error>>,
+    failure: watch::Receiver<Option<qtransport::Error>>,
     progress: Arc<ReadProgress>,
 }
 
@@ -118,60 +109,32 @@ impl AsyncRead for Reader {
     }
 }
 
-impl TransportError for Reader {
-    fn map_error(error: std::io::Error) -> Error {
-        map_dquic_error(error)
-    }
-}
-
-// This belongs to the dquic adapter, not to h3x's protocol/error modules.
-fn map_dquic_error(error: std::io::Error) -> Error {
-    let mut source = error
-        .get_ref()
-        .map(|cause| cause as &(dyn std::error::Error + 'static));
-    while let Some(cause) = source {
-        if let Some(error) = cause.downcast_ref::<StreamError>() {
-            return match error {
-                StreamError::Connection(qbase::error::Error::App(error)) => {
-                    ErrorCode::try_from(error.error_code())
-                        .unwrap_or(ErrorCode::NoError)
-                        .connection(error.reason())
-                }
-                StreamError::Connection(error) => {
-                    ErrorCode::InternalError.connection(error.to_string())
-                }
-                StreamError::Reset(error) => ErrorCode::try_from(error.error_code())
-                    .unwrap_or(ErrorCode::NoError)
-                    .stream("peer reset the stream"),
-                StreamError::Finished => todo!(),
-            };
-        }
-        source = cause.source();
-    }
-    Error::from_stream_io(error)
-}
-
 #[test]
-fn dquic_adapter_classifies_reset_and_connection_errors() {
+fn stream_io_preserves_quic_reset_and_connection_errors() {
     let code = VarInt::try_from(ErrorCode::RequestCancelled.as_u64()).unwrap();
     let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(
         code,
         VarInt::from_u32(0),
     )));
-    let reset = Reader::map_error(reset);
+    let reset = Error::from_stream_io(reset);
     assert!(matches!(reset, Error::Stream(_)));
     assert_eq!(reset.code, ErrorCode::RequestCancelled);
 
     let connection = std::io::Error::from(StreamError::Connection(qbase::error::Error::App(
         AppError::new(code, "connection closed"),
     )));
-    let connection = Reader::map_error(connection);
+    let connection = Error::from_stream_io(connection);
     assert!(matches!(connection, Error::Connection(_)));
     assert_eq!(connection.code, ErrorCode::RequestCancelled);
+    assert_eq!(connection.reason, "connection closed");
+}
+
+fn connection_failure(reason: &'static str) -> qtransport::Error {
+    AppError::new(ErrorCode::InternalError.into(), reason).into()
 }
 
 struct IoFailureTransport {
-    failure: watch::Sender<Option<Error>>,
+    failure: watch::Sender<Option<qtransport::Error>>,
     writers: Arc<std::sync::Mutex<Vec<watch::Receiver<bool>>>>,
 }
 
@@ -182,21 +145,24 @@ impl Transport for IoFailureTransport {
         Role::Client
     }
 
-    async fn open_bi(&self) -> Result<Option<(u64, (Reader, Writer))>> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
         pending().await
     }
 
-    async fn accept_bi(&self) -> Result<(u64, (Reader, Writer))> {
+    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
         pending().await
     }
 
-    async fn open_uni(&self) -> Result<Option<(u64, Writer)>> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
         let (dropped, receiver) = watch::channel(false);
         self.writers.lock().unwrap().push(receiver);
-        Ok(Some((2, Writer(dropped))))
+        Ok(Some((
+            StreamId::new(self.role(), qbase::sid::Dir::Uni, 0),
+            Writer(dropped),
+        )))
     }
 
-    async fn accept_uni(&self) -> Result<(u64, Reader)> {
+    async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
         let mut failure = self.failure.subscribe();
         let error = failure
             .wait_for(Option::is_some)
@@ -207,9 +173,12 @@ impl Transport for IoFailureTransport {
         Err(error)
     }
 
-    fn close(&self, reason: String, code: u64) -> Result<()> {
-        let _ = (reason, code);
-        Ok(())
+    fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+        std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
 
@@ -226,25 +195,32 @@ impl Transport for ResponseTransport {
         self.io.role()
     }
 
-    async fn open_bi(&self) -> Result<Option<(u64, (Reader, Writer))>> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
         let reader = self.reader.lock().unwrap().take().unwrap();
-        Ok(Some((0, (reader, Writer(watch::channel(false).0)))))
+        Ok(Some((
+            StreamId::new(self.role(), qbase::sid::Dir::Bi, 0),
+            (reader, Writer(watch::channel(false).0)),
+        )))
     }
 
-    async fn accept_bi(&self) -> Result<(u64, (Reader, Writer))> {
+    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
         self.io.accept_bi().await
     }
 
-    async fn open_uni(&self) -> Result<Option<(u64, Writer)>> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
         self.io.open_uni().await
     }
 
-    async fn accept_uni(&self) -> Result<(u64, Reader)> {
+    async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
         self.io.accept_uni().await
     }
 
-    fn close(&self, reason: String, code: u64) -> Result<()> {
-        self.io.close(reason, code)
+    fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+        self.io.close(code, reason)
     }
 }
 
@@ -303,7 +279,7 @@ async fn terminate_after_first_response_chunk(
     }
 
     let expected = ErrorCode::InternalError.connection("connection idle timeout");
-    failure.send_replace(Some(expected.clone()));
+    failure.send_replace(Some(connection_failure("connection idle timeout")));
     unreusable.notified().await;
     assert_eq!(
         connection.qpack().lock().unwrap().as_ref().err(),
@@ -388,7 +364,9 @@ async fn accept_error_fails_later_goaway_and_releases_idle_critical_writers() {
     .unwrap();
     let goaway = connection.clone().goaway();
     let expected = ErrorCode::InternalError.connection("accept observed connection failure");
-    failure.send_replace(Some(expected.clone()));
+    failure.send_replace(Some(connection_failure(
+        "accept observed connection failure",
+    )));
     let receivers = std::mem::take(&mut *writers.lock().unwrap());
     for mut receiver in receivers {
         tokio::time::timeout(
@@ -570,9 +548,7 @@ async fn old_transport_failure_preserves_replacement_and_removal_is_idempotent()
     let first = pool.get(&1).await.unwrap();
     assert!(pool.remove(&1));
     let replacement = pool.get(&1).await.unwrap();
-    first_failure.send_replace(Some(
-        ErrorCode::InternalError.connection("connection idle timeout"),
-    ));
+    first_failure.send_replace(Some(connection_failure("connection idle timeout")));
     tokio::time::timeout(
         Duration::from_secs(1),
         exit_count.wait_for(|count| *count == 1),
@@ -628,9 +604,7 @@ async fn idle_transport_failure_evicts_cached_outbound_without_business_io() {
     });
 
     let _failed = pool.get(&1).await.unwrap();
-    failure.send_replace(Some(
-        ErrorCode::InternalError.connection("connection idle timeout"),
-    ));
+    failure.send_replace(Some(connection_failure("connection idle timeout")));
     tokio::time::timeout(
         Duration::from_secs(1),
         exit_count.wait_for(|count| *count == 1),
@@ -653,7 +627,7 @@ async fn outbound_exit_before_factory_returns_fails_get_without_caching() {
         move |_: u8, callback| {
             let first = builds.fetch_add(1, Ordering::SeqCst) == 0;
             async move {
-                let error = first.then(|| ErrorCode::InternalError.connection("no viable path"));
+                let error = first.then(|| connection_failure("no viable path"));
                 let (exited, mut exit_count) = watch::channel(0usize);
                 let connection = H3Connection::new(
                     IoFailureTransport {
@@ -716,7 +690,7 @@ async fn inbound_termination_preserves_outbound_and_rejects_late_insertion() {
     )
     .unwrap();
     assert!(pool.insert(1, inbound.clone()).is_ok());
-    failure.send_replace(Some(ErrorCode::InternalError.connection("no viable path")));
+    failure.send_replace(Some(connection_failure("no viable path")));
     tokio::time::timeout(
         Duration::from_secs(1),
         exit_count.wait_for(|count| *count == 1),

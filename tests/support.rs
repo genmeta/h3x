@@ -8,8 +8,9 @@ use std::{
 };
 
 use futures::task::AtomicWaker;
-use h3x::{Error, ErrorCode, H3Connection, Result, Role, Settings, Transport, TransportError};
-use qrecovery::{recv::StopSending, send::CancelStream};
+use h3x::{Error, ErrorCode, H3Connection, Role, Settings, Transport};
+use qbase::{error::AppError, sid::Dir};
+use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex},
     sync::{Mutex, mpsc},
@@ -17,8 +18,8 @@ use tokio::{
 
 const STREAM_CAPACITY: usize = 64 * 1024;
 
-type BiStream = (u64, (Stream, Stream));
-type UniStream = (u64, Stream);
+type BiStream = (StreamId, (Stream, Stream));
+type UniStream = (StreamId, Stream);
 
 /// Minimal in-memory QUIC connection used by the request/response examples.
 pub struct Connection {
@@ -135,10 +136,8 @@ impl CancelStream for Stream {
     }
 }
 
-impl TransportError for Stream {
-    fn map_error(error: std::io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
+fn closed(reason: &'static str) -> qtransport::Error {
+    AppError::new(ErrorCode::InternalError.into(), reason).into()
 }
 
 impl Transport for Connection {
@@ -149,41 +148,57 @@ impl Transport for Connection {
         self.role
     }
 
-    async fn open_bi(&self) -> Result<Option<BiStream>> {
-        let id = self.next_bi.fetch_add(4, Ordering::Relaxed);
+    async fn open_bi(&self) -> Result<Option<BiStream>, qtransport::Error> {
+        let id = StreamId::new(
+            self.role,
+            Dir::Bi,
+            self.next_bi.fetch_add(1, Ordering::Relaxed),
+        );
         let (local, peer) = bi_stream();
-        self.outgoing_bi.send((id, peer)).map_err(|_| {
-            ErrorCode::InternalError.connection("peer stopped accepting bidirectional streams")
-        })?;
+        self.outgoing_bi
+            .send((id, peer))
+            .map_err(|_| closed("peer stopped accepting bidirectional streams"))?;
         Ok(Some((id, local)))
     }
 
-    async fn accept_bi(&self) -> Result<BiStream> {
-        self.incoming_bi.lock().await.recv().await.ok_or_else(|| {
-            ErrorCode::InternalError.connection("peer closed the bidirectional stream queue")
-        })
+    async fn accept_bi(&self) -> Result<BiStream, qtransport::Error> {
+        self.incoming_bi
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| closed("peer closed the bidirectional stream queue"))
     }
 
-    async fn open_uni(&self) -> Result<Option<UniStream>> {
-        let id = self.next_uni.fetch_add(4, Ordering::Relaxed);
+    async fn open_uni(&self) -> Result<Option<UniStream>, qtransport::Error> {
+        let id = StreamId::new(
+            self.role,
+            Dir::Uni,
+            self.next_uni.fetch_add(1, Ordering::Relaxed),
+        );
         let (writer, reader) = duplex(STREAM_CAPACITY);
         let direction = Arc::new(DirectionFailure::default());
         self.outgoing_uni
             .send((id, Stream::reader(reader, direction.clone())))
-            .map_err(|_| {
-                ErrorCode::InternalError.connection("peer stopped accepting unidirectional streams")
-            })?;
+            .map_err(|_| closed("peer stopped accepting unidirectional streams"))?;
         Ok(Some((id, Stream::writer(writer, direction))))
     }
 
-    async fn accept_uni(&self) -> Result<UniStream> {
-        self.incoming_uni.lock().await.recv().await.ok_or_else(|| {
-            ErrorCode::InternalError.connection("peer closed the unidirectional stream queue")
-        })
+    async fn accept_uni(&self) -> Result<UniStream, qtransport::Error> {
+        self.incoming_uni
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| closed("peer closed the unidirectional stream queue"))
     }
 
-    fn close(&self, _: String, _: u64) -> Result<()> {
-        Ok(())
+    fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+        std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
 
@@ -204,7 +219,7 @@ pub fn connection_pair_with_callbacks(
     let client = Connection {
         role: Role::Client,
         next_bi: AtomicU64::new(0),
-        next_uni: AtomicU64::new(2),
+        next_uni: AtomicU64::new(0),
         outgoing_bi: client_bi,
         incoming_bi: Mutex::new(client_bi_reply),
         outgoing_uni: client_uni,
@@ -212,8 +227,8 @@ pub fn connection_pair_with_callbacks(
     };
     let server = Connection {
         role: Role::Server,
-        next_bi: AtomicU64::new(1),
-        next_uni: AtomicU64::new(3),
+        next_bi: AtomicU64::new(0),
+        next_uni: AtomicU64::new(0),
         outgoing_bi: server_bi_reply,
         incoming_bi: Mutex::new(server_bi),
         outgoing_uni: server_uni_reply,

@@ -25,6 +25,11 @@ static atomic_bool connected, ipv4_ready, provisioned, time_synced, ap_started;
 static atomic_uint setup_state, disconnect_reason;
 static bool sntp_started, setup_required;
 static const char service_name[] = "smartdev", ap_password[] = "12345678";
+#if CONFIG_IDF_TARGET_ESP32S3
+#define BOOT_GPIO GPIO_NUM_0
+#else
+#define BOOT_GPIO GPIO_NUM_9
+#endif
 
 static esp_err_t save_setup_mode(bool required)
 {
@@ -40,12 +45,12 @@ static esp_err_t save_setup_mode(bool required)
 static void check_button(void *arg)
 {
     static int64_t pressed_at;
-    if (gpio_get_level(GPIO_NUM_9) == 0) {
+    if (gpio_get_level(BOOT_GPIO) == 0) {
         if (!pressed_at) pressed_at = esp_timer_get_time();
     } else if (pressed_at) {
         bool held = esp_timer_get_time() - pressed_at >= 3000000;
         pressed_at = 0;
-        // Restart only after release: GPIO9 low at reset selects the ROM downloader.
+        // Restart only after release: BOOT low at reset selects the ROM downloader.
         if (held) esp_event_post(DQUIC_SETUP_EVENT, RESTART_SETUP, NULL, 0, 0);
     }
 }
@@ -247,7 +252,7 @@ int dquic_network_start(void (*changed)(void))
     const esp_timer_create_args_t timer = { .callback = close_portal, .name = "setup_done" };
     ESP_ERROR_CHECK(esp_timer_create(&timer, &close_timer));
     const gpio_config_t button = {
-        .pin_bit_mask = 1ULL << GPIO_NUM_9,
+        .pin_bit_mask = 1ULL << BOOT_GPIO,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };

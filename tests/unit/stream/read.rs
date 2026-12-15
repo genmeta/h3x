@@ -50,12 +50,6 @@ impl StopSending for Io {
     }
 }
 
-impl TransportError for Io {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
-}
-
 struct PendingIo {
     bytes: Vec<u8>,
     offset: usize,
@@ -81,12 +75,6 @@ impl AsyncRead for PendingIo {
 impl StopSending for PendingIo {
     fn stop(&mut self, code: u64) {
         self.stops.lock().unwrap().push(code);
-    }
-}
-
-impl TransportError for PendingIo {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
     }
 }
 
@@ -202,12 +190,6 @@ fn read_poll_preserves_transient_errors_and_reports_terminal_error_once() {
 
     impl StopSending for ScriptedIo {
         fn stop(&mut self, _: u64) {}
-    }
-
-    impl TransportError for ScriptedIo {
-        fn map_error(error: io::Error) -> Error {
-            Error::from_stream_io(error)
-        }
     }
 
     let reported = Arc::new(Mutex::new(Vec::new()));
@@ -477,11 +459,6 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
     }
     impl StopSending for ShortIo {
         fn stop(&mut self, _: u64) {}
-    }
-    impl TransportError for ShortIo {
-        fn map_error(error: io::Error) -> Error {
-            Error::from_stream_io(error)
-        }
     }
     for response in [false, true] {
         let qpack = crate::qpack::tests::qpack();

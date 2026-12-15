@@ -3,7 +3,7 @@ use std::{
     task::Wake,
 };
 
-use qrecovery::recv::StopSending;
+use qtransport::StopSending;
 
 use super::*;
 use crate::ErrorCode;

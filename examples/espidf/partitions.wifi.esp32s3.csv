@@ -1,0 +1,5 @@
+# Keep the original 4 MiB Arduino data and app partitions intact on the 16 MiB S3.
+# Name, Type, SubType, Offset, Size
+nvs, data, nvs, 0x400000, 0x6000
+phy_init, data, phy, 0x406000, 0x1000
+factory, app, factory, 0x410000, 0xbf0000

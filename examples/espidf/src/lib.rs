@@ -15,10 +15,22 @@ pub mod provisioning;
 #[cfg(feature = "wifi")]
 pub mod mdns;
 
-/// Initialize networking and Tokio's eventfd integration without a test clock or SAR entropy.
+/// Initialize networking, Tokio's eventfd integration and the pre-SNTP clock.
 #[cfg(target_os = "espidf")]
 pub fn initialize_network() -> Result<(), Error> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     esp_idf_sys::link_patches();
+    // SoftAP clients may present a TLS certificate before the station has Internet.
+    // Keep an already newer RTC across warm resets. SNTP takes over after DHCP.
+    let built = env!("DQUIC_BUILD_UNIX_TIME").parse::<u64>()?;
+    if SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() < built {
+        let clock = esp_idf_sys::timeval { tv_sec: built.try_into()?, tv_usec: 0 };
+        if unsafe { esp_idf_sys::settimeofday(&clock, std::ptr::null()) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    println!("CLOCK: unix={} before SNTP", SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
     let eventfd = esp_idf_sys::esp_vfs_eventfd_config_t { max_fds: 4 };
     unsafe {
         esp_idf_sys::esp!(esp_idf_sys::esp_netif_init())?;
@@ -27,17 +39,11 @@ pub fn initialize_network() -> Result<(), Error> {
     Ok(())
 }
 
-/// Initialize only the facilities needed by the loopback validation firmware.
-/// The build timestamp is a test clock, not a substitute for production SNTP.
+/// Enable SAR entropy only for the loopback validation firmware.
 #[cfg(target_os = "espidf")]
 pub fn initialize() -> Result<(), Error> {
     initialize_network()?;
-    let clock = esp_idf_sys::timeval { tv_sec: env!("DQUIC_TEST_UNIX_TIME").parse()?, tv_usec: 0 };
-    // These process-wide facilities are initialized once before Tokio or TLS.
     unsafe {
-        if esp_idf_sys::settimeofday(&clock, std::ptr::null()) != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
         // Loopback has no Wi-Fi/BT entropy source. Keep SAR entropy enabled.
         esp_idf_sys::bootloader_random_enable();
     }
@@ -47,15 +53,18 @@ pub fn initialize() -> Result<(), Error> {
 
 #[cfg(target_os = "espidf")]
 pub fn report_heap(stage: &str) {
-    // Use the same capabilities as malloc for every reported value.
+    // PSRAM can hide pressure on internal memory as HTTP/3 connections accumulate.
     let caps = esp_idf_sys::MALLOC_CAP_DEFAULT;
+    let internal = esp_idf_sys::MALLOC_CAP_INTERNAL | esp_idf_sys::MALLOC_CAP_8BIT;
     unsafe {
         println!(
-            "heap {stage}: total={} free={} minimum={} largest={}",
+            "heap {stage}: total={} free={} minimum={} largest={} internal_free={} internal_minimum={}",
             esp_idf_sys::heap_caps_get_total_size(caps),
             esp_idf_sys::heap_caps_get_free_size(caps),
             esp_idf_sys::heap_caps_get_minimum_free_size(caps),
             esp_idf_sys::heap_caps_get_largest_free_block(caps),
+            esp_idf_sys::heap_caps_get_free_size(internal),
+            esp_idf_sys::heap_caps_get_minimum_free_size(internal),
         );
     }
 }

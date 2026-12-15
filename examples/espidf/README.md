@@ -1,4 +1,4 @@
-# ESP32-C3、ESP32-C6 / ESP-IDF 验证
+# ESP32-C3、ESP32-C6、ESP32-S3 / ESP-IDF 验证
 
 工程位于 h3x 仓库的 `examples/espidf/`。
 保留独立 Cargo workspace，隔离 ESP-IDF 的工具链和目标配置，使用 `std`、
@@ -11,8 +11,7 @@
 `dependencies` 和 `echo` 的两端运行于同一芯片的 ESP-IDF/lwIP 回环接口。
 C3 使用官方 QEMU，C6 使用 USB 连接的实物开发板；`wifi` 使用真实无线网络。
 
-除下面的 2026-12-08 结果外，后文实板、QEMU 结果及内存数据均为迁移前的历史记录。
-当前板上保留的固件以本节结果为准。
+下方的 C6 实板和 C3 QEMU 结果均为历史记录，使用的版本见各节说明。
 
 ## 2026-12-08 C6 迁移后实板验证
 
@@ -118,6 +117,144 @@ python3 tools/build.py echo
 
 临时目录可能在系统清理后消失；标准 SDK/工具安装可按前面的步骤重新准备。
 
+## S3 Wi-Fi 固件
+
+本配置面向 16 MiB Flash、8 MiB 八线 PSRAM 的 ESP32-S3 N16R8，
+使用 USB 转串口的 COM 接口和外接 LED。
+GPIO6 输出高电平时点亮 LED，板载 RGB 灯不参与灯控。主频设为 240 MHz。
+S3 使用 Xtensa 架构，需要支持 Xtensa 的 Rust、rust-src、libclang 和
+`xtensa-esp-elf` GCC。可用 [espup](https://github.com/esp-rs/espup) 安装
+工具链并加载它生成的环境脚本。Intel Mac 可使用 Xtensa Rust 1.88.0.0。
+
+在 `examples/espidf` 中运行，`PORT` 为 COM 口对应的串口路径，
+`python` 使用 ESP-IDF 的 Python 环境。打开串口可能触发复位，看到
+`READY: HTTP/3` 后再用手机配网。
+
+```sh
+RUSTUP_TOOLCHAIN=esp python3 tools/build.py wifi esp32s3
+python tools/flash.py wifi PORT esp32s3
+python tools/monitor.py PORT
+```
+
+烧录会更新引导程序和分区表，首次烧录前请备份 Flash 并核对原有布局。
+S3 的 Wi-Fi 固件使用 `partitions.wifi.esp32s3.csv`，把 NVS 放在
+`0x400000`、应用放在 `0x410000`。本次实板原有的 Arduino 应用和数据
+都在前 4 MiB 内，因此不会被新应用覆盖。配网步骤和灯控客户端与 C6 相同，
+重新配网使用 S3 的 BOOT 键（GPIO0）。
+
+配网前还无法通过 SNTP 校时。冷启动时若 RTC 落后于固件构建时间，
+先将其推进到构建时间，保留更新的 RTC。联网后仍由 SNTP 校时。
+串口会输出 `CLOCK: unix=`。构建时间只是下限，长期离线时可能仍无法验证
+新签发的客户端证书或 OCSP，正式部署需要可靠时钟。
+
+S3 的 Wi-Fi 构建启用八线 PSRAM，单次分配超过 4096 字节时优先使用外部内存，
+并为 DMA 及必须在片内分配的任务栈和驱动预留 64 KiB。参见 [ESP-IDF 外部 RAM 分配规则](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-guides/external-ram.html)。
+最初预留 32 KiB 时，`heap before Wi-Fi` 的默认堆总量由 359,984 字节增至 8,743,096 字节。
+总量含外部内存，不能当作可供 DMA 或任务栈使用的片内空间。
+
+同样标称 512 KiB，片内布局不同。本次 [S3](https://documentation.espressif.com/esp32-s3_technical_reference_manual_en.pdf#page=403)
+把 SRAM0 的 32 KiB 分给指令缓存和指令 RAM，各 16 KiB，SRAM2 又划出
+32 KiB 数据缓存，剩余 448 KiB 可存放普通数据。[C6](https://documentation.espressif.com/esp32-c6_technical_reference_manual_en.pdf#page=171)
+的 512 KiB HP SRAM 均能通过数据总线访问。扣除驻留代码、静态数据和系统
+保留空间，计入可用的低功耗内存后，两份实板日志中的默认堆相差约 44 KiB。
+以下是 C6 历史记录和 S3 启用 PSRAM 前的实测，单位为字节。
+
+| 指标 | C6 | S3 |
+| --- | ---: | ---: |
+| 默认堆总量 | 405,372 | 359,984 |
+| Wi-Fi 启动前空闲 | 320,280 | 269,432 |
+| Wi-Fi 启动后空闲 | 260,984 | 212,972 |
+| Wi-Fi 启动阶段净减少 | 59,296 | 56,460 |
+| Wi-Fi 启动后最大连续块 | 233,472 | 151,552 |
+
+### S3 多连接实测
+
+4 个独立客户端分别访问灯控首页、配网页面、开灯和关灯。满额时另两次接入均在
+QUIC 握手后收到 `HTTP/3 server busy`。空闲客户端收到关闭通知的时间从旧版的
+59.90 秒缩短到 15.11 秒，其他 3 条连接保持打开，新客户端随即补位成功。
+每 8 秒请求一次配网页面的客户端在第 67 秒仍通过原连接收到 200。
+这组测试中，片内专用预留从 32 KiB 增至 64 KiB 后，串口记录的
+`internal_minimum` 从 4,935 字节提高至 31,287 字节。
+
+另测 4 个客户端同时建连，首次收到完整页面用时 1.82–2.98 秒，第二次请求用时
+65–135 ms。客户端发起关闭后，另一个客户端已收到 200 时，仍有 3 个旧客户端
+在等待 QUIC 终止。以上是本次局域网观测值。
+
+### 2026-12-15 S3 局域网灯控实测
+
+同一台 Mac 使用 dquic 0.10.0 客户端，经 Wi-Fi 访问同一块 S3。两版固件都
+启用了 PSRAM，使用相同的证书、时钟初始化和 release 参数（ring 的 C 代码均为 `-O3`）。服务端按
+0.10.0、0.9.2、0.10.0 的顺序切换，分别测 6、12、6 次新连接。另在每版
+各一条已建立的连接上连续开关 12 次。每组先开关预热一次，预热不计入中位数。
+
+| 测量项 | 0.9.2 + 原 h3x 适配层 | 0.10.0 + 原生连接 |
+| --- | ---: | ---: |
+| 新连接握手 | 691.84 ms | 647.45 ms |
+| 握手完成后到收到 HTTP/3 响应 | 182.39 ms | 178.48 ms |
+| 每次握手和响应两段之和 | 891.68 ms | 829.67 ms |
+| 两段合计的 P90 | 960.03 ms | 875.31 ms |
+| 复用连接的单次开关 | 64.72 ms | 65.74 ms |
+
+新连接到收到响应缩短 6.95%，已有连接的单次操作相差约 1 ms。每次请求
+均核对 HTTP/3 200、响应 JSON 和 GPIO6 串口回读。数据不含关闭连接的等待时间，
+也没有测量 LED 发光的时刻。此次对照使用的旧配置中，配网及灯控共享一个处理名额，手机页面仍占用
+连接时另一个客户端会收到 `HTTP/3 server busy`。测速前遇到两次，连接释放后
+重新预热，正式样本全部成功。
+
+另对照相同的 1,658 字节灯控首页，两块板各取 5 次新连接。S3 握手及响应
+合计中位数为 852.75 ms，C6 在 2026-12-12 的历史记录为 560.41 ms。
+两次测试的日期和固件不同，无法单独归因于芯片差异。
+
+### S3 新连接的 X25519 耗时
+
+去掉诊断代码后，以相同方式预热并测量 12 次新连接开关灯，每次均核对
+HTTP/3 响应和 GPIO6 回读。与上面的 0.10.0 数据相比，握手中位数由
+647.45 ms 降至 297.50 ms，握手后到收到响应为 180.32 ms。逐次相加后，
+总耗时中位数由 829.67 ms 降至 **475.48 ms**（减少 42.69%），
+P90 由 875.31 ms 降至 493.28 ms。
+
+同一块板、同一版 dquic 0.10.0 和同一个 Mac 客户端，协商结果为 X25519、
+AES-128-GCM 和 ECDSA P-384。仅将 S3 目标的 C 编译参数改为 `-O2`，
+Rust 的 release 配置不变。以下是每组 3 次完整握手的板端计时中位数。
+
+| TLS 操作 | GCC 14.2 `-O3` | GCC 14.2 `-O2` |
+| --- | ---: | ---: |
+| X25519 密钥交换 | 355.20 ms | 27.55 ms |
+| P-384 证书签名 | 143.19 ms | 143.81 ms |
+
+从固件 ELF 测得，ring 的 X25519 标量乘法函数从 17,369 字节缩至 2,260 字节，
+板上指令缓存为 16 KiB。另将两种编译结果放在同一诊断固件里，交替运行 6 对
+相同输入，逐对核对公钥和共享结果。生成公钥和做标量乘法期间，指令总线
+缓存未命中次数的中位数从约 166,423 降至 581，单独的标量乘法从
+341.55 ms 降至 15.60 ms。计数器统计该时段内的全芯片活动。
+
+[S3 的签名外设](https://documentation.espressif.com/esp32_s3_datasheet_en.pdf#page=5)支持 RSA。
+另测 Mbed TLS 的 P-384 签名，用板上临时密钥，每次调用约 4,800 次
+[硬件大整数乘法](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-reference/kconfig.html#config-mbedtls-hardware-mpi)，
+6 次均验签成功。对 130 字节消息签名，各去掉首轮，Mbed TLS 和 ring 的
+中位数分别为 185.11 ms 和 143.22 ms。固件继续用 ring 签名。
+
+### 2026-12-15 S3 板内灯控对照
+
+在同一块 240 MHz S3 上用未启用 PSRAM 的临时诊断固件运行客户端和服务端，经 lwIP 回环
+建立 QUIC 连接、验证灯控证书，并用 HTTP/3 交替请求开关 GPIO6。两版各
+完成 8 次独立连接，响应和引脚回读均正确。去掉首轮开关后，取余下 6 次
+的中位数。两版均使用 Xtensa Rust 1.88.0.0、ESP-IDF v5.4.2 和相同的
+release 优化参数。
+
+| 测量项 | dquic 0.9.2 + 原 h3x 适配层 | dquic 0.10.0 + 原生连接 |
+| --- | ---: | ---: |
+| 创建客户端到 QUIC 握手完成 | 2673.13 ms | 2062.40 ms |
+| HTTP/3 等待 SETTINGS 到收到完整响应 | 360.02 ms | 371.96 ms |
+| 每次握手和 HTTP/3 两段之和 | 3033.14 ms | 2434.23 ms |
+| 创建客户端到连接关闭 | 9822.35 ms | 5872.90 ms |
+
+两段合计耗时减少约 599 ms（19.75%）。该结果包含客户端和服务端两侧
+协议栈变化，不能推算手机或 Mac 通过 Wi-Fi 控灯的延迟。
+用灯控证书私钥单独签名 130 字节，6 次中去掉首次，P-384 签名中位数为
+142.854 ms 和 142.822 ms。qtls 0.3.0 在 ESP-IDF 上替换了 P-256 密钥
+交换和 AES-128-GCM 的实现，P-384 签名仍由 ring 0.17.14 在软件中完成。
+
 ## C6 Wi-Fi 配网与联网示例
 
 ```sh
@@ -179,8 +316,11 @@ python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
   分别传给 `Dock::bootstrap4`、`bootstrap6`；失败重试，网络变化撤销旧任务。
   此处是 dquic 的 STUN 服务，不是通用 RFC STUN。串口输出本地/公网映射和 NAT 类型。
 - init 仅经 mDNS 发现；灯控的 DoH 上报接入暂留空，当前局域网测试通过 mDNS 发现。
-- 两个域名共享一个已握手 HTTP/3 请求处理名额，保留小流控窗口、2 KiB 请求头和零容量 QPACK 动态表。
-  配网状态返回 connected 后结束配网连接，释放名额供浏览器切网后打开灯控页。
+- 两个域名共享 HTTP/3 连接名额。开启 `CONFIG_SPIRAM_USE_MALLOC` 的 S3 为 4 个，
+  仅用片内内存的 C6 为 1 个。名额在 QUIC 握手后分配，满额时新连接收到
+  `H3_EXCESSIVE_LOAD`。同一连接内仍按顺序处理请求。
+- 每次等待下一条请求流最多 15 秒，单个请求处理限时 12 秒。持续操作可以保持连接，
+  配网状态返回 connected 后主动结束该连接。释放名额无需等待 QUIC 完全终止。
 
 当前双域名固件为 2,493,920 字节（2.378 MiB），比前一轮增加 49,216 字节，应用分区剩余 13.559 MiB。
 验证记录保存在 `target/hardware/esp32c6/2026-12-08/http3-provisioning/`。
@@ -197,11 +337,11 @@ DHCP 后立即保存完成状态，以及 15 秒内复位后的自动重连：
 python3 tools/test_network_state.py
 ```
 
-通过 `src/http3/transport.rs` 对接 dquic 0.9.1 的流接口。两个灯控路由使用
-h3x 的 `H3Connection` 和标准 `http::Request` / `Response`。
-dquic 0.9.1、qconnection 0.11、qtransport 0.3 和 qtls 0.2.1 使用 crates.io 版本，
-与 h3x 共享 qbase/qrecovery 0.8，
-不需要检出相邻的 dquic 仓库或添加本地 patch。样例证书和生成脚本位于 `keychain/`。
+示例把 dquic 的 `ArcConnection` 直接传给 `H3Connection::new`，由 QUIC 连接提供本端角色。
+两个灯控路由使用标准 `http::Request` 和 `http::Response`。
+示例使用本仓库的 h3x 和 crates.io 的 dquic 0.10.0、qtls 0.3.0、esp-idf-sys 0.39.0。
+两者共享 qbase 0.9.0 和 qtransport 0.4.0，无需单独检出 dquic。
+样例证书和生成脚本位于 `keychain/`。
 
 运行我们自己的 dquic+h3x 客户端（Mac Intel；其他主机替换原生 target）：
 
@@ -219,8 +359,8 @@ IP 以串口 `NETWORK: IPv4` 为准。客户端显式绑定正确本地接口，
 确认 HTTP/3 GOAWAY，然后打印结果并退出。连续测试时由脚本在两次调用间
 执行 `sleep 3`，为 C6 回收连接留出时间。电脑与 C6 需要能够相互访问。
 
-本机真实 QUIC/HTTP3 回归同时覆盖开关灯、405、404、413、错误请求不写 GPIO，
-以及连接终止错误一致性：
+本机真实 QUIC/HTTP3 回归同时覆盖开关灯、405、404、413、错误请求不写 GPIO、
+跨域名共享 4 个名额、超额拒绝、释放后重新接入和连接终止错误一致性。
 
 ```sh
 cargo test --locked --target x86_64-apple-darwin --features wifi --lib

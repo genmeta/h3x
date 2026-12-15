@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use h3x::{ErrorCode, ReadResponse};
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]

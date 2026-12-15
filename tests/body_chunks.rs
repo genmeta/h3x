@@ -10,7 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use h3x::{ArcWndBuf, Error, ErrorCode};
-use qrecovery::recv::StopSending;
+use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
 #[derive(Default)]

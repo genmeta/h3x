@@ -77,8 +77,7 @@ pub async fn respond(request: Request<Body>) -> Result<Response<Body>, Error> {
                 let connected = state["state"] == "connected";
                 let mut response = json(StatusCode::OK, state)?;
                 if connected {
-                    // Release the single HTTP/3 slot before the browser switches
-                    // networks and opens the lamp identity.
+                    // Release this connection before the browser switches networks.
                     response.extensions_mut().insert(crate::http3::CloseAfterResponse);
                 }
                 Ok(response)

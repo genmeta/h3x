@@ -9,6 +9,10 @@ rustflags = ["--cfg", "espidf_time64"]
 linker = "ldproxy"
 rustflags = ["--cfg", "espidf_time64"]
 
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+rustflags = ["--cfg", "espidf_time64"]
+
 [unstable]
 build-std = ["std", "panic_abort"]
 
@@ -18,3 +22,7 @@ RUSTC_BOOTSTRAP = "1"
 # Espressif GCC 14's ilp32 ABI omits this macro; ring uses it to select 32-bit C.
 CFLAGS_riscv32imc_esp_espidf = "-D__ILP32__=1 -g0"
 CFLAGS_riscv32imac_esp_espidf = "-D__ILP32__=1 -g0"
+CC_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-gcc"
+AR_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-ar"
+# With GCC 14, -O3 expands ring's X25519 scalar multiplication beyond the S3's 16 KiB I-cache.
+CFLAGS_xtensa_esp32s3_espidf = "-D__ILP32__=1 -g0 -mlongcalls -O2"

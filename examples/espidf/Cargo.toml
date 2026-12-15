@@ -15,12 +15,12 @@ lamp-client = ["wifi", "dep:nix"]
 
 [dependencies]
 bytes = "1"
-dquic = { version = "0.9.1", optional = true }
+dquic = { version = "0.10.0", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 h3x = { path = "../..", version = "0.8", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
-qtls = "0.2.1"
+qtls = "0.3.0"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 socket2 = { version = "0.6", features = ["all"], optional = true }
@@ -31,7 +31,7 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-
 nix = { version = "0.32", optional = true, features = ["net"] }
 
 [target.'cfg(target_os = "espidf")'.dependencies]
-esp-idf-sys = "0.38.1"
+esp-idf-sys = "0.39.0"
 
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
@@ -65,6 +65,10 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# P-384 CertificateVerify runs in software on ESP32-C6 and ESP32-S3.
+[profile.release.package.ring]
+opt-level = 3
 
 [package.metadata.esp-idf-sys]
 esp_idf_version = "v5.4.2"
