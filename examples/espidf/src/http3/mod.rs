@@ -1,5 +1,4 @@
 //! Bare h3x HTTP/3 endpoints for the ESP lamp example.
-mod transport;
 
 #[cfg(all(test, not(target_os = "espidf")))]
 mod tests;
@@ -18,12 +17,11 @@ use http_body_util::BodyExt;
 #[cfg(not(target_os = "espidf"))]
 use http_body_util::Full;
 use tokio::{sync::Semaphore, time::timeout};
-use transport::Transport;
 
 use crate::Error;
 
 type SetLamp = fn(bool) -> Result<bool, Error>;
-type Connection = H3Connection<Transport>;
+type Connection = H3Connection<ArcConnection>;
 
 #[derive(Clone)]
 pub(crate) struct CloseAfterResponse;
@@ -32,7 +30,9 @@ const MAX_FIELD_SECTION_SIZE: u64 = 2 * 1024;
 const INITIAL_CONNECTION_WINDOW: u32 = 16 * 1024;
 const INITIAL_BIDI_STREAM_WINDOW: u32 = 8 * 1024;
 const INITIAL_UNI_STREAM_WINDOW: u32 = 4 * 1024;
-const MAX_HTTP3_CONNECTIONS: usize = 1;
+// Both identities share the same heap. Keep the single slot on internal-RAM-only boards.
+const MAX_HTTP3_CONNECTIONS: usize = if cfg!(any(not(target_os = "espidf"), esp_idf_spiram_use_malloc)) { 4 } else { 1 };
+const HTTP3_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(target_os = "espidf"))]
 const MAX_RESPONSE_BODY_SIZE: usize = 16 * 1024;
 
@@ -53,7 +53,7 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     if native.alpn() != ALPN {
         return Err("server did not negotiate h3".into());
     }
-    let connection = http3_connection(native.clone(), Role::Client)?;
+    let connection = http3_connection(native.clone())?;
     let started = std::time::Instant::now();
     let result = async {
         connection.peer_settings().await?;
@@ -66,7 +66,7 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     } else {
         connection.close("HTTP/3 request failed", ErrorCode::NoError.as_u64())
     };
-    native.close(ErrorCode::NoError.as_u64().try_into()?, "HTTP/3 request finished").await;
+    native.close(ErrorCode::NoError.into(), "HTTP/3 request finished").await;
     eprintln!("HTTP3 timing: connection closed {:?}", started.elapsed());
     closed?;
     result
@@ -108,9 +108,9 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     Ok((parts.status, bytes))
 }
 
-fn http3_connection(native: ArcConnection, role: Role) -> h3x::Result<Connection> {
+fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
     // Use literal QPACK fields and a small field-section limit.
-    H3Connection::new(Transport::new(native, role), Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?, |_| {})
+    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?, |_| {})
 }
 
 pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {
@@ -138,36 +138,37 @@ where
 {
     static PERMITS: Semaphore = Semaphore::const_new(MAX_HTTP3_CONNECTIONS);
     let Ok(_permit) = PERMITS.try_acquire() else {
-        native.close(0x0107u32.into(), "HTTP/3 server busy").await;
+        native.close(ErrorCode::ExcessiveLoad.into(), "HTTP/3 server busy").await;
         return Ok(());
     };
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 handshake complete");
-    let connection = http3_connection(native, Role::Server)?;
-    let result = timeout(Duration::from_secs(60), async {
-        loop {
-            let (writer, reader) = connection.accept_bi().await?;
+    let connection = http3_connection(native)?;
+    let result = async {
+        while let Ok(stream) = timeout(HTTP3_IDLE_TIMEOUT, connection.accept_bi()).await {
+            let (writer, reader) = stream?;
             let finished = timeout(Duration::from_secs(12), async {
                 let request = reader.read_request(connection.qpack().clone()).await?;
                 let method = request.method().clone();
                 let response = handler(request).await?;
                 let finished = response.extensions().get::<CloseAfterResponse>().is_some();
                 writer.write_response(response, method, connection.qpack().clone()).await?;
+                if finished {
+                    connection.clone().goaway().await?;
+                }
                 Ok::<bool, Error>(finished)
             }).await??;
             if finished {
-                connection.clone().goaway().await?;
-                return Ok::<(), Error>(());
+                break;
             }
         }
-        #[allow(unreachable_code)]
         Ok::<(), Error>(())
-    }).await;
+    }.await;
     connection.close("HTTP/3 connection finished", ErrorCode::NoError.as_u64())?;
     println!("HTTP3: connection finished {result:?}");
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 connection finished");
-    result?
+    result
 }
 
 pub async fn lamp(request: http::Request<Body>, set_lamp: SetLamp) -> Result<Response<Body>, Error> {

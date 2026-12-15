@@ -51,12 +51,6 @@ impl CancelStream for Io {
     }
 }
 
-impl TransportError for Io {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
-}
-
 fn events() -> StreamEventHandler {
     Arc::new(|_| {})
 }
@@ -79,12 +73,6 @@ impl AsyncWrite for FailingIo {
 
 impl CancelStream for FailingIo {
     fn cancel(&mut self, _: u64) {}
-}
-
-impl TransportError for FailingIo {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
 }
 
 #[tokio::test]

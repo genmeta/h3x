@@ -6,7 +6,7 @@ use std::{
 
 use bytes::Bytes;
 use qbase::varint::{VarInt, WriteVarInt};
-use qrecovery::recv::StopSending;
+use qtransport::StopSending;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::*;
@@ -249,12 +249,6 @@ impl StopSending for StoppableReader {
     }
 }
 
-impl crate::TransportError for StoppableReader {
-    fn map_error(error: io::Error) -> crate::Error {
-        crate::Error::from_stream_io(error)
-    }
-}
-
 #[tokio::test]
 async fn stream_types_and_controls_cover_known_unknown_and_forbidden_values() {
     for (byte, expected) in [
@@ -341,7 +335,7 @@ async fn stream_types_and_controls_cover_known_unknown_and_forbidden_values() {
     );
 }
 
-struct FailingReader;
+struct FailingReader(qtransport::StreamError);
 
 impl AsyncRead for FailingReader {
     fn poll_read(
@@ -349,7 +343,7 @@ impl AsyncRead for FailingReader {
         _: &mut Context<'_>,
         _: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Poll::Ready(Err(io::Error::other("boom")))
+        Poll::Ready(Err(self.0.clone().into()))
     }
 }
 
@@ -357,24 +351,34 @@ impl StopSending for FailingReader {
     fn stop(&mut self, _: u64) {}
 }
 
-impl crate::TransportError for FailingReader {
-    fn map_error(error: io::Error) -> crate::Error {
-        crate::Error::from(error).connection()
-    }
-}
-
 #[tokio::test]
 async fn io_failures_are_mapped_by_decoder_context() {
+    use qbase::{error::AppError, frame::ResetStreamError};
+    use qtransport::StreamError;
+
+    let mut reset = FailingReader(StreamError::Reset(ResetStreamError::new(
+        ErrorCode::RequestCancelled.into(),
+        VarInt::default(),
+    )));
     assert_code(
-        be_frame_type(&mut FailingReader).await.unwrap_err(),
+        be_frame_type(&mut reset).await.unwrap_err(),
         ErrorCode::InternalError,
     );
+    assert_eq!(be_stream_type(&mut reset).await.unwrap(), None);
     assert_code(
-        be_stream_type(&mut FailingReader).await.unwrap_err(),
-        ErrorCode::InternalError,
-    );
-    assert_code(
-        be_control(&mut FailingReader).await.unwrap_err(),
+        be_control(&mut reset).await.unwrap_err(),
         ErrorCode::ClosedCriticalStream,
+    );
+
+    let mut closed = FailingReader(StreamError::Connection(
+        AppError::new(ErrorCode::IdError.into(), "closed").into(),
+    ));
+    assert_code(
+        be_stream_type(&mut closed).await.unwrap_err(),
+        ErrorCode::IdError,
+    );
+    assert_code(
+        be_control(&mut closed).await.unwrap_err(),
+        ErrorCode::IdError,
     );
 }

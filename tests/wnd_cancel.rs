@@ -1,5 +1,5 @@
 use h3x::{ArcWndBuf, Error, ErrorCode};
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]

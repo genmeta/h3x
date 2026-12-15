@@ -10,16 +10,15 @@ use std::{
     time::Duration,
 };
 
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qbase::{error::AppError, sid::Dir};
+use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{Notify, watch},
 };
 
 use super::Pool;
-use crate::{
-    Error, ErrorCode, H3Connection, Result, Role, Settings, Transport, UnreusableCallback,
-};
+use crate::{Error, ErrorCode, H3Connection, Role, Settings, Transport, UnreusableCallback};
 
 #[derive(Default)]
 struct DummyIo;
@@ -60,14 +59,8 @@ impl CancelStream for DummyIo {
     fn cancel(&mut self, _: u64) {}
 }
 
-impl crate::TransportError for DummyIo {
-    fn map_error(error: io::Error) -> crate::Error {
-        crate::Error::from_stream_io(error)
-    }
-}
-
 struct DummyTransport {
-    failure: watch::Sender<Option<Error>>,
+    failure: watch::Sender<Option<qtransport::Error>>,
 }
 
 impl DummyTransport {
@@ -86,31 +79,43 @@ impl Transport for DummyTransport {
         Role::Client
     }
 
-    async fn open_bi(&self) -> Result<Option<(u64, (Self::StreamReader, Self::StreamWriter))>> {
-        Ok(Some((0, (DummyIo, DummyIo))))
+    async fn open_bi(
+        &self,
+    ) -> Result<Option<(StreamId, (Self::StreamReader, Self::StreamWriter))>, qtransport::Error>
+    {
+        Ok(Some((
+            StreamId::new(self.role(), Dir::Bi, 0),
+            (DummyIo, DummyIo),
+        )))
     }
 
-    async fn accept_bi(&self) -> Result<(u64, (Self::StreamReader, Self::StreamWriter))> {
+    async fn accept_bi(
+        &self,
+    ) -> Result<(StreamId, (Self::StreamReader, Self::StreamWriter)), qtransport::Error> {
         pending().await
     }
 
-    async fn open_uni(&self) -> Result<Option<(u64, Self::StreamWriter)>> {
-        Ok(Some((2, DummyIo)))
+    async fn open_uni(&self) -> Result<Option<(StreamId, Self::StreamWriter)>, qtransport::Error> {
+        Ok(Some((StreamId::new(self.role(), Dir::Uni, 0), DummyIo)))
     }
 
-    async fn accept_uni(&self) -> Result<(u64, Self::StreamReader)> {
+    async fn accept_uni(&self) -> Result<(StreamId, Self::StreamReader), qtransport::Error> {
         let mut rx = self.failure.subscribe();
         let error = rx
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| ErrorCode::NoError.connection("closed"))?
+            .expect("transport owns the sender")
             .clone()
             .unwrap();
         Err(error)
     }
 
-    fn close(&self, _: String, _: u64) -> Result<()> {
-        Ok(())
+    fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+        std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
 

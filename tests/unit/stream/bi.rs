@@ -10,7 +10,7 @@ use qbase::varint::VarInt;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::*;
-use crate::{Error, ErrorCode, ReadRequest, ReadResponse, Settings, TransportError};
+use crate::{ErrorCode, ReadRequest, ReadResponse, Settings};
 
 #[derive(Clone, Default)]
 struct Io(Arc<Mutex<Vec<u64>>>);
@@ -440,12 +440,6 @@ impl StopSending for TransportCloseReader {
     }
 }
 
-impl TransportError for TransportCloseReader {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
-}
-
 #[test]
 fn close_after_transport_clears_registries_and_drains_ready_readers() {
     let streams = ArcBiStreams::<TransportCloseReader, Io>::new(Role::Server);
@@ -542,12 +536,6 @@ impl StopSending for FinReader {
     fn stop(&mut self, _: u64) {}
 }
 
-impl TransportError for FinReader {
-    fn map_error(error: io::Error) -> Error {
-        Error::from_stream_io(error)
-    }
-}
-
 impl AsyncRead for ResetReader {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -555,7 +543,11 @@ impl AsyncRead for ResetReader {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         if self.offset == self.bytes.len() {
-            return Poll::Ready(Err(io::Error::other("peer reset the stream")));
+            let reset = qbase::frame::ResetStreamError::new(
+                ErrorCode::RequestCancelled.into(),
+                VarInt::try_from(self.offset).unwrap(),
+            );
+            return Poll::Ready(Err(qtransport::StreamError::Reset(reset).into()));
         }
         let count = (self.bytes.len() - self.offset).min(buf.remaining());
         buf.put_slice(&self.bytes[self.offset..self.offset + count]);
@@ -566,12 +558,6 @@ impl AsyncRead for ResetReader {
 
 impl StopSending for ResetReader {
     fn stop(&mut self, _: u64) {}
-}
-
-impl TransportError for ResetReader {
-    fn map_error(_: io::Error) -> Error {
-        ErrorCode::RequestCancelled.stream("peer reset the stream")
-    }
 }
 
 #[tokio::test]

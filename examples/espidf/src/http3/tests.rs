@@ -77,7 +77,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let (_, remote, native) = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "walle.lamp.dhttp.net");
-        let connection = http3_connection(native.clone(), Role::Client)?;
+        let connection = http3_connection(native.clone())?;
         let settings = connection.peer_settings().await?;
         assert_eq!(settings.get(h3x::SETTINGS_MAX_FIELD_SECTION_SIZE), Some(MAX_FIELD_SECTION_SIZE));
 
@@ -86,6 +86,28 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(body, b"{\"lamp\":\"on\",\"gpio\":6,\"level\":1}\n");
         assert!(LAMP.load(Ordering::SeqCst));
         assert_eq!(WRITES.load(Ordering::SeqCst), 1);
+
+        // Keep the first lamp connection open across other clients and both identities.
+        let mut clients = Vec::new();
+        for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net", "walle.lamp.dhttp.net"] {
+            let (_, _, other) = endpoint.connect(format!("{name}:{}", bound.port())).await?;
+            let client = http3_connection(other)?;
+            client.peer_settings().await?;
+            assert_eq!(request(&client, name, Method::GET, "/", b"").await?.0, StatusCode::OK);
+            clients.push(client);
+        }
+        let (_, _, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let busy = http3_connection(extra)?.peer_settings().await.err().expect("fifth connection admitted");
+        assert_eq!(busy.code, ErrorCode::ExcessiveLoad);
+        let leaving = clients.pop().unwrap();
+        let transport = leaving.transport().clone();
+        leaving.goaway().await?;
+        transport.close(0u32.into(), "test complete").await;
+        let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        assert_eq!(fetch(next, Method::GET, "/", b"").await?.0, StatusCode::OK);
+        for client in clients {
+            client.goaway().await?;
+        }
 
         assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);

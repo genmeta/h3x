@@ -1,6 +1,7 @@
 use std::{
     io,
     pin::Pin,
+    result::Result,
     sync::{
         TryLockError,
         atomic::{AtomicUsize, Ordering},
@@ -11,7 +12,8 @@ use std::{
 };
 
 use codec::instruction::DecoderInstruction;
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qbase::{error::AppError, sid::Dir};
+use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::*;
@@ -111,12 +113,6 @@ impl CancelStream for TestIo {
     fn cancel(&mut self, _: u64) {}
 }
 
-impl crate::TransportError for TestIo {
-    fn map_error(error: io::Error) -> crate::Error {
-        crate::Error::from_stream_io(error)
-    }
-}
-
 pub(crate) struct TestTransport {
     mode: u8,
     closes: AtomicUsize,
@@ -143,29 +139,33 @@ impl crate::Transport for TestTransport {
         crate::Role::Client
     }
 
-    async fn open_bi(&self) -> Result<Option<(u64, (TestIo, TestIo))>> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (TestIo, TestIo))>, qtransport::Error> {
         Ok(None)
     }
 
-    async fn accept_bi(&self) -> Result<(u64, (TestIo, TestIo))> {
-        Err(ErrorCode::InternalError.connection("unused"))
+    async fn accept_bi(&self) -> Result<(StreamId, (TestIo, TestIo)), qtransport::Error> {
+        Err(AppError::new(ErrorCode::InternalError.into(), "unused").into())
     }
 
-    async fn open_uni(&self) -> Result<Option<(u64, TestIo)>> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, TestIo)>, qtransport::Error> {
         match self.mode {
             0 => Ok(None),
-            1 => Ok(Some((2, TestIo))),
-            _ => Err(ErrorCode::InternalError.connection("open failed")),
+            1 => Ok(Some((StreamId::new(self.role(), Dir::Uni, 0), TestIo))),
+            _ => Err(AppError::new(ErrorCode::InternalError.into(), "open failed").into()),
         }
     }
 
-    async fn accept_uni(&self) -> Result<(u64, TestIo)> {
-        Err(ErrorCode::InternalError.connection("unused"))
+    async fn accept_uni(&self) -> Result<(StreamId, TestIo), qtransport::Error> {
+        Err(AppError::new(ErrorCode::InternalError.into(), "unused").into())
     }
 
-    fn close(&self, _: String, _: u64) -> Result<()> {
+    fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.closes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
 

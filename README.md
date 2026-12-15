@@ -16,8 +16,15 @@ h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dqui
 
 ## Connection Lifecycle
 
-Construct `H3Connection<T>` inside a Tokio runtime. Connection initialization starts
-the unidirectional stream accept task and control and QPACK writers.
+After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
+`H3Connection::new` inside a Tokio runtime. Its role comes from the QUIC handshake.
+
+```rust,ignore
+let connection = h3x::H3Connection::new(native, h3x::Settings::default(), |_| {})?;
+```
+
+Connection initialization starts the unidirectional stream accept task and the
+control and QPACK writers.
 `control.sync_control_with(...)` opens and owns the local control stream, writes SETTINGS, then
 waits for the local admission boundary to freeze, then writes GOAWAY once.
 `Control` holds only local and peer settings. The stream view notifies shutdown
@@ -46,8 +53,8 @@ failure, and terminal transport I/O failure are retained as the first H3 error.
 Direction completion is reported as `Result<(), Error>`, so normal and failed
 completion share registry cleanup while failures additionally propagate to the
 paired direction, QPACK, or the connection according to their scope.
-Custom receive/send types must implement `qrecovery::recv::StopSending` and
-`qrecovery::send::CancelStream`, respectively. HTTP/3 calls these explicitly with
+Custom receive/send types must implement `qtransport::StopSending` and
+`qtransport::CancelStream`, respectively. HTTP/3 calls these explicitly with
 the protocol error code before releasing unfinished directions; it does not rely
 on the underlying transport's `Drop` implementation.
 
@@ -268,8 +275,9 @@ assert_eq!(error.code, ErrorCode::MessageError);
 assert_eq!(Error::from(std::io::Error::from(error.clone())), error);
 ```
 
-Transport adapters report connection failures through open/accept and stream I/O,
-retaining the supplied close reason. Construct failures with `code.stream(reason)` or
+h3x maps QUIC errors from open, accept and stream I/O. It preserves application
+close reasons and treats a request stream reset as a stream failure.
+Construct failures with `code.stream(reason)` or
 `code.connection(reason)`, supplying both the context and scope at the point of failure.
 
 ## Server-Initiated Requests

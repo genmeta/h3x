@@ -11,9 +11,9 @@ root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 binary = sys.argv[1] if len(sys.argv) > 1 else "dependencies"
 chip = sys.argv[2] if len(sys.argv) > 2 else "esp32c3"
-targets = {"esp32c3": "riscv32imc-esp-espidf", "esp32c6": "riscv32imac-esp-espidf"}
+targets = {"esp32c3": "riscv32imc-esp-espidf", "esp32c6": "riscv32imac-esp-espidf", "esp32s3": "xtensa-esp32s3-espidf"}
 if len(sys.argv) > 3 or binary not in ("dependencies", "echo", "wifi") or chip not in targets:
-    raise SystemExit("usage: python3 tools/build.py [dependencies|echo|wifi] [esp32c3|esp32c6]")
+    raise SystemExit("usage: python3 tools/build.py [dependencies|echo|wifi] [esp32c3|esp32c6|esp32s3]")
 
 env = os.environ.copy()
 env["RUSTC_BOOTSTRAP"] = "1"  # Rust 1.88's build-std; application code is stable.
@@ -41,9 +41,13 @@ if binary == "wifi":
             sources.update(str(source.relative_to(root)).encode() + b"\0" + source.read_bytes())
     sources.update((root / "wifi-components.toml").read_bytes())
     contents += f"\n# dquic_network sources: {sources.hexdigest()}\n"
-    contents = contents.replace('"' + str(root / "partitions.csv") + '"', '"' + str(root / "partitions.wifi.csv") + '"')
+    partitions = "partitions.wifi.esp32s3.csv" if chip == "esp32s3" else "partitions.wifi.csv"
+    contents = contents.replace('"' + str(root / "partitions.csv") + '"', '"' + str(root / partitions) + '"')
     metadata = tomllib.loads((root / "Cargo.toml").read_text())["package"]["metadata"]["esp-idf-sys"]
-    env["ESP_IDF_COMPONENTS"] = ";".join(metadata["esp_idf_components"] + ["dquic_network"])
+    components = metadata["esp_idf_components"] + ["dquic_network"]
+    if chip == "esp32s3":
+        components.append("esp_psram")
+    env["ESP_IDF_COMPONENTS"] = ";".join(components)
     extras = target / "extra-components.toml"
     extras.write_text((root / "wifi-components.toml").read_text().replace('"components/', '"' + str(root / "components") + '/'))
     env["ESP_IDF_SYS_EXTRA_COMPONENTS_FILE"] = str(extras)
@@ -53,7 +57,9 @@ env["ESP_IDF_SDKCONFIG_DEFAULTS"] = str(defaults)
 env["ESP_IDF_SDKCONFIG"] = str(target / "sdkconfig")
 tools = root / ".embuild/espressif"
 sdk = tools / "esp-idf/v5.4.2"
-gcc = sorted(tools.glob("tools/riscv32-esp-elf/*/riscv32-esp-elf/bin"))
+compiler = "xtensa-esp-elf" if chip == "esp32s3" else "riscv32-esp-elf"
+gcc_path = f"tools/{compiler}/*/{compiler}/bin"
+gcc = sorted(tools.glob(gcc_path))
 python_env = sorted(tools.glob("python_env/idf5.4_py*_env"))
 if sdk.is_dir() and gcc and python_env:
     env["IDF_PATH"] = str(sdk)
@@ -65,7 +71,7 @@ if sdk.is_dir() and gcc and python_env:
     roms = sorted(tools.glob("tools/esp-rom-elfs/*"))
     if roms:
         env["ESP_ROM_ELF_DIR"] = str(roms[-1])
-    if "LIBCLANG_PATH" not in env and Path("/Library/Developer/CommandLineTools/usr/lib/libclang.dylib").exists():
+    if chip != "esp32s3" and "LIBCLANG_PATH" not in env and Path("/Library/Developer/CommandLineTools/usr/lib/libclang.dylib").exists():
         env["LIBCLANG_PATH"] = "/Library/Developer/CommandLineTools/usr/lib"
 
 cargo = ["cargo", "build", "--locked", "--target", targets[chip], "-Z", "build-std=std,panic_abort"]
@@ -74,7 +80,7 @@ if binary == "wifi":
 # SDK setup must precede ring's C build. Repeating this is incremental.
 subprocess.run(cargo + ["-p", "esp-idf-sys"], env=env, check=True)
 if not gcc:
-    gcc = sorted(tools.glob("tools/riscv32-esp-elf/*/riscv32-esp-elf/bin"))
+    gcc = sorted(tools.glob(gcc_path))
     if gcc:
         env["PATH"] = str(gcc[-1]) + os.pathsep + env["PATH"]
 args = ["--bin", binary]
