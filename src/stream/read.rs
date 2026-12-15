@@ -6,12 +6,12 @@ use std::{
 };
 
 use http_body_util::{BodyExt, StreamBody};
-use qrecovery::recv::StopSending;
+use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
 use crate::{
-    ArcQpack, ArcWndBuf, Body, BoxError, Error, ErrorCode, Trailers, TransportError,
+    ArcQpack, ArcWndBuf, Body, BoxError, Error, ErrorCode, Trailers,
     common::{
         request::{ReadRequest, Request},
         response::{ReadResponse, Response},
@@ -72,11 +72,11 @@ impl<R: StopSending> StopSending for &H3ReadStream<R> {
 
 impl<R: StopSending> StopSending for H3ReadStream<R> {
     fn stop(&mut self, error_code: u64) {
-        qrecovery::recv::StopSending::stop(&mut &*self, error_code);
+        qtransport::StopSending::stop(&mut &*self, error_code);
     }
 }
 
-impl<R: AsyncRead + StopSending + TransportError + Unpin> AsyncRead for H3ReadStream<R> {
+impl<R: AsyncRead + StopSending + Unpin> AsyncRead for H3ReadStream<R> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -139,7 +139,7 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> AsyncRead for H3ReadSt
                 Poll::Ready(Err(error))
             }
             Poll::Ready(Err(error)) => {
-                let error = R::map_error(error);
+                let error = Error::from_stream_io(error);
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
@@ -168,7 +168,7 @@ pub(crate) enum NextFrame {
     Trailer(Frame<frame::Headers>),
 }
 
-impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
+impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
     async fn decode(
         &self,
         qpack: &ArcQpack,
@@ -191,14 +191,19 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
     }
 
     async fn read_frame(&mut self) -> crate::Result<Option<H3Frame>> {
-        let Some(ty) = frame::be_frame_type(self).await.map_err(R::map_error)? else {
+        let Some(ty) = frame::be_frame_type(self)
+            .await
+            .map_err(Error::from_stream_io)?
+        else {
             return Ok(None);
         };
-        let length = frame::be_frame_length(self).await.map_err(R::map_error)?;
+        let length = frame::be_frame_length(self)
+            .await
+            .map_err(Error::from_stream_io)?;
         frame::be_frame_payload(self, ty, length)
             .await
             .map(Some)
-            .map_err(R::map_error)
+            .map_err(Error::from_stream_io)
     }
 
     pub(crate) async fn read_headers_frame(
@@ -210,7 +215,7 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
                 Some(H3Frame::Unknown { length, .. }) => {
                     frame::skip_payload(self, length.into_u64())
                         .await
-                        .map_err(R::map_error)?;
+                        .map_err(Error::from_stream_io)?;
                 }
                 Some(_) => {
                     return Err(ErrorCode::FrameUnexpected
@@ -227,12 +232,17 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
     ) -> crate::Result<Option<NextFrame>> {
         if trailers {
             loop {
-                match frame::be_frame_type(self).await.map_err(R::map_error)? {
+                match frame::be_frame_type(self)
+                    .await
+                    .map_err(Error::from_stream_io)?
+                {
                     Some(frame::FrameType::Unknown(_)) => {
-                        let length = frame::be_frame_length(self).await.map_err(R::map_error)?;
+                        let length = frame::be_frame_length(self)
+                            .await
+                            .map_err(Error::from_stream_io)?;
                         frame::skip_payload(self, length.into_u64())
                             .await
-                            .map_err(R::map_error)?;
+                            .map_err(Error::from_stream_io)?;
                     }
                     Some(_) => {
                         return Err(
@@ -250,7 +260,7 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
                 Some(H3Frame::Unknown { length, .. }) => {
                     frame::skip_payload(self, length.into_u64())
                         .await
-                        .map_err(R::map_error)?;
+                        .map_err(Error::from_stream_io)?;
                 }
                 Some(_) => {
                     return Err(ErrorCode::FrameUnexpected
@@ -264,7 +274,7 @@ impl<R: AsyncRead + StopSending + TransportError + Unpin> H3ReadStream<R> {
 
 impl<R> ReadRequest for H3ReadStream<R>
 where
-    R: AsyncRead + StopSending + TransportError + Unpin + Send + 'static,
+    R: AsyncRead + StopSending + Unpin + Send + 'static,
 {
     async fn read_request(self, qpack: ArcQpack) -> crate::Result<http::Request<crate::Body>> {
         let mut reader = self;
@@ -308,7 +318,12 @@ where
                                         .reserve(payload.limit().min(frame::MAX_DATA_CHUNK as u64)
                                             as usize);
                                 }
-                                if payload.read_buf(&mut chunk).await.map_err(R::map_error)? == 0 {
+                                if payload
+                                    .read_buf(&mut chunk)
+                                    .await
+                                    .map_err(Error::from_stream_io)?
+                                    == 0
+                                {
                                     break;
                                 }
                                 body.write_bytes(chunk.split().freeze())
@@ -364,7 +379,7 @@ where
 
 impl<R> ReadResponse for H3ReadStream<R>
 where
-    R: AsyncRead + StopSending + TransportError + Unpin + Send + 'static,
+    R: AsyncRead + StopSending + Unpin + Send + 'static,
 {
     async fn read_response(
         self,
@@ -428,7 +443,12 @@ where
                                         .reserve(payload.limit().min(frame::MAX_DATA_CHUNK as u64)
                                             as usize);
                                 }
-                                if payload.read_buf(&mut chunk).await.map_err(R::map_error)? == 0 {
+                                if payload
+                                    .read_buf(&mut chunk)
+                                    .await
+                                    .map_err(Error::from_stream_io)?
+                                    == 0
+                                {
                                     break;
                                 }
                                 body.write_bytes(chunk.split().freeze())

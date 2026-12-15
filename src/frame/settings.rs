@@ -6,7 +6,6 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{
     EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType,
-    varint::be_varint,
 };
 use crate::ErrorCode;
 
@@ -40,12 +39,12 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
     let mut payload = reader.take(length.into_u64());
     let mut values = HashMap::new();
     while payload.limit() != 0 {
-        let id = be_varint(&mut payload).await?.ok_or_else(|| {
+        let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
                 ErrorCode::FrameError.connection("SETTINGS payload is missing an identifier"),
             )
         })?;
-        let value = be_varint(&mut payload).await?.ok_or_else(|| {
+        let value = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
                 ErrorCode::FrameError.connection("SETTINGS identifier has no value"),
             )

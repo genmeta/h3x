@@ -5,7 +5,7 @@ use qbase::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::{EncodeSize, Frame, FrameType, GetFrameType, Write, WriteFrameType, varint::be_varint};
+use super::{EncodeSize, Frame, FrameType, GetFrameType, Write, WriteFrameType};
 use crate::ErrorCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl Frame<CancelPush> {
                 .into());
         }
         let mut payload = reader.take(length.into_u64());
-        let id = be_varint(&mut payload).await?.ok_or_else(|| {
+        let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
                 ErrorCode::FrameError
                     .connection("CANCEL_PUSH payload is missing a complete identifier"),

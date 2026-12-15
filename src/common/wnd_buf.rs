@@ -329,25 +329,25 @@ impl AsyncWrite for ArcWndBuf {
     }
 }
 
-impl qrecovery::recv::StopSending for &ArcWndBuf {
+impl qtransport::StopSending for &ArcWndBuf {
     fn stop(&mut self, error_code: u64) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qrecovery::recv::StopSending for ArcWndBuf {
+impl qtransport::StopSending for ArcWndBuf {
     fn stop(&mut self, error_code: u64) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qrecovery::send::CancelStream for &ArcWndBuf {
+impl qtransport::CancelStream for &ArcWndBuf {
     fn cancel(&mut self, error_code: u64) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qrecovery::send::CancelStream for ArcWndBuf {
+impl qtransport::CancelStream for ArcWndBuf {
     fn cancel(&mut self, error_code: u64) {
         ArcWndBuf::cancel(self, error_code);
     }

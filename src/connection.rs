@@ -9,7 +9,7 @@ use std::{
 };
 
 use qbase::varint::VarInt;
-use qrecovery::{recv::StopSending, send::CancelStream};
+use qtransport::{CancelStream, StopSending};
 
 use super::stream::{H3ReadStream, H3WriteStream, bi::ArcBiStreams};
 use crate::{
@@ -52,7 +52,10 @@ impl<T: Transport> H3Connection<T> {
     /// Close the underlying transport immediately. Use `goaway` to drain
     /// admitted requests before closing.
     pub fn close(&self, reason: impl Into<String>, code: u64) -> Result<()> {
-        self.transport.close(reason.into(), code)
+        let code = VarInt::try_from(code)
+            .map_err(|error| ErrorCode::InternalError.connection(error.to_string()))?;
+        drop(self.transport.close(code, &reason.into()));
+        Ok(())
     }
 
     /// Install the reuse-removal callback before starting the connection tasks.
@@ -157,7 +160,7 @@ impl<T: Transport> H3Connection<T> {
             }
             let (read, write) =
                 self.bi_streams
-                    .insert(&mut guard, id, recv, send, self.qpack.clone());
+                    .insert(&mut guard, id.into(), recv, send, self.qpack.clone());
             Poll::Ready(Ok((write, read)))
         })
         .await
@@ -184,9 +187,9 @@ impl<T: Transport> H3Connection<T> {
                     Ok::<_, crate::Error>(control_stream)
                 } => result?,
             };
-            let result = self.transport.close(String::new(), NoError.as_u64());
+            drop(self.transport.close(NoError.into(), ""));
             self.control.close();
-            result
+            Ok(())
         }
     }
 
@@ -221,20 +224,14 @@ impl<T: Transport> H3Connection<T> {
             let mut guard = self.bi_streams.lock().unwrap();
             guard.local_not_goway()?;
             let (id, (mut recv, mut send)) = ready!(accepting.as_mut().poll(cx))?;
-            let stream_id = qbase::varint::VarInt::try_from(id)
-                .map(qbase::sid::StreamId::from)
-                .map_err(|error| {
-                    ErrorCode::InternalError
-                        .connection(format!("transport returned an invalid stream ID: {error}"))
-                });
-            if let Err(error) = stream_id.and_then(|id| guard.accept(id)) {
+            if let Err(error) = guard.accept(id) {
                 recv.stop(ErrorCode::RequestRejected.as_u64());
                 send.cancel(ErrorCode::RequestRejected.as_u64());
                 return Poll::Ready(Err(error));
             }
             let (read, write) =
                 self.bi_streams
-                    .insert(&mut guard, id, recv, send, self.qpack.clone());
+                    .insert(&mut guard, id.into(), recv, send, self.qpack.clone());
             Poll::Ready(Ok((write, read)))
         })
         .await
@@ -252,14 +249,12 @@ impl<T: Transport> H3Connection<T> {
                     Ok((_, recv)) => {
                         tokio::spawn(self.clone().receive_uni(recv, peer_critical_streams.clone()));
                     }
-                    Err(error) => break error,
+                    Err(error) => break error.into(),
                 },
             }
         };
         let error = self.qpack.on_connection_error(error);
-        let _ = self
-            .transport
-            .close(error.reason.clone(), error.code.as_u64());
+        drop(self.transport.close(error.code.into(), &error.reason));
         self.control.close();
         self.on_terminated(error);
     }
@@ -313,9 +308,7 @@ impl<T: Transport> H3Connection<T> {
         // Retain the half until failure handling completes, including transport close.
         if let Err(error) = result {
             let error = self.qpack.on_connection_error(error);
-            let _ = self
-                .transport
-                .close(error.reason.clone(), error.code.as_u64());
+            drop(self.transport.close(error.code.into(), &error.reason));
         }
     }
 
@@ -328,9 +321,7 @@ impl<T: Transport> H3Connection<T> {
     /// Apply a locally observed connection failure before transport termination is observed.
     fn fail_connection(&self, error: Error) -> Error {
         let error = self.qpack.on_connection_error(error);
-        let _ = self
-            .transport
-            .close(error.reason.clone(), error.code.as_u64());
+        drop(self.transport.close(error.code.into(), &error.reason));
         self.bi_streams.lock().unwrap().close(error.clone());
         error
     }

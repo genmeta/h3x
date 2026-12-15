@@ -47,7 +47,7 @@ impl<W> Control<W> {
         .await
         .inspect_err(|error| {
             qpack.on_connection_error(error.clone());
-            let _ = transport.close(error.reason.clone(), error.code.as_u64());
+            drop(transport.close(error.code.into(), &error.reason));
         })
     }
 

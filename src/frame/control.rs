@@ -1,11 +1,11 @@
 //! Control frame variants and wire codec.
 use bytes::BufMut;
 use qbase::varint::{VarInt, WriteVarInt};
-use qrecovery::recv::StopSending;
+use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
-    Error, ErrorCode, Result, TransportError,
+    Error, ErrorCode, Result,
     frame::{self, Frame, FrameType, H3Frame, Write as _},
 };
 
@@ -50,10 +50,10 @@ impl TryFrom<VarInt> for StreamType {
 /// Read a unidirectional stream type; FIN/RESET before admission is stream-local.
 /// None ends only this stream: EOF/RESET before the header, or an unsupported type.
 /// Unknown types use STOP_SENDING, never a connection error (RFC 9114 section 6.2).
-pub(crate) async fn be_stream_type<R: AsyncRead + StopSending + TransportError + Unpin + ?Sized>(
+pub(crate) async fn be_stream_type<R: AsyncRead + StopSending + Unpin + ?Sized>(
     recv: &mut R,
 ) -> Result<Option<StreamType>> {
-    match frame::be_varint(recv).await {
+    match VarInt::read_from(recv).await {
         Ok(Some(ty)) => match StreamType::try_from(ty) {
             Ok(ty) => Ok(Some(ty)),
             Err(_) => {
@@ -62,7 +62,7 @@ pub(crate) async fn be_stream_type<R: AsyncRead + StopSending + TransportError +
             }
         },
         Ok(None) => Ok(None),
-        Err(error) => match R::map_error(error) {
+        Err(error) => match Error::from_stream_io(error) {
             Error::Stream(_) => Ok(None),
             error @ Error::Connection(_) => Err(error),
         },
@@ -92,7 +92,7 @@ impl<B: BufMut> WriteControl for B {
 /// Read one control frame. Unknown payloads remain for the caller to discard.
 /// SETTINGS ordering is checked by the receiving connection.
 pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Control> {
-    let ty = frame::be_varint(recv)
+    let ty = VarInt::read_from(recv)
         .await
         .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?
         .ok_or_else(|| {
@@ -110,7 +110,7 @@ pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Con
         }
         _ => None,
     };
-    let length = frame::be_varint(recv)
+    let length = VarInt::read_from(recv)
         .await
         .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?
         .ok_or_else(|| {
