@@ -16,9 +16,9 @@ pub(crate) type Batch = Vec<DecoderInstruction>;
 // Bound actual instruction storage, rather than a small number of producer batches.
 // Half remains available for synchronous reset/Drop/GOAWAY cancellation.
 #[cfg(target_os = "espidf")]
-pub(super) const MAX_PENDING_FEEDBACK: usize = 4 * 1024 / size_of::<DecoderInstruction>();
+pub(crate) const MAX_PENDING_FEEDBACK: usize = 4 * 1024 / size_of::<DecoderInstruction>();
 #[cfg(not(target_os = "espidf"))]
-pub(super) const MAX_PENDING_FEEDBACK: usize = 64 * 1024 / size_of::<DecoderInstruction>();
+pub(crate) const MAX_PENDING_FEEDBACK: usize = 64 * 1024 / size_of::<DecoderInstruction>();
 const MAX_PENDING_ACKS: usize = MAX_PENDING_FEEDBACK / 2;
 
 pub(crate) struct Decoder {
@@ -26,7 +26,7 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(local: Settings, max_blocked_bytes: usize, max_fields: u64) -> Result<Self> {
+    pub(crate) fn new(local: Settings, max_blocked_bytes: usize, max_fields: u64) -> Result<Self> {
         Ok(Self {
             state: State::new(local, max_blocked_bytes, max_fields)?,
         })
@@ -36,11 +36,11 @@ impl Decoder {
         self.state.take_feedback()
     }
 
-    pub(super) fn take_waiters(&mut self) -> Vec<Waker> {
+    pub(crate) fn take_waiters(&mut self) -> Vec<Waker> {
         self.state.take_waiters()
     }
 
-    pub(super) fn begin_decode(
+    pub(crate) fn begin_decode(
         &mut self,
         id: u64,
         payload: &[u8],
@@ -57,7 +57,7 @@ impl Decoder {
         Ok((offset, prefix))
     }
 
-    pub(super) fn poll_registered_decode(
+    pub(crate) fn poll_registered_decode(
         &mut self,
         id: u64,
         prefix: FieldSectionPrefix,
@@ -74,18 +74,18 @@ impl Decoder {
         result
     }
 
-    pub(super) fn cancel(&mut self, ids: Vec<u64>) -> Result<Vec<Waker>> {
+    pub(crate) fn cancel(&mut self, ids: Vec<u64>) -> Result<Vec<Waker>> {
         self.state.cancel_stream(ids)
     }
 
-    pub(super) fn cancel_registered(&mut self, id: u64) -> Result<Vec<Waker>> {
+    pub(crate) fn cancel_registered(&mut self, id: u64) -> Result<Vec<Waker>> {
         if !self.state.decoding_stream.remove(&id) {
             return Ok(Vec::new());
         }
         self.state.cancel_stream(vec![id])
     }
 
-    pub(super) fn on_encoder_instruction(
+    pub(crate) fn on_encoder_instruction(
         &mut self,
         instruction: EncoderInstruction,
     ) -> Result<Vec<Waker>> {
@@ -376,7 +376,3 @@ mod state {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/qpack/decoder.rs"]
-mod tests;

@@ -26,7 +26,7 @@ pub(crate) struct Encoder {
 }
 
 impl Encoder {
-    pub(super) fn new(peer: Settings) -> Result<Self> {
+    pub(crate) fn new(peer: Settings) -> Result<Self> {
         Ok(Self {
             state: State::new(
                 peer,
@@ -46,27 +46,23 @@ impl Encoder {
         self.state.on_instruction = Box::new(callback);
     }
 
-    pub(super) fn record_insert_written(&mut self) {
+    pub(crate) fn record_insert_written(&mut self) {
         self.completed += 1;
     }
 
-    pub(super) fn configure(&mut self, peer: Settings, max_fields: u64) -> Result<()> {
+    pub(crate) fn configure(&mut self, peer: Settings, max_fields: u64) -> Result<()> {
         self.state.configure(peer, max_fields)
     }
 
-    pub(super) fn encode(&mut self, id: u64, fields: Vec<Field>) -> Result<Bytes> {
+    pub(crate) fn encode(&mut self, id: u64, fields: Vec<Field>) -> Result<Bytes> {
         self.state.encode(id, fields)
     }
 
-    pub(super) fn on_decoder_instruction(&mut self, instruction: DecoderInstruction) -> Result<()> {
+    pub(crate) fn on_decoder_instruction(&mut self, instruction: DecoderInstruction) -> Result<()> {
         self.state
             .on_decoder_instruction(instruction, self.completed)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/qpack/encoder.rs"]
-mod tests;
 
 // Sending state and dynamic reference lifetime, RFC 9204 section 2.1.
 

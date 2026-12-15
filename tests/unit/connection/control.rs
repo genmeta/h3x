@@ -1,8 +1,12 @@
 use std::sync::{Arc, Mutex};
 
-use qbase::varint::VarInt;
+use qbase::{sid::StreamId, varint::VarInt};
 
-use super::*;
+use crate::{
+    Error, ErrorCode, Settings,
+    connection::control::Control,
+    frame::{self, Control as ControlFrame, Frame, WriteControl as _},
+};
 
 fn vi(value: u64) -> VarInt {
     VarInt::try_from(value).unwrap()
@@ -11,14 +15,14 @@ fn vi(value: u64) -> VarInt {
 fn settings_frame() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.put_control(&ControlFrame::Settings(
-        Frame::new(super::super::Settings::default().0).unwrap(),
+        Frame::new(Settings::default().0).unwrap(),
     ));
     bytes
 }
 
 #[tokio::test]
 async fn writes_settings_and_goaway_and_maps_closed_writer() {
-    let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
     control
         .write_settings(&mut tokio::io::sink())
         .await
@@ -56,7 +60,7 @@ async fn writes_settings_and_goaway_and_maps_closed_writer() {
 
 #[tokio::test]
 async fn receive_control_accepts_settings_unknown_and_decreasing_goaway() {
-    let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
     let mut wire = settings_frame();
     wire.put_control(&ControlFrame::Unknown {
         ty: vi(42),
@@ -95,7 +99,7 @@ async fn receive_control_accepts_settings_unknown_and_decreasing_goaway() {
 #[tokio::test]
 async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
     for wire in [vec![7, 1, 0], vec![0, 0], vec![42, 0]] {
-        let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+        let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
         assert_eq!(
             control
                 .receive_control(
@@ -111,7 +115,7 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
         );
     }
 
-    let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
     let wire = settings_frame();
     assert_eq!(
         control
@@ -165,7 +169,7 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
         ),
         ControlFrame::Settings(Frame::new(frame::Settings::default()).unwrap()),
     ] {
-        let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+        let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
         let mut wire = settings_frame();
         wire.put_control(&invalid);
         assert!(
@@ -181,7 +185,7 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
         );
     }
 
-    let control = Control::<tokio::io::Sink>::new(Arc::new(super::super::Settings::default()));
+    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
     let mut truncated_unknown = settings_frame();
     truncated_unknown.put_control(&ControlFrame::Unknown {
         ty: vi(42),
@@ -205,11 +209,9 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
 
 #[tokio::test]
 async fn control_stream_initialization_stores_writer_and_maps_failures() {
-    use crate::qpack::tests::{TestIo, TestTransport};
+    use crate::unit::qpack::{TestIo, TestTransport};
 
-    let control = Arc::new(Control::<TestIo>::new(Arc::new(
-        super::super::Settings::default(),
-    )));
+    let control = Arc::new(Control::<TestIo>::new(Arc::new(Settings::default())));
     let writing = tokio::spawn({
         let control = control.clone();
         async move {
@@ -221,7 +223,7 @@ async fn control_stream_initialization_stores_writer_and_maps_failures() {
     tokio::task::yield_now().await;
     assert!(!writing.is_finished());
 
-    let qpack = crate::ArcQpack::new(&super::super::Settings::default()).unwrap();
+    let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
     let transport = Arc::new(TestTransport::new(1));
     control
         .open_uni_and_send_setting(transport.clone(), qpack)
@@ -230,8 +232,8 @@ async fn control_stream_initialization_stores_writer_and_maps_failures() {
     writing.await.unwrap().unwrap();
     assert_eq!(transport.close_count(), 0);
 
-    let control = Control::new(Arc::new(super::super::Settings::default()));
-    let qpack = crate::ArcQpack::new(&super::super::Settings::default()).unwrap();
+    let control = Control::new(Arc::new(Settings::default()));
+    let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
     let transport = Arc::new(TestTransport::new(0));
     assert_eq!(
         control

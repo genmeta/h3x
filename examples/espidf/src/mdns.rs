@@ -1,5 +1,3 @@
-//! Small ESP mDNS responder using genmeta/ddns's name mapping and E records.
-//! Wire reference: dyns 0.8, src/core/parser/record/endpoint.rs and publishers/packet.rs.
 use std::{collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6}, sync::Arc};
 
 use bytes::BufMut;
@@ -266,6 +264,3 @@ fn answer(id: u16, publications: &[Publication], addresses: &[SocketAddr], quest
     packet[6..8].copy_from_slice(&count.to_be_bytes());
     packet
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,4 +1,10 @@
-use super::*;
+use bytes::Bytes;
+
+use crate::{
+    ErrorCode,
+    frame::MAX_BUFFERED_FRAME_PAYLOAD,
+    qpack::codec::{integer::WritePrefixedInteger, string_literal::*},
+};
 
 #[test]
 fn literal_round_trips_for_each_supported_prefix_width() {

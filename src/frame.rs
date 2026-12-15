@@ -16,10 +16,6 @@ mod max_push_id;
 mod push_promise;
 mod settings;
 
-#[cfg(test)]
-#[path = "../tests/unit/frame.rs"]
-mod tests;
-
 /// Local per-buffer budget for HTTP/3 frame payloads and QPACK literals/field sections.
 /// DATA and unknown frame payloads are streamed without this size limit.
 #[cfg(target_os = "espidf")]

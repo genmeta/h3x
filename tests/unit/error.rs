@@ -1,4 +1,6 @@
-use super::*;
+use std::io;
+
+use crate::{Error, ErrorCode};
 
 #[test]
 fn conversions_preserve_protocol_errors_and_cover_every_registered_code() {

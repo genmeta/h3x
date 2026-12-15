@@ -13,7 +13,7 @@ use crate::{ErrorCode, Result, frame::MAX_BUFFERED_FRAME_PAYLOAD};
 /// begin the encoded byte length. High bits belonging to the instruction are ignored.
 /// EOF, including a partial literal, closes the critical stream.
 /// Cancellation may consume a prefix; keep polling the same future.
-pub(super) async fn be_string_literal<T: AsyncRead + Unpin + ?Sized>(
+pub(crate) async fn be_string_literal<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     prefix_bits: u8,
 ) -> Result<Bytes> {
@@ -26,7 +26,7 @@ pub(super) async fn be_string_literal<T: AsyncRead + Unpin + ?Sized>(
 }
 
 /// Continue a literal whose first byte was consumed to identify the instruction.
-pub(super) async fn be_string_literal_with_first<T: AsyncRead + Unpin + ?Sized>(
+pub(crate) async fn be_string_literal_with_first<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     first: u8,
     prefix_bits: u8,
@@ -67,7 +67,7 @@ pub(super) async fn be_string_literal_with_first<T: AsyncRead + Unpin + ?Sized>(
 }
 
 /// Parse a literal in an already buffered field section, retaining its suffix.
-pub(super) fn be_string_literal_slice(input: &[u8], prefix_bits: u8) -> Result<(&[u8], Bytes)> {
+pub(crate) fn be_string_literal_slice(input: &[u8], prefix_bits: u8) -> Result<(&[u8], Bytes)> {
     validate_prefix_bits(prefix_bits)?;
     let first = *input.first().ok_or_else(|| {
         ErrorCode::QpackDecompressionFailed.connection("string literal is missing its first byte")
@@ -91,7 +91,7 @@ pub(super) fn be_string_literal_slice(input: &[u8], prefix_bits: u8) -> Result<(
 }
 
 /// Write string literals to a byte buffer, using the same extension-trait style as frames.
-pub(super) trait WriteStringLiteral: BufMut {
+pub(crate) trait WriteStringLiteral: BufMut {
     /// Write H=0, a prefixed byte length, and the unmodified bytes.
     /// `prefix_bits` is 2..=8 and includes H. `high_bits` contains only the
     /// instruction bits above that prefix; its H and length bits must be zero.
@@ -129,7 +129,3 @@ fn decode_huffman(encoded: &[u8]) -> Result<Bytes> {
     })?;
     Ok(Bytes::from(decoded))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/qpack/codec/string_literal.rs"]
-mod tests;

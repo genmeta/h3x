@@ -1,12 +1,22 @@
+mod bi;
+mod read;
+mod view;
+mod write;
+
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
-    task::Wake,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Wake, Waker},
 };
 
 use qtransport::StopSending;
 
-use super::*;
-use crate::ErrorCode;
+use crate::{
+    ErrorCode,
+    stream::{ArcH3Stream, H3Stream},
+};
 
 #[test]
 fn stream_state_retains_normal_and_failed_terminal_states() {

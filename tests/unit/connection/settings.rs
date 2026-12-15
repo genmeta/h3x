@@ -1,6 +1,6 @@
-use qbase::varint::VARINT_MAX;
+use qbase::varint::{VARINT_MAX, VarInt};
 
-use super::*;
+use crate::{ErrorCode, Settings, frame};
 
 #[test]
 fn settings_validate_each_wire_value_and_default() {

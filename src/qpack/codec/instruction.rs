@@ -154,7 +154,3 @@ pub(crate) async fn be_decoder_instruction<R: AsyncRead + Unpin + ?Sized>(
         Err(ErrorCode::QpackDecoderStreamError.connection("invalid QPACK decoder instruction"))
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/qpack/codec/instruction.rs"]
-mod tests;

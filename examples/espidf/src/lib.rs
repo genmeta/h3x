@@ -6,12 +6,16 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(target_os = "espidf")]
 pub const BLOCKING_TASK_STACK_SIZE: usize = 8 * 1024;
 
+/// Bare h3x HTTP/3 endpoints for the ESP lamp example.
 #[cfg(feature = "wifi")]
 pub mod http3;
 
+/// HTTP/3 provisioning routes backed by the ESP-IDF Wi-Fi component.
 #[cfg(feature = "wifi")]
 pub mod provisioning;
 
+/// Small ESP mDNS responder using genmeta/ddns's name mapping and E records.
+/// Wire reference: dyns 0.8, src/core/parser/record/endpoint.rs and publishers/packet.rs.
 #[cfg(feature = "wifi")]
 pub mod mdns;
 

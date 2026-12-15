@@ -37,7 +37,7 @@ impl<T> H3Stream<T> {
     }
 }
 
-pub(crate) struct ArcH3Stream<T>(Arc<Mutex<crate::Result<H3Stream<T>>>>);
+pub(crate) struct ArcH3Stream<T>(pub(crate) Arc<Mutex<crate::Result<H3Stream<T>>>>);
 
 impl<T> Clone for ArcH3Stream<T> {
     fn clone(&self) -> Self {
@@ -102,7 +102,3 @@ impl<T> ArcH3Stream<T> {
         true
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/stream.rs"]
-mod tests;

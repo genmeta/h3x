@@ -1,4 +1,5 @@
 use std::{
+    io,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -8,10 +9,14 @@ use std::{
 };
 
 use bytes::Bytes;
+use http_body_util::BodyExt;
+use qtransport::CancelStream;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::*;
-use crate::ErrorCode;
+use crate::{
+    Error, ErrorCode, H3WriteStream, WriteRequest, WriteResponse, frame,
+    stream::StreamEventHandler, unit::qpack::qpack,
+};
 
 #[derive(Clone, Default)]
 struct Io {
@@ -196,7 +201,7 @@ async fn message_writers_pass_owned_payload_to_transport_without_copying() {
         let io = Io::default();
         let writes = io.writes.clone();
         let stream = H3WriteStream::new(0, io, events());
-        let qpack = crate::qpack::tests::qpack();
+        let qpack = qpack();
         if response {
             let mut body = crate::ArcWndBuf::new(data.len());
             body.write_bytes(data.clone()).await.unwrap();
@@ -251,7 +256,7 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
         }),
     );
     request_stream
-        .write_request(request, crate::qpack::tests::qpack())
+        .write_request(request, qpack())
         .await
         .unwrap();
     assert_eq!(request_shutdowns.load(Ordering::SeqCst), 1);
@@ -278,7 +283,7 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
         }),
     );
     response_stream
-        .write_response(response, http::Method::GET, crate::qpack::tests::qpack())
+        .write_response(response, http::Method::GET, qpack())
         .await
         .unwrap();
     assert_eq!(response_shutdowns.load(Ordering::SeqCst), 1);
@@ -297,10 +302,8 @@ async fn body_cancellation_aborts_request_and_response_writers() {
         .unwrap();
     let request_io = Io::default();
     let request_cancels = request_io.cancels.clone();
-    let request_writer = tokio::spawn(
-        H3WriteStream::new(0, request_io, events())
-            .write_request(request, crate::qpack::tests::qpack()),
-    );
+    let request_writer =
+        tokio::spawn(H3WriteStream::new(0, request_io, events()).write_request(request, qpack()));
     tokio::task::yield_now().await;
     request_producer.cancel(ErrorCode::RequestCancelled.as_u64());
     assert_eq!(
@@ -321,7 +324,7 @@ async fn body_cancellation_aborts_request_and_response_writers() {
         tokio::spawn(H3WriteStream::new(0, response_io, events()).write_response(
             response,
             http::Method::GET,
-            crate::qpack::tests::qpack(),
+            qpack(),
         ));
     tokio::task::yield_now().await;
     response_producer.cancel(ErrorCode::RequestCancelled.as_u64());
@@ -338,7 +341,7 @@ async fn body_cancellation_aborts_request_and_response_writers() {
 #[tokio::test]
 async fn qpack_failure_releases_unpolled_request_and_response_sources() {
     for response in [false, true] {
-        let qpack = crate::qpack::tests::qpack();
+        let qpack = qpack();
         qpack.on_connection_error(ErrorCode::InternalError.connection("qpack failed"));
         let (tx, rx) = tokio::sync::oneshot::channel();
         let guard = scopeguard::guard(tx, |tx| {
@@ -381,7 +384,7 @@ async fn dropping_pending_message_releases_source_and_cancels_transport_once() {
         }))
         .boxed_unsync();
         let stream = H3WriteStream::new(0, io, events());
-        let qpack = crate::qpack::tests::qpack();
+        let qpack = qpack();
         let mut sending: Pin<Box<dyn Future<Output = crate::Result<()>>>> = if response {
             Box::pin(stream.write_response(http::Response::new(source), http::Method::GET, qpack))
         } else {

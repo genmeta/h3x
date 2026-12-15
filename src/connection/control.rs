@@ -16,15 +16,15 @@ use crate::{
 };
 
 /// Local and peer connection settings.
-pub(super) struct Control<W = tokio::io::Sink> {
+pub(crate) struct Control<W = tokio::io::Sink> {
     local_settings: Arc<super::Settings>,
     peer_settings: OnceLock<super::Settings>,
     settings_received: tokio::sync::Notify,
-    stream: ArcReceiving<Arc<Mutex<W>>>,
+    pub(crate) stream: ArcReceiving<Arc<Mutex<W>>>,
 }
 
 impl<W> Control<W> {
-    pub(super) async fn open_uni_and_send_setting<T: crate::Transport<StreamWriter = W>>(
+    pub(crate) async fn open_uni_and_send_setting<T: crate::Transport<StreamWriter = W>>(
         &self,
         transport: Arc<T>,
         qpack: crate::ArcQpack,
@@ -51,7 +51,7 @@ impl<W> Control<W> {
         })
     }
 
-    pub(super) fn new(local_settings: Arc<super::Settings>) -> Self {
+    pub(crate) fn new(local_settings: Arc<super::Settings>) -> Self {
         Self {
             local_settings,
             peer_settings: OnceLock::new(),
@@ -60,7 +60,7 @@ impl<W> Control<W> {
         }
     }
 
-    pub(super) async fn write_goaway(
+    pub(crate) async fn write_goaway(
         &self,
         id: StreamId,
         mut on_io_failure: impl FnMut(Error) -> Error,
@@ -115,7 +115,7 @@ impl<W> Control<W> {
         self.stream.cancel();
     }
 
-    pub(super) async fn write_settings<S: tokio::io::AsyncWrite + Unpin>(
+    pub(crate) async fn write_settings<S: tokio::io::AsyncWrite + Unpin>(
         &self,
         send: &mut S,
     ) -> Result<()> {
@@ -130,7 +130,7 @@ impl<W> Control<W> {
             .map_err(|error| Error::from_io(error, ErrorCode::ClosedCriticalStream).connection())
     }
 
-    pub(super) async fn receive_control<R: tokio::io::AsyncRead + Unpin>(
+    pub(crate) async fn receive_control<R: tokio::io::AsyncRead + Unpin>(
         &self,
         recv: &mut R,
         role: crate::Role,
@@ -197,7 +197,3 @@ impl<W> Control<W> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/connection/control.rs"]
-mod tests;

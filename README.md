@@ -4,12 +4,12 @@
 
 <p align="center">
   <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/github/license/genmeta/h3x" alt="License: Apache-2.0" /></a>
-  <a href="https://github.com/genmeta/h3x/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/genmeta/h3x/ci.yml" alt="Build Status" /></a>
+  <a href="https://github.com/genmeta/h3x/actions/workflows/rust.yml"><img src="https://img.shields.io/github/actions/workflow/status/genmeta/h3x/rust.yml" alt="Build Status" /></a>
   <a href="https://codecov.io/gh/genmeta/h3x"><img src="https://codecov.io/gh/genmeta/h3x/graph/badge.svg" alt="codecov" /></a>
   <a href="https://crates.io/crates/h3x"><img src="https://img.shields.io/crates/v/h3x.svg" alt="crates.io" /></a>
   <a href="https://docs.rs/h3x/"><img src="https://docs.rs/h3x/badge.svg" alt="Documentation" /></a>
   <a href="https://github.com/genmeta/h3x/network/dependencies"><img src="https://img.shields.io/deps-rs/repo/github/genmeta/h3x" alt="Dependencies" /></a>
-  <img src="https://img.shields.io/crates/msrv/h3x" alt="MSRV" />
+  <a href="https://github.com/genmeta/h3x/blob/main/.github/workflows/rust.yml"><img src="https://img.shields.io/badge/MSRV-1.89.0-blue" alt="MSRV" /></a>
 </p>
 
 h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dquic). It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.

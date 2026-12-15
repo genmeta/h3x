@@ -3,8 +3,17 @@ use std::task::{Context, Poll, Waker};
 use bytes::{Bytes, BytesMut};
 use qbase::varint::VARINT_MAX;
 
-use super::*;
-use crate::qpack::codec::field::{FieldLine, WriteField};
+use crate::{
+    ErrorCode,
+    qpack::{
+        Field, Settings,
+        codec::{
+            field::{FieldLine, FieldSectionPrefix, WriteField},
+            instruction::{DecoderInstruction, EncoderInstruction},
+        },
+        decoder::Decoder,
+    },
+};
 
 fn settings(capacity: u64, blocked_streams: u64) -> Settings {
     Settings {

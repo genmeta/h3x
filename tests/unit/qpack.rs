@@ -1,9 +1,20 @@
+mod codec {
+    mod field;
+    mod instruction;
+    mod integer;
+    mod string_literal;
+}
+mod decoder;
+mod encoder;
+mod feedback;
+mod table;
+
 use std::{
     io,
     pin::Pin,
     result::Result,
     sync::{
-        TryLockError,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicUsize, Ordering},
         mpsc as std_mpsc,
     },
@@ -11,19 +22,26 @@ use std::{
     thread,
 };
 
-use codec::instruction::DecoderInstruction;
+use bytes::Bytes;
 use qbase::{error::AppError, sid::Dir};
 use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::*;
 use crate::{
-    Transport,
-    qpack::codec::field::{FieldLine, FieldSectionPrefix, WriteField},
+    ArcQpack, Error, ErrorCode, Qpack, Transport,
+    frame::StreamType,
+    qpack::{
+        Field, Settings,
+        codec::{
+            field::{FieldLine, FieldSectionPrefix, WriteField},
+            instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction},
+        },
+        instruction_send_error, limits, should_never_index,
+    },
 };
 
 pub(crate) fn qpack() -> ArcQpack {
-    ArcQpack::new(&super::super::connection::Settings::default()).unwrap()
+    ArcQpack::new(&crate::Settings::default()).unwrap()
 }
 
 #[derive(Default)]
@@ -179,7 +197,7 @@ fn field(name: &'static [u8], value: &'static [u8], never_index: bool) -> Field 
 
 #[test]
 fn extracts_qpack_limits_and_classifies_sensitive_fields() {
-    let settings = super::super::connection::Settings::new(1234, 5678, 9).unwrap();
+    let settings = crate::Settings::new(1234, 5678, 9).unwrap();
     assert_eq!(
         limits(&settings.0),
         (
@@ -203,7 +221,7 @@ fn extracts_qpack_limits_and_classifies_sensitive_fields() {
 
 #[tokio::test]
 async fn static_and_literal_fields_round_trip_without_dynamic_state() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let fields = vec![
         field(b":method", b"GET", false),
         field(b":path", b"/custom", false),
@@ -218,7 +236,7 @@ async fn static_and_literal_fields_round_trip_without_dynamic_state() {
 
 #[tokio::test]
 async fn connection_failure_is_sticky_and_wakes_existing_and_late_waiters() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let waiting = {
         let qpack = qpack.clone();
         tokio::spawn(async move { qpack.failed().await })
@@ -250,7 +268,7 @@ fn instruction_queue_errors_map_to_connection_errors() {
 
 #[test]
 fn caller_selects_error_scope_independently_of_the_code() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let stream_error = ErrorCode::InternalError.stream("stream");
     let stream_error = qpack.on_stream_error(0, stream_error.clone());
     assert!(matches!(stream_error, Error::Stream(_)));
@@ -264,7 +282,7 @@ fn caller_selects_error_scope_independently_of_the_code() {
 
 #[tokio::test]
 async fn instruction_writers_process_batches_and_report_critical_close() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let (encoder_tx, encoder_rx) = tokio::sync::mpsc::channel(2);
     encoder_tx
         .send(vec![
@@ -312,7 +330,7 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
 
 #[tokio::test]
 async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let queued = Arc::new(Mutex::new(Vec::new()));
     let captured = queued.clone();
     qpack
@@ -389,7 +407,7 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
 
 #[tokio::test]
 async fn instruction_receivers_apply_valid_input_then_map_eof() {
-    let settings = super::super::connection::Settings::new(4096, 128, 1).unwrap();
+    let settings = crate::Settings::new(4096, 128, 1).unwrap();
     let qpack = ArcQpack::new(&settings).unwrap();
     let mut encoder_wire = Vec::new();
     encoder_wire
@@ -433,7 +451,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
 
 #[tokio::test]
 async fn malformed_field_section_fails_qpack_connection() {
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let error = qpack
         .decode(0, Bytes::from_static(&[0xff]))
         .await
@@ -466,7 +484,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
     io.cancel(2);
 
     for mode in [0, 1, 2] {
-        let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+        let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         let transport = Arc::new(TestTransport::new(mode));
         let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
         assert!(
@@ -478,7 +496,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
         assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
     }
     for mode in [0, 1, 2] {
-        let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+        let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         let transport = Arc::new(TestTransport::new(mode));
         if mode == 1 {
             qpack.on_connection_error(
@@ -492,7 +510,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
 
 #[tokio::test]
 async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
-    let settings = super::super::connection::Settings::new(4096, 128, 1).unwrap();
+    let settings = crate::Settings::new(4096, 128, 1).unwrap();
     let qpack = ArcQpack::new(&settings).unwrap();
     qpack
         .with_state(|state| {
@@ -561,7 +579,7 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
             .is_err()
     );
 
-    let qpack = ArcQpack::new(&super::super::connection::Settings::default()).unwrap();
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     assert_eq!(
         qpack
             .on_stream_error(0, ErrorCode::NoError.connection("cancel"))
@@ -569,6 +587,3 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
         ErrorCode::NoError
     );
 }
-
-#[path = "qpack/feedback.rs"]
-mod feedback;

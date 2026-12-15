@@ -1,8 +1,3 @@
-//! Bare h3x HTTP/3 endpoints for the ESP lamp example.
-
-#[cfg(all(test, not(target_os = "espidf")))]
-mod tests;
-
 use std::time::Duration;
 
 use bytes::Bytes;

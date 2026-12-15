@@ -1,5 +1,13 @@
-use super::*;
-use crate::qpack::codec::instruction::EncoderInstruction;
+use bytes::Bytes;
+use qbase::varint::VARINT_MAX;
+
+use crate::{
+    ErrorCode,
+    qpack::{
+        codec::{field::*, instruction::EncoderInstruction},
+        table::DynamicTable,
+    },
+};
 
 #[test]
 fn every_field_line_representation_round_trips() {

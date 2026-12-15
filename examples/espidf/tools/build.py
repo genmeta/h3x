@@ -83,7 +83,7 @@ if not gcc:
     gcc = sorted(tools.glob(gcc_path))
     if gcc:
         env["PATH"] = str(gcc[-1]) + os.pathsep + env["PATH"]
-args = ["--bin", binary]
+args = ["--bin", binary, "--features", "firmware"]
 if binary in ("echo", "wifi"):
     args += ["--features", binary]
 subprocess.run(cargo + args, env=env, check=True)

@@ -30,8 +30,8 @@ const SEND_WINDOW_BYTES: usize = 64 * 1024;
 /// Message writers send HEADERS and DATA without flushing each frame, then
 /// finish with `shutdown()` to send FIN and wait for acknowledgement.
 pub struct H3WriteStream<W: CancelStream> {
-    pub(super) state: ArcH3Stream<W>,
-    events: StreamEventHandler,
+    pub(crate) state: ArcH3Stream<W>,
+    pub(crate) events: StreamEventHandler,
     id: u64,
 }
 
@@ -439,7 +439,3 @@ where
     // Publish EOF only after all trailer fields have been installed.
     window.shutdown().await.map_err(Error::from_stream_io)
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/stream/write.rs"]
-mod tests;

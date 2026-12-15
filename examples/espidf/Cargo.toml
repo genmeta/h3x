@@ -9,6 +9,7 @@ publish = false
 
 [features]
 default = []
+firmware = []
 echo = ["dep:dquic"]
 wifi = ["dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util", "dep:serde", "dep:serde_json", "dep:socket2", "dep:x509-cert"]
 lamp-client = ["wifi", "dep:nix"]
@@ -36,15 +37,24 @@ esp-idf-sys = "0.39.0"
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
 
+[[test]]
+name = "components"
+required-features = ["wifi"]
+
+# Cargo also builds enabled binaries when running integration tests on the host.
+[[bin]]
+name = "dependencies"
+required-features = ["firmware"]
+
 [[bin]]
 name = "echo"
 path = "src/main.rs"
-required-features = ["echo"]
+required-features = ["firmware", "echo"]
 
 [[bin]]
 name = "wifi"
 path = "src/bin/wifi.rs"
-required-features = ["wifi"]
+required-features = ["firmware", "wifi"]
 
 [[bin]]
 name = "lamp-client"
