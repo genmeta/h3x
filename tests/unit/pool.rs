@@ -17,8 +17,7 @@ use tokio::{
     sync::{Notify, watch},
 };
 
-use super::Pool;
-use crate::{Error, ErrorCode, H3Connection, Role, Settings, Transport, UnreusableCallback};
+use crate::{Error, ErrorCode, H3Connection, Pool, Role, Settings, Transport, UnreusableCallback};
 
 #[derive(Default)]
 struct DummyIo;

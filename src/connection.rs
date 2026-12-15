@@ -18,11 +18,11 @@ use crate::{
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
 };
 
-mod control;
+pub(crate) mod control;
 
 use crate::ErrorCode::NoError;
 
-fn reject_push_stream(role: Role) -> Error {
+pub(crate) fn reject_push_stream(role: Role) -> Error {
     match role {
         Role::Client => ErrorCode::IdError.connection("push received without MAX_PUSH_ID"),
         Role::Server => ErrorCode::StreamCreationError.connection("client created a push stream"),
@@ -34,8 +34,8 @@ fn reject_push_stream(role: Role) -> Error {
 /// `goaway()` can drain requests and close the transport.
 pub struct H3Connection<T: Transport> {
     pub(crate) transport: Arc<T>,
-    qpack: ArcQpack,
-    control: Arc<control::Control<T::StreamWriter>>,
+    pub(crate) qpack: ArcQpack,
+    pub(crate) control: Arc<control::Control<T::StreamWriter>>,
     pub(crate) bi_streams: ArcBiStreams<T::StreamReader, T::StreamWriter>,
 }
 
@@ -259,7 +259,11 @@ impl<T: Transport> H3Connection<T> {
         self.on_terminated(error);
     }
 
-    async fn receive_uni(self, mut recv: T::StreamReader, peer_critical_streams: Arc<AtomicU8>) {
+    pub(crate) async fn receive_uni(
+        self,
+        mut recv: T::StreamReader,
+        peer_critical_streams: Arc<AtomicU8>,
+    ) {
         let result = async {
             let Some(stream_type) = frame::be_stream_type(&mut recv).await? else {
                 return Ok(());
@@ -319,7 +323,7 @@ impl<T: Transport> H3Connection<T> {
     }
 
     /// Apply a locally observed connection failure before transport termination is observed.
-    fn fail_connection(&self, error: Error) -> Error {
+    pub(crate) fn fail_connection(&self, error: Error) -> Error {
         let error = self.qpack.on_connection_error(error);
         drop(self.transport.close(error.code.into(), &error.reason));
         self.bi_streams.lock().unwrap().close(error.clone());
@@ -337,10 +341,6 @@ impl<T: Transport> Clone for H3Connection<T> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/connection.rs"]
-mod tests;
 
 // Local connection settings.
 
@@ -399,7 +399,3 @@ impl Default for Settings {
         Self::new(64 * 1024, 4096, 16).unwrap()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/connection/settings.rs"]
-mod settings_tests;

@@ -21,8 +21,8 @@ use crate::{
 
 /// Application-owned read direction, sharing state with the connection registry.
 pub struct H3ReadStream<R: StopSending> {
-    pub(super) state: ArcH3Stream<R>,
-    handler: StreamEventHandler,
+    pub(crate) state: ArcH3Stream<R>,
+    pub(crate) handler: StreamEventHandler,
     id: u64,
 }
 
@@ -169,7 +169,7 @@ pub(crate) enum NextFrame {
 }
 
 impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
-    async fn decode(
+    pub(crate) async fn decode(
         &self,
         qpack: &ArcQpack,
         payload: bytes::Bytes,
@@ -506,7 +506,7 @@ where
     }
 }
 
-fn incoming_body(
+pub(crate) fn incoming_body(
     window: ArcWndBuf,
     trailers: Trailers,
     consumer_lifetime: tokio::sync::oneshot::Sender<()>,
@@ -529,7 +529,3 @@ fn incoming_body(
         .map_err(|error: Error| -> BoxError { Box::new(error) })
         .boxed_unsync()
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/stream/read.rs"]
-mod tests;

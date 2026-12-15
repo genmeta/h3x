@@ -1,4 +1,4 @@
-//! Native dquic + h3x client for the ESP32 lamp endpoints.
+// Native dquic + h3x client for the ESP32 lamp endpoints.
 use std::{
     fmt,
     net::{SocketAddr, UdpSocket},
@@ -111,15 +111,4 @@ async fn main() -> Result<(), Error> {
         return Err("lamp server rejected the request".into());
     }
     Ok(())
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_binding_selects_its_interface() -> Result<(), Error> {
-        assert_eq!(interface_index("127.0.0.1:0".parse()?)?, nix::net::if_::if_nametoindex("lo0")?);
-        Ok(())
-    }
 }

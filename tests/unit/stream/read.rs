@@ -1,4 +1,6 @@
 use std::{
+    future::poll_fn,
+    io,
     pin::Pin,
     sync::{
         Arc, Barrier, Mutex,
@@ -9,11 +11,20 @@ use std::{
 
 use bytes::Bytes;
 use http_body::Body as _;
+use http_body_util::BodyExt;
 use qbase::varint::{VarInt, WriteVarInt};
-use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+use qtransport::StopSending;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
-use super::*;
-use crate::frame::Write as _;
+use crate::{
+    Error, ErrorCode, H3ReadStream, ReadRequest, ReadResponse,
+    frame::{self, Frame, Write as _},
+    stream::{
+        H3Stream, StreamEventHandler,
+        read::{NextFrame, incoming_body},
+    },
+    unit::qpack::qpack,
+};
 
 #[derive(Default)]
 struct Io {
@@ -95,7 +106,7 @@ async fn dropping_header_futures_stops_unpolled_and_pending_native_reads() {
                 events(),
             );
             let state = stream.state.clone();
-            let qpack = crate::qpack::tests::qpack();
+            let qpack = qpack();
             let mut reading = if response {
                 stream
                     .read_response(http::Method::GET, qpack)
@@ -143,7 +154,7 @@ async fn header_failure_preserves_original_error_and_native_stop_code() {
             events(),
         );
         let state = stream.state.clone();
-        let qpack = crate::qpack::tests::qpack();
+        let qpack = qpack();
         let error = if response {
             stream
                 .read_response(http::Method::GET, qpack)
@@ -241,7 +252,7 @@ fn events() -> StreamEventHandler {
 
 #[test]
 fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
-    let qpack = crate::qpack::tests::qpack();
+    let qpack = qpack();
 
     let event_qpack = qpack.clone();
     let stream = Arc::new(H3ReadStream::new(
@@ -420,8 +431,7 @@ async fn read_request_rejects_a_stream_without_initial_headers() {
             }
         }),
     );
-    let result: crate::Result<http::Request<crate::Body>> =
-        stream.read_request(crate::qpack::tests::qpack()).await;
+    let result: crate::Result<http::Request<crate::Body>> = stream.read_request(qpack()).await;
     let Err(error) = result else {
         panic!("a message without HEADERS must fail")
     };
@@ -461,7 +471,7 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
         fn stop(&mut self, _: u64) {}
     }
     for response in [false, true] {
-        let qpack = crate::qpack::tests::qpack();
+        let qpack = qpack();
         let field = |name: &'static [u8], value: &'static [u8]| crate::qpack::Field {
             name: Bytes::from_static(name),
             value: Bytes::from_static(value),
@@ -530,7 +540,7 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
 
 #[tokio::test]
 async fn cancelling_request_body_stops_the_pending_transport_read() {
-    let qpack = crate::qpack::tests::qpack();
+    let qpack = qpack();
     let field = |name: &'static [u8], value: &'static [u8]| crate::qpack::Field {
         name: Bytes::from_static(name),
         value: Bytes::from_static(value),

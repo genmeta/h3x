@@ -10,7 +10,7 @@ use super::{Field, codec::instruction::EncoderInstruction};
 use crate::{ErrorCode, Result};
 
 #[derive(Clone, Default)]
-pub(super) struct DynamicTable {
+pub(crate) struct DynamicTable {
     entries: VecDeque<Field>,
     /// Current table size in bytes: sum of each entry's uncompressed name/value
     /// lengths plus 32 bytes. Protocol accounting, not heap usage (section 3.2.1).
@@ -27,7 +27,7 @@ pub(super) struct DynamicTable {
 }
 
 impl DynamicTable {
-    pub(super) fn new(max_capacity: u64) -> Result<Self> {
+    pub(crate) fn new(max_capacity: u64) -> Result<Self> {
         if max_capacity > VARINT_MAX {
             return Err(ErrorCode::SettingsError
                 .connection("QPACK table capacity exceeds the QUIC variable-integer range"));
@@ -38,21 +38,21 @@ impl DynamicTable {
         })
     }
 
-    pub(super) fn insert_count(&self) -> u64 {
+    pub(crate) fn insert_count(&self) -> u64 {
         self.insert_count
     }
 
-    pub(super) fn capacity(&self) -> u64 {
+    pub(crate) fn capacity(&self) -> u64 {
         self.capacity
     }
 
-    pub(super) fn max_capacity(&self) -> u64 {
+    pub(crate) fn max_capacity(&self) -> u64 {
         self.max_capacity
     }
 
     /// Update the peer-advertised maximum without eviction or resetting insert_count.
     /// Reject values outside 62 bits or below the current capacity.
-    pub(super) fn set_max_capacity(&mut self, max_capacity: u64) -> Result<()> {
+    pub(crate) fn set_max_capacity(&mut self, max_capacity: u64) -> Result<()> {
         if max_capacity > VARINT_MAX || max_capacity < self.capacity {
             return Err(ErrorCode::SettingsError.connection(
                 "QPACK maximum capacity is out of range or below the current capacity",
@@ -63,12 +63,12 @@ impl DynamicTable {
     }
 
     /// First retained absolute index; equals insert_count when the table is empty.
-    pub(super) fn oldest_index(&self) -> u64 {
+    pub(crate) fn oldest_index(&self) -> u64 {
         self.insert_count - self.entries.len() as u64
     }
 
     /// Newest exact match's absolute index; caller still checks can_reference.
-    pub(super) fn find_index(&self, name: &[u8], value: &[u8]) -> Option<u64> {
+    pub(crate) fn find_index(&self, name: &[u8], value: &[u8]) -> Option<u64> {
         self.entries
             .iter()
             .rposition(|entry| entry.name == name && entry.value == value)
@@ -76,7 +76,7 @@ impl DynamicTable {
     }
 
     /// Newest name match's absolute index; caller still checks can_reference.
-    pub(super) fn find_name(&self, name: &[u8]) -> Option<u64> {
+    pub(crate) fn find_name(&self, name: &[u8]) -> Option<u64> {
         self.entries
             .iter()
             .rposition(|entry| entry.name == name)
@@ -90,7 +90,7 @@ impl DynamicTable {
         }
     }
 
-    pub(super) fn get(&self, absolute: u64) -> Option<&Field> {
+    pub(crate) fn get(&self, absolute: u64) -> Option<&Field> {
         let oldest = self.oldest_index();
         self.entries
             .get(usize::try_from(absolute.checked_sub(oldest)?).ok()?)
@@ -108,7 +108,7 @@ impl DynamicTable {
             })
     }
 
-    pub(super) fn apply(&mut self, instruction: EncoderInstruction) -> Result<()> {
+    pub(crate) fn apply(&mut self, instruction: EncoderInstruction) -> Result<()> {
         let entry = match instruction {
             EncoderInstruction::SetDynamicTableCapacity(capacity) => {
                 if capacity > self.max_capacity {
@@ -277,20 +277,16 @@ pub(super) const STATIC_TABLE: [(&str, &str); 99] = [
 
 // Appendix C: staticTable.findIndex and staticTable.findName.
 //  scan 99 entries; add an index only if profiling warrants it.
-pub(super) fn find_index(name: &[u8], value: &[u8]) -> Option<usize> {
+pub(crate) fn find_index(name: &[u8], value: &[u8]) -> Option<usize> {
     STATIC_TABLE
         .iter()
         .position(|&(n, v)| n.as_bytes() == name && v.as_bytes() == value)
 }
 
-pub(super) fn find_name(name: &[u8]) -> Option<usize> {
+pub(crate) fn find_name(name: &[u8]) -> Option<usize> {
     STATIC_TABLE.iter().position(|&(n, _)| n.as_bytes() == name)
 }
 
-pub(super) fn get(index: u64) -> Option<(&'static str, &'static str)> {
+pub(crate) fn get(index: u64) -> Option<(&'static str, &'static str)> {
     STATIC_TABLE.get(usize::try_from(index).ok()?).copied()
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/qpack/table.rs"]
-mod tests;

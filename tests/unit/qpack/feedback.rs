@@ -2,6 +2,7 @@ use futures::FutureExt;
 use tokio::io::AsyncReadExt;
 
 use super::*;
+use crate::qpack::{MAX_PENDING_INSTRUCTION, codec, decoder, encoder};
 
 #[tokio::test]
 async fn buffered_insert_burst_coalesces_before_feedback_storage() {

@@ -1,11 +1,15 @@
+mod control;
+mod settings;
+
 use std::{
     collections::VecDeque,
+    future::poll_fn,
     io,
     pin::Pin,
     result::Result,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
 };
@@ -14,7 +18,12 @@ use qbase::{error::AppError, sid::Dir};
 use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use super::*;
+use crate::{
+    ArcQpack, Error, ErrorCode, H3Connection, Role, Settings, Transport,
+    connection::{control::Control, reject_push_stream},
+    frame,
+    stream::bi::ArcBiStreams,
+};
 
 #[derive(Default)]
 struct Io {
@@ -200,7 +209,7 @@ fn connection(transport: TestTransport) -> H3Connection<TestTransport> {
     H3Connection {
         transport: Arc::new(transport),
         qpack: ArcQpack::new(&settings).unwrap(),
-        control: Arc::new(control::Control::new(settings)),
+        control: Arc::new(Control::new(settings)),
         bi_streams: ArcBiStreams::new(crate::Role::Client),
     }
 }

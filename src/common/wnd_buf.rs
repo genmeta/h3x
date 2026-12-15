@@ -15,19 +15,19 @@ use crate::Error;
 /// A bounded FIFO with one pending reader and one pending writer.
 #[derive(Debug)]
 pub(crate) struct WndBuf {
-    chunks: VecDeque<Chunk>,
+    pub(crate) chunks: VecDeque<Chunk>,
     capacity: usize,
-    len: usize,
+    pub(crate) len: usize,
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
     fin: bool,
 }
 
 #[derive(Debug)]
-struct Chunk {
+pub(crate) struct Chunk {
     bytes: Bytes,
     // Only this unread prefix has been accepted into the window.
-    len: usize,
+    pub(crate) len: usize,
 }
 
 impl WndBuf {
@@ -158,7 +158,7 @@ type ErrorCb = Arc<Mutex<Option<Box<dyn FnOnce(Error) + Send>>>>;
 /// Shared window; the first error terminates both reading and writing.
 #[derive(Clone)]
 pub struct ArcWndBuf {
-    window: Arc<Mutex<crate::Result<WndBuf>>>,
+    pub(crate) window: Arc<Mutex<crate::Result<WndBuf>>>,
     error_cb: ErrorCb,
 }
 
@@ -352,7 +352,3 @@ impl qtransport::CancelStream for ArcWndBuf {
         ArcWndBuf::cancel(self, error_code);
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/common/wnd_buf.rs"]
-mod tests;

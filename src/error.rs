@@ -248,7 +248,3 @@ impl TryFrom<u64> for ErrorCode {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/error.rs"]
-mod tests;

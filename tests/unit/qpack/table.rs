@@ -1,4 +1,13 @@
-use super::*;
+use bytes::Bytes;
+use qbase::varint::VARINT_MAX;
+
+use crate::{
+    ErrorCode,
+    qpack::{
+        codec::instruction::EncoderInstruction,
+        table::{DynamicTable, find_index, find_name, get},
+    },
+};
 
 fn insert(name: &'static [u8], value: &'static [u8]) -> EncoderInstruction {
     EncoderInstruction::InsertWithLiteralName {

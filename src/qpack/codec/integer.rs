@@ -41,7 +41,7 @@ pub(super) async fn be_prefixed_integer_with_first<T: AsyncRead + Unpin + ?Sized
 }
 
 /// RFC 9204 section 4.1.1: decode a prefixed integer, limited to 62 bits.
-pub(super) fn be_prefixed_integer(mut input: &[u8], prefix_bits: u8) -> Result<(&[u8], u64)> {
+pub(crate) fn be_prefixed_integer(mut input: &[u8], prefix_bits: u8) -> Result<(&[u8], u64)> {
     let (&first, rest) = input.split_first().ok_or_else(|| {
         ErrorCode::QpackDecompressionFailed.connection("prefixed integer is missing its first byte")
     })?;
@@ -72,7 +72,7 @@ pub(super) fn be_prefixed_integer(mut input: &[u8], prefix_bits: u8) -> Result<(
 }
 
 /// Append a QPACK prefixed integer (not a QUIC varint).
-pub(super) trait WritePrefixedInteger {
+pub(crate) trait WritePrefixedInteger {
     fn put_prefixed_integer(&mut self, value: u64, prefix_bits: u8, high_bits: u8) -> Result<()>;
 }
 
@@ -102,7 +102,3 @@ impl<B: BufMut> WritePrefixedInteger for B {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/qpack/codec/integer.rs"]
-mod tests;

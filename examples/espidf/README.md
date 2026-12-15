@@ -42,7 +42,7 @@ Mac 接口选择回归也通过。
 link-local 直连均返回 200。接口选择单元测试可这样复跑：
 
 ```sh
-cargo test --locked --target x86_64-apple-darwin --features lamp-client --bin lamp-client
+cargo test --locked --target x86_64-apple-darwin --features lamp-client --test components lamp_client
 ```
 
 本轮实板定位并修复了两个问题：已保存凭据启动时，首次认证失败发生在配网
@@ -80,6 +80,8 @@ C3 的 Rust 目标为 `riscv32imc-esp-espidf`，C6 为
 `riscv32imac-esp-espidf`。两者共用 Rust 工具链、SDK 和应用代码，生成的
 SDK 配置分别存放在 `target/esp32c3/`、`target/esp32c6/`。
 
+`build.py` 自动启用 `firmware` 特性，使主机集成测试可以跳过三个固件目标。
+直接用 Cargo 构建固件时也需要启用该特性。
 `build.py` 先构建 SDK，再让 ring 使用其 GCC。它还生成含绝对分区表路径的
 本地 sdkconfig defaults。Rust 1.88 通过 `RUSTC_BOOTSTRAP=1` 使用 `build-std`；
 应用代码使用稳定 Rust。使用该版本可避开本机较新 nightly 已复现的 ESP-IDF
@@ -363,7 +365,7 @@ IP 以串口 `NETWORK: IPv4` 为准。客户端显式绑定正确本地接口，
 跨域名共享 4 个名额、超额拒绝、释放后重新接入和连接终止错误一致性。
 
 ```sh
-cargo test --locked --target x86_64-apple-darwin --features wifi --lib
+cargo test --locked --target x86_64-apple-darwin --features wifi --test components
 ```
 
 本次标准 curl/ngtcp2 的报错已通过解密后的实际报文定位：握手后收到

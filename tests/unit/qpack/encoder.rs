@@ -1,8 +1,16 @@
 use std::sync::{Arc, Mutex};
 
+use bytes::Bytes;
 use qbase::varint::VARINT_MAX;
 
-use super::*;
+use crate::{
+    ErrorCode,
+    qpack::{
+        Field, Settings,
+        codec::instruction::{DecoderInstruction, EncoderInstruction},
+        encoder::{Batch, Encoder},
+    },
+};
 
 fn field(name: &'static [u8], value: &'static [u8], never_index: bool) -> Field {
     Field {

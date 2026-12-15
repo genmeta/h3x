@@ -1,4 +1,9 @@
-use super::*;
+use qbase::varint::VARINT_MAX;
+
+use crate::{
+    ErrorCode,
+    qpack::codec::integer::{WritePrefixedInteger, be_prefixed_integer},
+};
 
 #[test]
 fn prefixed_integer_round_trips_rfc_examples_and_preserves_suffix() {

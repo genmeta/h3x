@@ -9,7 +9,7 @@ use qbase::varint::{VarInt, WriteVarInt};
 use qtransport::StopSending;
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::*;
+use crate::{ErrorCode, frame::*};
 
 fn vi(value: u64) -> VarInt {
     VarInt::try_from(value).unwrap()

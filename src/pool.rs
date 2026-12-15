@@ -35,15 +35,15 @@ fn connection_error<T: Transport>(connection: &H3Connection<T>) -> Option<crate:
 }
 
 pub struct Pool<K: Eq + Hash, T: Transport, E = crate::Error> {
-    inner: Arc<PoolInner<K, T, E>>,
+    pub(crate) inner: Arc<PoolInner<K, T, E>>,
 }
 
-struct PoolInner<K: Eq + Hash, T: Transport, E> {
+pub(crate) struct PoolInner<K: Eq + Hash, T: Transport, E> {
     factory: Box<Factory<K, T, E>>,
-    entries: DashMap<K, Entry<K, T, E>>,
+    pub(crate) entries: DashMap<K, Entry<K, T, E>>,
 }
 
-struct Entry<K: Eq + Hash, T: Transport, E> {
+pub(crate) struct Entry<K: Eq + Hash, T: Transport, E> {
     ready: Vec<H3Connection<T>>,
     connecting: Option<Weak<Connecting<K, T, E>>>,
 }
@@ -285,7 +285,3 @@ where
         removed
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/pool.rs"]
-mod tests;

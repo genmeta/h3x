@@ -344,7 +344,3 @@ pub(crate) fn be_field_line(input: &[u8]) -> Result<(&[u8], FieldLine)> {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/qpack/codec/field.rs"]
-mod tests;

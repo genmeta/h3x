@@ -21,8 +21,8 @@ use crate::{ArcQpack, Error, ErrorCode, Result, Role};
 /// Admission boundaries and registered streams share the connection's lock.
 pub(crate) struct BiStreams<R: StopSending, W: CancelStream> {
     view: StreamView,
-    reads: HashMap<u64, ArcH3Stream<R>>,
-    writes: HashMap<u64, ArcH3Stream<W>>,
+    pub(crate) reads: HashMap<u64, ArcH3Stream<R>>,
+    pub(crate) writes: HashMap<u64, ArcH3Stream<W>>,
     drain: ArcDrain,
 }
 
@@ -72,7 +72,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         self.view.recv_goway()
     }
 
-    fn reject_from(&mut self, id: u64, qpack: &ArcQpack) -> Result<()> {
+    pub(crate) fn reject_from(&mut self, id: u64, qpack: &ArcQpack) -> Result<()> {
         let error = ErrorCode::RequestRejected.stream("request rejected by GOAWAY");
         let mut rejected = HashSet::new();
         for (id, read) in remove_rejected(&mut self.reads, id) {
@@ -130,7 +130,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
 }
 
 pub(crate) struct ArcBiStreams<R: StopSending, W: CancelStream> {
-    inner: Arc<Mutex<BiStreams<R, W>>>,
+    pub(crate) inner: Arc<Mutex<BiStreams<R, W>>>,
 }
 
 impl<R: StopSending, W: CancelStream> Clone for ArcBiStreams<R, W> {
@@ -331,7 +331,3 @@ fn remove_rejected<T>(streams: &mut HashMap<u64, T>, boundary: u64) -> Vec<(u64,
         .filter_map(|id| streams.remove(&id).map(|stream| (id, stream)))
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/stream/bi.rs"]
-mod tests;

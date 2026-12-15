@@ -1,4 +1,10 @@
-use super::*;
+use bytes::Bytes;
+
+use crate::{
+    ErrorCode,
+    frame::MAX_BUFFERED_FRAME_PAYLOAD,
+    qpack::codec::{instruction::*, integer::WritePrefixedInteger},
+};
 
 #[tokio::test]
 async fn encoder_instructions_round_trip() {

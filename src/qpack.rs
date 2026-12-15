@@ -16,17 +16,17 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::{frame, frame::StreamType};
 use crate::{Error, ErrorCode, Result};
 
-mod codec;
-pub(super) mod decoder;
-pub(super) mod encoder;
-mod table;
+pub(crate) mod codec;
+pub(crate) mod decoder;
+pub(crate) mod encoder;
+pub(crate) mod table;
 
 pub(crate) use codec::field::Field;
 use decoder::Decoder;
 use encoder::Encoder;
 
 /// Maximum queued encoder batches; a full encoder queue falls back to literals.
-pub(super) const MAX_PENDING_INSTRUCTION: usize = 16;
+pub(crate) const MAX_PENDING_INSTRUCTION: usize = 16;
 
 /// Aggregate field bytes retained while waiting for dynamic-table insertions.
 #[cfg(target_os = "espidf")]
@@ -35,7 +35,7 @@ const MAX_BLOCKED_FIELD_SECTION_BYTES: usize = 4 * 1024;
 const MAX_BLOCKED_FIELD_SECTION_BYTES: usize = 64 * 1024;
 
 /// Local policy permitted by RFC 9204 section 7.1.3; not an RFC-mandated list.
-fn should_never_index(name: &[u8]) -> bool {
+pub(crate) fn should_never_index(name: &[u8]) -> bool {
     matches!(
         name,
         b"authorization" | b"proxy-authorization" | b"cookie" | b"set-cookie"
@@ -72,8 +72,8 @@ pub(crate) fn limits(settings: &frame::Settings) -> (Settings, u64) {
 
 /// Encoder and decoder share one lock and one terminal error.
 pub struct Qpack {
-    pub(super) encoder: Encoder,
-    pub(super) decoder: Decoder,
+    pub(crate) encoder: Encoder,
+    pub(crate) decoder: Decoder,
 }
 
 #[derive(Clone)]
@@ -97,7 +97,7 @@ impl std::ops::Deref for ArcQpack {
 
 impl ArcQpack {
     /// Run a synchronous operation while holding the shared state lock.
-    pub(super) fn with_state<T>(&self, f: impl FnOnce(&mut Qpack) -> Result<T>) -> Result<T> {
+    pub(crate) fn with_state<T>(&self, f: impl FnOnce(&mut Qpack) -> Result<T>) -> Result<T> {
         let mut shared = self.lock().unwrap();
         f(shared.as_mut().map_err(|error| error.clone())?)
     }
@@ -121,7 +121,7 @@ impl ArcQpack {
     }
 
     /// Construct compression state. Register instruction callbacks before use.
-    pub(super) fn new(settings: &super::connection::Settings) -> Result<Self> {
+    pub(crate) fn new(settings: &super::connection::Settings) -> Result<Self> {
         let (local, max_fields) = limits(&settings.0);
         Ok(Qpack {
             encoder: Encoder::new(Settings::default())?,
@@ -240,7 +240,7 @@ impl ArcQpack {
 }
 
 impl ArcQpack {
-    pub(super) async fn sync_encoder_with<T: crate::Transport>(
+    pub(crate) async fn sync_encoder_with<T: crate::Transport>(
         &self,
         transport: Arc<T>,
         instructions: encoder::Instructions,
@@ -262,7 +262,7 @@ impl ArcQpack {
         })
     }
 
-    pub(super) async fn sync_decoder_with<T: crate::Transport>(
+    pub(crate) async fn sync_decoder_with<T: crate::Transport>(
         &self,
         transport: Arc<T>,
     ) -> Result<()> {
@@ -446,7 +446,7 @@ impl Drop for StreamDecoder<'_> {
 }
 
 /// Channel producers run under QPACK state locks and must never block.
-pub(super) fn instruction_send_error<T>(error: tokio::sync::mpsc::error::TrySendError<T>) -> Error {
+pub(crate) fn instruction_send_error<T>(error: tokio::sync::mpsc::error::TrySendError<T>) -> Error {
     match error {
         tokio::sync::mpsc::error::TrySendError::Full(_) => {
             ErrorCode::ExcessiveLoad.connection("QPACK instruction queue is full")
@@ -456,7 +456,3 @@ pub(super) fn instruction_send_error<T>(error: tokio::sync::mpsc::error::TrySend
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/qpack.rs"]
-pub(crate) mod tests;

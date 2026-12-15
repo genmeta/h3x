@@ -1,16 +1,22 @@
 use std::{
     io,
     pin::Pin,
-    sync::{Barrier, atomic::AtomicUsize},
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
 };
 
 use futures::task::{ArcWake, waker};
-use qbase::varint::VarInt;
+use qbase::{sid::StreamId, varint::VarInt};
+use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::*;
-use crate::{ErrorCode, ReadRequest, ReadResponse, Settings};
+use crate::{
+    ArcQpack, Error, ErrorCode, H3ReadStream, H3WriteStream, ReadRequest, ReadResponse, Role,
+    Settings, stream::bi::ArcBiStreams,
+};
 
 #[derive(Clone, Default)]
 struct Io(Arc<Mutex<Vec<u64>>>);

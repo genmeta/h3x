@@ -113,7 +113,3 @@ impl StreamView {
         self.remote_goaway.clone()
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/stream/view.rs"]
-mod tests;

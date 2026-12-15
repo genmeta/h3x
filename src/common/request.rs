@@ -366,7 +366,3 @@ pub trait WriteRequest<B = Body>: Sized + Send {
         qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send;
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/common/request.rs"]
-mod tests;
