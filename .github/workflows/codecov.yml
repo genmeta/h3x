@@ -17,6 +17,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-llvm-cov
       - run: cargo llvm-cov --all-features --all-targets --lcov --output-path lcov.info
+        env:
+          # Count source loaded by tests/components.rs before llvm-cov filters tests/.
+          RUSTFLAGS: --remap-path-prefix=tests/../src=src
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4

@@ -1,47 +1,44 @@
-# Release preparation for v0.8.1
+# Release preparation for v0.9.0
 
 | Package | Previous published version | Prepared version |
 | --- | --- | --- |
-| `h3x` | 0.8.0 | 0.8.1 |
+| `h3x` | 0.8.2 | 0.9.0 |
 
 ## Dependency order
 
-This release targets dquic 0.9.0 and its published dependency versions:
+This release targets dquic 0.10.0 and its published dependency versions:
 
 | Dependency | Required version |
 | --- | --- |
-| `qbase` | 0.8.0 |
-| `qrecovery` | 0.8.0 |
+| `qbase` | 0.9.0 |
+| `qtransport` | 0.4.0 |
 
-The upstream dependency order is `qtls 0.2.0` → `qbase 0.8.0` →
-`qevent 0.8.0` → `qrecovery 0.8.0` → `h3x 0.8.0`.
-The dquic resolver crate is now `qdns 0.9.0`, renamed from `qresolve`.
-h3x does not directly depend on dquic or either resolver crate.
+Publish qbase and qtransport before h3x. Only the standalone ESP-IDF example
+depends directly on dquic. It shares qbase and qtransport with h3x.
 
-This release starts a new h3x compatibility series because the public `Role`
-type and `StopSending`/`CancelStream` traits now come from qbase/qrecovery 0.8.
-Downstream dquic adapters must upgrade to dquic 0.9.0 together with h3x 0.8.
-Applications staying on dquic 0.8 can keep `h3x = "0.7"`; that requirement
-does not select h3x 0.8.
+This release starts a new compatibility series. h3x re-exports `Transport` and
+`Role` from qtransport and removes `TransportError`. Upgrade h3x and dquic
+together and pass the native `ArcConnection` to `H3Connection::new`.
+Applications staying on dquic 0.9 can keep `h3x = "0.8"`.
 
 Manifest versions use Cargo's compatible-version requirements, without `=`.
 They allow patch updates within the selected 0.x series. External Genmeta
-dependencies come from crates.io; no sibling checkout or Git patch is required.
-The transitive `qtls 0.2.0` dependency uses the published `qrustls =0.23.46`
-package as its TLS backend.
+dependencies come from crates.io without a sibling checkout or Git patch.
 
 ## Validation and lockfiles
 
-This is release preparation. The upstream versions above are available on
-crates.io. `Cargo.lock` is intentionally untracked for this library; generate a
-registry lockfile locally and inspect the resolved dependency tree before
-validation. Run Cargo from a checkout outside directories containing ancestor
-path patches, without local transport overrides.
+The root `Cargo.lock` is intentionally untracked. Generate a registry lockfile
+and inspect the resolved dependency tree without local transport overrides.
+The separate `examples/espidf/Cargo.lock` is tracked. Update its local h3x
+version together with the example's path dependency.
 
-Run the normal CI checks and publication dry run against the registry dependencies:
+Run the CI checks and publication dry run against the registry dependencies.
 
 ```sh
+cargo generate-lockfile
+cargo tree --locked --edges normal
 cargo build --locked
+cargo +1.89.0 build --workspace --release --locked
 cargo test --workspace --all-features --all-targets --locked
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --all-targets --all-features --locked -- -Dwarnings
@@ -55,6 +52,6 @@ commit.
 
 ## Publication
 
-Planned tag: `v0.8.1`. Release through the repository's GitHub Actions workflow.
+The planned tag is `v0.9.0`. Release through the repository's GitHub Actions workflow.
 Use an annotated tag with the changelog entry as its release notes. Actual
 publication and production deployment remain separate from this preparation PR.
