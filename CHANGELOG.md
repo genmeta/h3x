@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.9.0] - 2026-12-16
+
+### Breaking changes
+
+- Upgrade to dquic 0.10 alongside h3x 0.9. After negotiating ALPN `h3`, pass
+  `dquic::ArcConnection` directly to `H3Connection::new` and remove the adapter.
+  Applications using dquic 0.9 should keep `h3x = "0.8"`.
+- `h3x::Transport` and `h3x::Role` now come from qtransport 0.4. Custom
+  transports must use `StreamId` and `qtransport::Error` for open and accept
+  operations. `Transport::close(code, reason)` starts closing immediately and
+  returns a future for the terminal error.
+- Remove `h3x::TransportError`. Carry `qtransport::StreamError` in I/O errors
+  so h3x can distinguish a request stream reset from a connection failure.
+
+### Changed
+
+- Use qbase 0.9 and qtransport 0.4, including its `StopSending` and
+  `CancelStream` re-exports, in place of a direct qrecovery dependency.
+- Update the ESP-IDF example to use native dquic connections and support
+  ESP32-S3 Wi-Fi, mDNS discovery and concurrent HTTP/3 clients.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.8.2 | 0.9.0 |
+
+## [0.8.2] - 2026-12-11
+
+### Fixed
+
+- Merge contiguous partial writes in the body window.
+- Drain locally buffered response data after transport termination, including
+  when the reader is backpressured.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.8.1 | 0.8.2 |
+
 ## [0.8.1] - 2026-12-08
 
 ### Fixed
