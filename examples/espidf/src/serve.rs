@@ -103,7 +103,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     Ok((parts.status, bytes))
 }
 
-fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
+pub(crate) fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
     // Use literal QPACK fields and a small field-section limit.
     H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?, |_| {})
 }
@@ -182,7 +182,7 @@ pub async fn lamp(request: http::Request<Body>, set_lamp: SetLamp) -> Result<Res
                 return crate::provisioning::response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", b"{\"error\":\"body must be empty\"}\n".as_slice());
             }
         }
-        return crate::provisioning::response(StatusCode::OK, "text/html; charset=utf-8", Bytes::from_static(include_bytes!("lamp.html")));
+        return crate::provisioning::response(StatusCode::OK, "text/html; charset=utf-8", Bytes::from_static(include_bytes!("control.html")));
     }
     let (status, payload) = lamp_response(&parts.method, parts.uri.path(), &mut body, set_lamp).await?;
     let mut response = crate::provisioning::response(status, "application/json", Bytes::from_static(payload))?;

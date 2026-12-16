@@ -311,13 +311,20 @@ python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
   `init.device.dhttp.net` 使用 Loopback/Internal，`walle.lamp.dhttp.net` 使用 Loopback/Internal/External。
 - 根证书来自 `keychain/root-bundle.pem`；各域名加载对应目录中的 fullchain、私钥和 OCSP。
   TLS SNI 和 HTTP authority 保留 `.dhttp.net`。
-- mDNS 按网卡和地址族管理多播 socket，使用 ddns 的 E=266 记录、主证书标记和设备序号。
+- ESP 自带的 mDNS 按网卡和地址族管理多播 socket，与远程上报共用 E=266 记录编码、主证书标记和设备序号。
   `init.device.dhttp.net` 映射为 `init.device._dhttp.local`，灯控同理。
   每个网络只发布该网卡上的实际 QUIC 地址，地址变化时撤回旧记录。
-- STA 获得地址后，在后台用 SystemDNS 查询 `bootstrap.genmeta.net:20002` 的 A/AAAA，
-  分别传给 `Dock::bootstrap4`、`bootstrap6`；失败重试，网络变化撤销旧任务。
+- STA 连上 Wi-Fi 并获得地址后，两个任务分别用 SystemDNS 查询 `bootstrap.genmeta.net:20002`
+  的 A 和 AAAA。每族独立将非空结果传给 `Dock::bootstrap4` 或 `Dock::bootstrap6` 后退出。
+  空结果、错误或超时按 10 秒间隔重试。STA 地址变化时取消旧任务并清除旧引导地址。
   此处是 dquic 的 STUN 服务，不是通用 RFC STUN。串口输出本地/公网映射和 NAT 类型。
-- init 仅经 mDNS 发现；灯控的 DoH 上报接入暂留空，当前局域网测试通过 mDNS 发现。
+- `init.device.dhttp.net` 仅经 mDNS 发现。灯控订阅 `ArcAddrBook` 的 External 地址，
+  保留直连地址及中继的 outer、agent。固件参照 `genmeta/ddns` 的 v2 协议，
+  用灯控 P-384 私钥签名并以灯控证书建立双向 TLS，通过 HTTP/3
+  向 `https://ddns.genmeta.net/api/v2/publish?host=walle.lamp.dhttp.net` 上报。
+  远程 E 记录 TTL 为 30 秒。成功后每隔 20 秒上报一次，非空地址集变化时立即上报并重新计时。
+  每次上报结束后释放连接，失败 5 秒后重试。服务端返回的租期只用于校验和日志。
+  空地址集或断网时停止续租，已有记录随租约到期失效。
 - 两个域名共享 HTTP/3 连接名额。开启 `CONFIG_SPIRAM_USE_MALLOC` 的 S3 为 4 个，
   仅用片内内存的 C6 为 1 个。名额在 QUIC 握手后分配，满额时新连接收到
   `H3_EXCESSIVE_LOAD`。同一连接内仍按顺序处理请求。
@@ -366,6 +373,12 @@ IP 以串口 `NETWORK: IPv4` 为准。客户端显式绑定正确本地接口，
 
 ```sh
 cargo test --locked --target x86_64-apple-darwin --features wifi --test components
+```
+
+DDNS 测试使用本机临时端口，校验双向 TLS 身份、签名、中继及直连记录、地址变化和续租。
+
+```sh
+cargo test --locked --target x86_64-apple-darwin --features wifi --test publish
 ```
 
 本次标准 curl/ngtcp2 的报错已通过解密后的实际报文定位：握手后收到

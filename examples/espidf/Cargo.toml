@@ -11,10 +11,11 @@ publish = false
 default = []
 firmware = []
 echo = ["dep:dquic"]
-wifi = ["dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util", "dep:serde", "dep:serde_json", "dep:socket2", "dep:x509-cert"]
+wifi = ["dep:base64", "dep:dquic", "dep:futures-util", "dep:h3x", "dep:http", "dep:http-body-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:socket2", "dep:x509-cert"]
 lamp-client = ["wifi", "dep:nix"]
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 bytes = "1"
 dquic = { version = "0.10.0", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
@@ -22,6 +23,7 @@ h3x = { path = "../..", version = "0.9", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 qtls = "0.3.0"
+ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 socket2 = { version = "0.6", features = ["all"], optional = true }
@@ -34,11 +36,18 @@ nix = { version = "0.32", optional = true, features = ["net"] }
 [target.'cfg(target_os = "espidf")'.dependencies]
 esp-idf-sys = "0.39.0"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
 
 [[test]]
 name = "components"
+required-features = ["wifi"]
+
+[[test]]
+name = "publish"
 required-features = ["wifi"]
 
 # Cargo also builds enabled binaries when running integration tests on the host.

@@ -148,7 +148,10 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
         let (status, page) = fetch(connected, Method::GET, "/", b"").await?;
         assert_eq!(status, StatusCode::OK);
-        assert!(std::str::from_utf8(&page)?.contains("/lamp/"));
+        let page = std::str::from_utf8(&page)?;
+        assert!(page.contains("<title>DHttp-E 灯控</title>"));
+        assert!(page.contains("<h1>DHttp-E 灯控</h1>"));
+        assert!(page.contains("/lamp/"));
         assert!(!LAMP.load(Ordering::SeqCst));
         registry.remove("init.device.dhttp.net");
         registry.remove("walle.lamp.dhttp.net");

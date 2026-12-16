@@ -77,7 +77,7 @@ pub async fn respond(request: Request<Body>) -> Result<Response<Body>, Error> {
                 let mut response = json(StatusCode::OK, state)?;
                 if connected {
                     // Release this connection before the browser switches networks.
-                    response.extensions_mut().insert(crate::http3::CloseAfterResponse);
+                    response.extensions_mut().insert(crate::serve::CloseAfterResponse);
                 }
                 Ok(response)
             }

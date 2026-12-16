@@ -4,8 +4,14 @@ pub use dquic_esp_idf::Error;
 #[cfg(target_os = "espidf")]
 pub use dquic_esp_idf::report_heap;
 
-pub mod http3 {
-    include!("../src/http3/mod.rs");
+pub mod bootstrap {
+    include!("../src/bin/wifi/bootstrap.rs");
+
+    mod tests;
+}
+
+pub mod serve {
+    include!("../src/serve.rs");
 
     #[cfg(not(target_os = "espidf"))]
     mod tests;
