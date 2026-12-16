@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6}, sync::Arc};
 
 use bytes::BufMut;
-use dquic::{Endpoint, qbase::{net::route::Scopes, varint::{VarInt, WriteVarInt}}};
+use dquic::{Endpoint, qbase::{net::route::Scopes, varint::{VarInt, WriteVarInt}}, qdns::EndpointAddr};
 use socket2::{Domain, Socket, Type};
 use tokio::{net::UdpSocket, task::JoinHandle};
 use x509_cert::{Certificate, der::Decode, ext::pkix::SubjectKeyIdentifier};
@@ -39,17 +39,22 @@ pub struct Mdns {
     sessions: BTreeMap<(u32, bool), Session>,
 }
 
+pub(crate) fn primary_sequence(identity: &Endpoint) -> Result<u32, Error> {
+    let certificate = Certificate::from_der(identity.cert_chain().first().ok_or("empty identity certificate")?.as_ref())?;
+    let (_, ski) = certificate.tbs_certificate().get_extension::<SubjectKeyIdentifier>()?.ok_or("missing DHTTP key identifier")?;
+    let text = std::str::from_utf8(ski.0.as_bytes())?;
+    let mut fields = text.split(':');
+    let sequence: u32 = fields.next().ok_or("missing DHTTP sequence")?.parse()?;
+    if sequence > i32::MAX as u32 || fields.next() != Some("0") {
+        return Err("DNS publication requires a primary DHTTP certificate".into());
+    }
+    Ok(sequence)
+}
+
 impl Mdns {
     pub fn new(identities: &[(Arc<Endpoint>, Scopes)]) -> Result<Self, Error> {
         let publications = identities.iter().map(|(identity, scopes)| {
-            let certificate = Certificate::from_der(identity.cert_chain().first().ok_or("empty mDNS identity certificate")?.as_ref())?;
-            let (_, ski) = certificate.tbs_certificate().get_extension::<SubjectKeyIdentifier>()?.ok_or("missing DHTTP key identifier")?;
-            let text = std::str::from_utf8(ski.0.as_bytes())?;
-            let mut fields = text.split(':');
-            let sequence: u32 = fields.next().ok_or("missing DHTTP sequence")?.parse()?;
-            if sequence > i32::MAX as u32 || fields.next() != Some("0") {
-                return Err("mDNS publication requires a primary DHTTP certificate".into());
-            }
+            let sequence = primary_sequence(identity)?;
             Ok(Publication { name: local_name(identity.name()), sequence, scopes: *scopes })
         }).collect::<Result<Vec<_>, Error>>()?;
         Ok(Self { publications: Arc::new(publications), sessions: BTreeMap::new() })
@@ -240,27 +245,41 @@ fn answer(id: u16, publications: &[Publication], addresses: &[SocketAddr], quest
     for publication in publications {
         if questions.is_some_and(|questions| !questions.iter().any(|name| name == &publication.name || name == SERVICE)) { continue; }
         for address in addresses {
-            if !dquic::qdns::EndpointAddr::direct(*address).scope().is_some_and(|scope| publication.scopes.contains(scope)) { continue; }
-            for label in publication.name.split('.') { packet.push(label.len() as u8); packet.extend_from_slice(label.as_bytes()); }
-            packet.push(0);
-            packet.put_u16(266); // DHTTP E record, as in ddns.
-            packet.put_u16(1);
-            packet.put_u32(ttl);
-            let size_offset = packet.len();
-            packet.put_u16(0);
-            let start = packet.len();
-            packet.push(0x40 | if address.is_ipv6() { 0x80 } else { 0 } | if publication.sequence != 0 { 0x20 } else { 0 });
-            if publication.sequence != 0 { packet.put_varint(&VarInt::from(publication.sequence)); }
-            packet.put_u16(address.port());
-            match address.ip() {
-                IpAddr::V4(ip) => packet.extend_from_slice(&ip.octets()),
-                IpAddr::V6(ip) => packet.extend_from_slice(&ip.octets()),
-            }
-            let length = (packet.len() - start) as u16;
-            packet[size_offset..size_offset + 2].copy_from_slice(&length.to_be_bytes());
+            let endpoint = EndpointAddr::direct(*address);
+            if !endpoint.scope().is_some_and(|scope| publication.scopes.contains(scope)) { continue; }
+            put_e_record(&mut packet, &publication.name, publication.sequence, endpoint, ttl);
             count += 1;
         }
     }
     packet[6..8].copy_from_slice(&count.to_be_bytes());
     packet
+}
+
+/// Primary DHTTP E record (type 266). A mediated endpoint encodes outer before agent.
+pub(crate) fn put_e_record(packet: &mut Vec<u8>, name: &str, sequence: u32, endpoint: EndpointAddr, ttl: u32) {
+    for label in name.split('.') { packet.push(label.len() as u8); packet.extend_from_slice(label.as_bytes()); }
+    packet.push(0);
+    packet.put_u16(266);
+    packet.put_u16(1);
+    packet.put_u32(ttl);
+    let size_offset = packet.len();
+    packet.put_u16(0);
+    let mut flags = 0x40;
+    if endpoint.addr().is_ipv6() { flags |= 0x80; }
+    if sequence != 0 { flags |= 0x20; }
+    if matches!(endpoint, EndpointAddr::Mediate { .. }) { flags |= 0x10; }
+    packet.push(flags);
+    if sequence != 0 { packet.put_varint(&VarInt::from(sequence)); }
+    put_address(packet, endpoint.addr());
+    if let EndpointAddr::Mediate { agent, .. } = endpoint { put_address(packet, agent); }
+    let length = (packet.len() - size_offset - 2) as u16;
+    packet[size_offset..size_offset + 2].copy_from_slice(&length.to_be_bytes());
+}
+
+fn put_address(packet: &mut Vec<u8>, address: SocketAddr) {
+    packet.put_u16(address.port());
+    match address.ip() {
+        IpAddr::V4(ip) => packet.extend_from_slice(&ip.octets()),
+        IpAddr::V6(ip) => packet.extend_from_slice(&ip.octets()),
+    }
 }

@@ -7,21 +7,23 @@ use std::{
 };
 
 use dquic::{
-    CertificateDer, Dock, Endpoint, PrivateKeyDer, QuicEndpoint, RootCerts, Scope, SystemDNS,
-    qdns::{Family, Resolve},
+    CertificateDer, Dock, Endpoint, NameService, PrivateKeyDer, QuicEndpoint, RootCerts, Scope, SystemDNS,
     qprotocol::addr_book::Candidate,
 };
 use esp_idf_sys::network::{dquic_network_snapshot, dquic_network_start, dquic_network_state, dquic_network_interface};
-use dquic_esp_idf::{http3, mdns::{Mdns, NetworkBinding}, provisioning};
+use dquic_esp_idf::{mdns::{Mdns, NetworkBinding}, provisioning, publish, serve};
 use qtls::PemObject;
 use tokio::{
     sync::{mpsc, watch},
-    time::{MissedTickBehavior, interval, timeout, sleep},
+    task::JoinSet,
+    time::{MissedTickBehavior, interval},
 };
+
+#[path = "wifi/bootstrap.rs"]
+mod bootstrap;
 
 type Error = dquic_esp_idf::Error;
 static CHANGED: OnceLock<watch::Sender<()>> = OnceLock::new();
-const STUN_HOST: &str = "bootstrap.genmeta.net";
 const PORT: u16 = 4433;
 unsafe extern "C" fn changed() {
     if let Some(notify) = CHANGED.get() {
@@ -50,7 +52,8 @@ fn main() -> Result<(), Error> {
     dquic_esp_idf::report_heap("Wi-Fi started");
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(1)
+        // SystemDNS runs each family through blocking getaddrinfo.
+        .max_blocking_threads(2)
         .thread_stack_size(dquic_esp_idf::BLOCKING_TASK_STACK_SIZE)
         .build()?
         .block_on(run(events))
@@ -97,32 +100,10 @@ fn bindings(state: &dquic_network_state) -> Vec<NetworkBinding> {
     bindings
 }
 
-async fn bootstrap() -> (Vec<std::net::SocketAddrV4>, Vec<SocketAddrV6>) {
-    let mut ipv4 = Vec::new();
-    let mut ipv6 = Vec::new();
-    for family in [Family::V4, Family::V6] {
-        let lookup = async {
-            use futures_util::StreamExt;
-            let records = SystemDNS.lookup(STUN_HOST, "20002", Some(family)).await?;
-            Ok::<_, std::io::Error>(records.collect::<Vec<_>>().await)
-        };
-        match timeout(Duration::from_secs(10), lookup).await {
-            Ok(Ok(records)) => {
-                for (_, endpoint) in records {
-                    match endpoint.addr() {
-                        SocketAddr::V4(address) => ipv4.push(address),
-                        SocketAddr::V6(address) => ipv6.push(address),
-                    }
-                }
-            }
-            result => eprintln!("STUN DNS {family:?}: {result:?}"),
-        }
-    }
-    (ipv4, ipv6)
-}
-
 async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     RootCerts::set(CertificateDer::pem_slice_iter(include_bytes!("../../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?)?;
+    let dns = Arc::new(SystemDNS);
+    NameService::add(dns.clone());
     let init_identity = Endpoint::new(
         "init.device.dhttp.net",
         CertificateDer::pem_slice_iter(include_bytes!("../../keychain/init.device/ssl/fullchain.crt")).collect::<Result<Vec<_>, _>>()?,
@@ -136,29 +117,27 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").to_vec(),
     )?;
     let mut init = QuicEndpoint::from(init_identity.clone());
-    http3::configure(&mut init, h3x::Role::Server)?;
+    serve::configure(&mut init, h3x::Role::Server)?;
     init.listen(Scope::Loopback | Scope::Internal, |(_, _, native)| {
         tokio::spawn(async move {
-            if let Err(error) = http3::serve_connection(native, provisioning::respond).await {
+            if let Err(error) = serve::serve_connection(native, provisioning::respond).await {
                 eprintln!("HTTP3 init: {error}");
             }
         });
     })?;
     let mut lamp = QuicEndpoint::from(lamp_identity.clone());
-    http3::configure(&mut lamp, h3x::Role::Server)?;
+    serve::configure(&mut lamp, h3x::Role::Server)?;
     lamp.listen(Scope::Loopback | Scope::Internal | Scope::External, |(_, _, native)| {
         tokio::spawn(async move {
-            if let Err(error) = http3::serve_connection(native, |request| http3::lamp(request, set_lamp)).await {
+            if let Err(error) = serve::serve_connection(native, |request| serve::lamp(request, set_lamp)).await {
                 eprintln!("HTTP3 lamp: {error}");
             }
         });
     })?;
     let mut mdns = Mdns::new(&[
         (init_identity, Scope::Loopback | Scope::Internal),
-        (lamp_identity, Scope::Loopback | Scope::Internal | Scope::External),
+        (lamp_identity.clone(), Scope::Loopback | Scope::Internal | Scope::External),
     ])?;
-    // DoH registration/reporting for walle.lamp.dhttp.net is deferred.
-    // init.device.dhttp.net is deliberately never handed to an external publisher.
     let (notify, mut candidates) = mpsc::unbounded_channel();
     dquic::ArcAddrBook::global().attach_puncher(notify);
     tokio::spawn(async move {
@@ -173,7 +152,7 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut sockets: BTreeMap<SocketAddr, Arc<dquic::UdpSocket>> = BTreeMap::new();
     let mut previous_station = Vec::new();
-    let mut online_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut online = JoinSet::new();
     println!("READY: HTTP/3 init.device.dhttp.net and walle.lamp.dhttp.net on port {PORT}");
     println!("READY: Wi-Fi firmware running; provisioning available without Internet");
     loop {
@@ -181,6 +160,14 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         let state = snapshot()?;
         let current = bindings(&state);
         let dock = Dock::global();
+        let station = addresses(&state.station);
+        let changed = station != previous_station;
+        if changed {
+            // New sockets must not start discovery with the previous network's servers.
+            online.shutdown().await;
+            dock.bootstrap4([]);
+            dock.bootstrap6([]);
+        }
         sockets.retain(|address, _| {
             if !current.iter().any(|binding| binding.address == *address) {
                 dock.recycle(*address, io::ErrorKind::AddrNotAvailable.into());
@@ -201,22 +188,10 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         }
         let active = current.into_iter().filter(|binding| sockets.contains_key(&binding.address)).collect::<Vec<_>>();
         if let Err(error) = mdns.reconcile(&active).await { eprintln!("MDNS: reconcile: {error}"); }
-        let station = addresses(&state.station);
-        if station != previous_station {
-            if let Some(task) = online_task.take() { task.abort(); }
-            dock.bootstrap4(std::iter::empty());
-            dock.bootstrap6(std::iter::empty());
-            if !station.is_empty() {
-                online_task = Some(tokio::spawn(async {
-                    loop {
-                        let (ipv4, ipv6) = bootstrap().await;
-                        Dock::global().bootstrap4(ipv4.iter().copied());
-                        Dock::global().bootstrap6(ipv6.iter().copied());
-                        println!("STUN: SystemDNS bootstrap4={ipv4:?} bootstrap6={ipv6:?}");
-                        if !ipv4.is_empty() || !ipv6.is_empty() { break; }
-                        sleep(Duration::from_secs(10)).await;
-                    }
-                }));
+        if changed {
+            if state.connected && !station.is_empty() {
+                bootstrap::start(&mut online, dock, dns.clone());
+                online.spawn(publish::maintain(lamp_identity.clone(), "ddns.genmeta.net".into()));
             }
             previous_station = station;
         }

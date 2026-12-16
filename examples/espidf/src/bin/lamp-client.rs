@@ -97,12 +97,12 @@ async fn main() -> Result<(), Error> {
     let started = Instant::now();
     let mut phase = "QUIC handshake";
     let result = timeout(Duration::from_secs(20), async {
-        let mut endpoint = dquic_esp_idf::http3::client_endpoint()?;
+        let mut endpoint = dquic_esp_idf::serve::client_endpoint()?;
         endpoint.set_keylog(std::env::var_os("SSLKEYLOGFILE").is_some());
         let connection = endpoint.connect(format!("{name}:{}", target.port())).await?;
         eprintln!("QUIC handshake complete in {:?}", started.elapsed());
         phase = "HTTP/3 request, response and connection shutdown";
-        dquic_esp_idf::http3::fetch(connection, method, path, &body).await
+        dquic_esp_idf::serve::fetch(connection, method, path, &body).await
     })
     .await
     .map_err(|_| format!("timed out after {:?} during {phase}", started.elapsed()))??;

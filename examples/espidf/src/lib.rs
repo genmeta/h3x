@@ -8,7 +8,7 @@ pub const BLOCKING_TASK_STACK_SIZE: usize = 8 * 1024;
 
 /// Bare h3x HTTP/3 endpoints for the ESP lamp example.
 #[cfg(feature = "wifi")]
-pub mod http3;
+pub mod serve;
 
 /// HTTP/3 provisioning routes backed by the ESP-IDF Wi-Fi component.
 #[cfg(feature = "wifi")]
@@ -18,6 +18,10 @@ pub mod provisioning;
 /// Wire reference: dyns 0.8, src/core/parser/record/endpoint.rs and publishers/packet.rs.
 #[cfg(feature = "wifi")]
 pub mod mdns;
+
+/// Signed HTTP/3 publication of the lamp's external E records.
+#[cfg(feature = "wifi")]
+pub mod publish;
 
 /// Initialize networking, Tokio's eventfd integration and the pre-SNTP clock.
 #[cfg(target_os = "espidf")]

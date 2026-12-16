@@ -739,6 +739,7 @@ dependencies = [
 name = "dquic-esp-idf"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "dquic",
  "embuild",
@@ -749,6 +750,7 @@ dependencies = [
  "http-body-util",
  "nix 0.32.0",
  "qtls",
+ "ring",
  "serde",
  "serde_json",
  "socket2",
