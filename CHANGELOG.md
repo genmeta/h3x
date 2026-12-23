@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.10.0] - 2026-12-23
+
+### Breaking changes
+
+- Upgrade h3x and dquic together. h3x 0.10 uses qbase 0.10 and qtransport
+  0.5, matching dquic 0.11. Update any direct dependencies on these crates
+  so custom transports share the same `Transport`, `Role` and `StreamId` types.
+  Applications using dquic 0.10 should keep `h3x = "0.9"`.
+
+### Changed
+
+- Update the ESP-IDF example to dquic 0.11.0 and qtls 0.3.1. Continue passing
+  `dquic::ArcConnection` directly to `H3Connection::new`.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.9.0 | 0.10.0 |
+
 ## [0.9.0] - 2026-12-16
 
 ### Breaking changes

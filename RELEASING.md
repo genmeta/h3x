@@ -1,25 +1,24 @@
-# Release preparation for v0.9.0
+# Release preparation for v0.10.0
 
 | Package | Previous published version | Prepared version |
 | --- | --- | --- |
-| `h3x` | 0.8.2 | 0.9.0 |
+| `h3x` | 0.9.0 | 0.10.0 |
 
 ## Dependency order
 
-This release targets dquic 0.10.0 and its published dependency versions:
+This release targets dquic 0.11.0 and uses the following published dependencies.
 
 | Dependency | Required version |
 | --- | --- |
-| `qbase` | 0.9.0 |
-| `qtransport` | 0.4.0 |
+| `qbase` | 0.10.0 |
+| `qtransport` | 0.5.0 |
 
-Publish qbase and qtransport before h3x. Only the standalone ESP-IDF example
-depends directly on dquic. It shares qbase and qtransport with h3x.
+Only the standalone ESP-IDF example depends directly on dquic and qtls 0.3.1.
+Confirm that dquic and h3x resolve to a single version of each crate above.
 
-This release starts a new compatibility series. h3x re-exports `Transport` and
-`Role` from qtransport and removes `TransportError`. Upgrade h3x and dquic
-together and pass the native `ArcConnection` to `H3Connection::new`.
-Applications staying on dquic 0.9 can keep `h3x = "0.8"`.
+h3x re-exports `Transport` and `Role` from qtransport 0.5. Upgrade h3x and
+dquic together and keep passing the native `ArcConnection` to `H3Connection::new`.
+Applications staying on dquic 0.10 can keep `h3x = "0.9"`.
 
 Manifest versions use Cargo's compatible-version requirements, without `=`.
 They allow patch updates within the selected 0.x series. External Genmeta
@@ -40,6 +39,8 @@ cargo tree --locked --edges normal
 cargo build --locked
 cargo +1.89.0 build --workspace --release --locked
 cargo test --workspace --all-features --all-targets --locked
+cargo test --manifest-path examples/espidf/Cargo.toml --features wifi --tests --locked
+cargo run --manifest-path examples/espidf/Cargo.toml --features echo --example esp-loopback --locked
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --all-targets --all-features --locked -- -Dwarnings
 RUSTDOCFLAGS="-D warnings" cargo +nightly doc --no-deps --locked
@@ -52,6 +53,6 @@ commit.
 
 ## Publication
 
-The planned tag is `v0.9.0`. Release through the repository's GitHub Actions workflow.
+The planned tag is `v0.10.0`. Release through the repository's GitHub Actions workflow.
 Use an annotated tag with the changelog entry as its release notes. Actual
 publication and production deployment remain separate from this preparation PR.

@@ -16,6 +16,9 @@ h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dqui
 
 ## Connection Lifecycle
 
+Use h3x 0.10 with dquic 0.11. If you implement a custom transport, use
+qtransport 0.5 and qbase 0.10 to match the types used by h3x.
+
 After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
 `H3Connection::new` inside a Tokio runtime. Its role comes from the QUIC handshake.
 

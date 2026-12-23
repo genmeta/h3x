@@ -348,8 +348,8 @@ python3 tools/test_network_state.py
 
 示例把 dquic 的 `ArcConnection` 直接传给 `H3Connection::new`，由 QUIC 连接提供本端角色。
 两个灯控路由使用标准 `http::Request` 和 `http::Response`。
-示例使用本仓库的 h3x 和 crates.io 的 dquic 0.10.0、qtls 0.3.0、esp-idf-sys 0.39.0。
-两者共享 qbase 0.9.0 和 qtransport 0.4.0，无需单独检出 dquic。
+示例使用本仓库的 h3x 0.10.0 和 crates.io 的 dquic 0.11.0、qtls 0.3.1、esp-idf-sys 0.39.0。
+h3x 和 dquic 共享 qbase 0.10.0 和 qtransport 0.5.0，无需单独检出 dquic。
 样例证书和生成脚本位于 `keychain/`。
 
 运行我们自己的 dquic+h3x 客户端（Mac Intel；其他主机替换原生 target）：
