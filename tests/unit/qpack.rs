@@ -28,10 +28,10 @@ use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{
-    ArcQpack, Error, ErrorCode, Qpack, Transport,
+    ArcQpack, Error, ErrorCode, Transport,
     frame::StreamType,
     qpack::{
-        Field, Settings,
+        Field, Qpack, Settings,
         codec::{
             field::{FieldLine, FieldSectionPrefix, WriteField},
             instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction},
@@ -131,16 +131,17 @@ impl CancelStream for TestIo {
     fn cancel(&mut self, _: u64) {}
 }
 
+#[derive(Clone)]
 pub(crate) struct TestTransport {
     mode: u8,
-    closes: AtomicUsize,
+    closes: Arc<AtomicUsize>,
 }
 
 impl TestTransport {
     pub(crate) fn new(mode: u8) -> Self {
         Self {
             mode,
-            closes: AtomicUsize::new(0),
+            closes: Arc::default(),
         }
     }
 
@@ -485,7 +486,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
 
     for mode in [0, 1, 2] {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-        let transport = Arc::new(TestTransport::new(mode));
+        let transport = TestTransport::new(mode);
         let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
         assert!(
             qpack
@@ -497,7 +498,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
     }
     for mode in [0, 1, 2] {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-        let transport = Arc::new(TestTransport::new(mode));
+        let transport = TestTransport::new(mode);
         if mode == 1 {
             qpack.on_connection_error(
                 ErrorCode::ClosedCriticalStream.connection("test peer closed"),

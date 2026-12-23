@@ -30,7 +30,7 @@ Connection initialization starts the unidirectional stream accept task and the
 control and QPACK writers.
 `control.sync_control_with(...)` opens and owns the local control stream, writes SETTINGS, then
 waits for the local admission boundary to freeze, then writes GOAWAY once.
-`Control` holds only local and peer settings. The stream view notifies shutdown
+`Control` stores local and peer settings. The stream view notifies shutdown
 waiters of the actual write result separately from freezing. The uni dispatcher calls
 `receive_control` with the peer reader and callbacks. Admission boundaries and
 stream registration remain protected by the same `BiStreams` lock.
@@ -38,16 +38,16 @@ stream registration remain protected by the same `BiStreams` lock.
 returning `(write, read)`. Applications drive request acceptance; there is no
 background bidirectional stream queue.
 
-Read and write handles own only their direction's state:
-`H3ReadStream<R>` and `H3WriteStream<W>`. The connection stores a registered handle for each direction, sharing its state
+`H3ReadStream<R>` and `H3WriteStream<W>` keep separate I/O state.
+The connection stores a registered handle for each direction, sharing its state
 with the application handle. Dropping an unfinished read handle sends STOP_SENDING;
 dropping an unfinished write handle sends RESET_STREAM. Both use
 `H3_REQUEST_CANCELLED` and remove the affected stream registrations. Handles that
 already reached EOF/FIN or an error do not cancel again. Read and write directions are registered independently in `BiStreams` and removed
 immediately by completion callbacks on terminal I/O, cancellation, or handle drop.
 Draining waits until both registries are empty. `BiStreams` owns the drain
-notification; application handles only carry a completion callback and keep
-their own separate I/O waker.
+notification. Each application handle carries a completion callback and its
+own I/O waker.
 Explicitly cancelling either direction cancels its peer direction and the
 request's QPACK state.
 Each direction stores `Result<H3Stream, Error>`. `H3Stream` contains only active
@@ -61,10 +61,10 @@ Custom receive/send types must implement `qtransport::StopSending` and
 the protocol error code before releasing unfinished directions; it does not rely
 on the underlying transport's `Drop` implementation.
 
-Client request operations take `connection.qpack().clone()` and depend only on
-compression state. `connection.qpack()` exposes that state as `Qpack`, which has
-no stored transport dependency. Connection initialization explicitly starts both
-QPACK writers; the connection owns critical-stream failures and transport termination.
+Streams returned by `open_bi()` and `accept_bi()` share their connection's QPACK
+state. Message reads and writes use it automatically for headers and trailers.
+The connection starts both QPACK writers and handles critical-stream failures
+and transport termination.
 Local encoding errors, including oversized fields, fail only the current operation.
 
 Decoder feedback owns bounded instruction storage. Insert-count progress is
@@ -199,14 +199,14 @@ window directly.
 use h3x::{ReadRequest, WriteResponse};
 use http_body_util::BodyExt;
 
-let request = reader.read_request(connection.qpack().clone()).await?;
+let (writer, reader) = connection.accept_bi().await?;
+let request = reader.read_request().await?;
 let method = request.method().clone();
 let response = router.oneshot(request.map(axum::body::Body::new)).await?;
 writer
     .write_response(
         response.map(|body| body.map_err(Into::into).boxed_unsync()),
         method,
-        connection.qpack().clone(),
     )
     .await?;
 ```
@@ -297,13 +297,10 @@ Extended CONNECT support is enabled and advertised automatically by both
 `Settings::default()` and `Settings::new(...)`; no opt-in is required.
 For CONNECT, drive `write_request` concurrently with response reception and use
 a streaming Body whose data producer can wait for the successful response.
-Query validated peer SETTINGS with `connection.peer_settings().await?` and
-`Settings::get(id)`. The query returns `Option<u64>` without applying protocol
-defaults, and also supports unknown extension identifiers. The crate exports
-`SETTINGS_QPACK_MAX_TABLE_CAPACITY`, `SETTINGS_MAX_FIELD_SECTION_SIZE`,
-`SETTINGS_QPACK_BLOCKED_STREAMS`, and `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
-Before sending Extended CONNECT, require
-`settings.get(h3x::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1)`. The caller controls acceptance, rejection and
+Before sending Extended CONNECT, check `connection.supports_extended_connect().await?`.
+It waits for validated peer SETTINGS and returns `false` when the peer omits
+or disables the setting. The peer can still reject a specific protocol.
+The caller controls acceptance, rejection and
 cancellation. Read response headers with `read_response`, then retain the body
 without polling it until the application accepts the tunnel. h3x may buffer
 received DATA in its bounded window during this wait; a full window backpressures

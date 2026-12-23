@@ -58,6 +58,7 @@ impl CancelStream for DummyIo {
     fn cancel(&mut self, _: u64) {}
 }
 
+#[derive(Clone)]
 struct DummyTransport {
     failure: watch::Sender<Option<qtransport::Error>>,
 }
@@ -253,7 +254,7 @@ async fn cancelling_first_waiter_keeps_connect_running_for_remaining_19() {
     assert!(
         connections
             .iter()
-            .all(|conn| std::ptr::eq(conn.transport(), connections[0].transport()))
+            .all(|conn| Arc::ptr_eq(&conn.control, &connections[0].control))
     );
 }
 
@@ -295,7 +296,7 @@ async fn cancelling_partial_followers_keeps_connect_running_for_remaining_11() {
     assert!(
         connections
             .iter()
-            .all(|conn| std::ptr::eq(conn.transport(), connections[0].transport()))
+            .all(|conn| Arc::ptr_eq(&conn.control, &connections[0].control))
     );
 }
 

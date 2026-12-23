@@ -78,8 +78,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "walle.lamp.dhttp.net");
         let connection = http3_connection(native.clone())?;
-        let settings = connection.peer_settings().await?;
-        assert_eq!(settings.get(h3x::SETTINGS_MAX_FIELD_SECTION_SIZE), Some(MAX_FIELD_SECTION_SIZE));
+        assert!(connection.supports_extended_connect().await?);
 
         let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/on", b"").await?;
         assert_eq!(status, StatusCode::OK);
@@ -92,19 +91,26 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net", "walle.lamp.dhttp.net"] {
             let (_, _, other) = endpoint.connect(format!("{name}:{}", bound.port())).await?;
             let client = http3_connection(other)?;
-            client.peer_settings().await?;
+            assert!(client.supports_extended_connect().await?);
             assert_eq!(request(&client, name, Method::GET, "/", b"").await?.0, StatusCode::OK);
             clients.push(client);
         }
         let (_, _, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
-        let busy = http3_connection(extra)?.peer_settings().await.err().expect("fifth connection admitted");
+        let busy = http3_connection(extra)?.supports_extended_connect().await.unwrap_err();
         assert_eq!(busy.code, ErrorCode::ExcessiveLoad);
         let leaving = clients.pop().unwrap();
-        let transport = leaving.transport().clone();
-        leaving.goaway().await?;
-        transport.close(0u32.into(), "test complete").await;
+        leaving.clone().goaway().await?;
+        leaving.close(ErrorCode::NoError.into(), "test complete").await;
         let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
         assert_eq!(fetch(next, Method::GET, "/", b"").await?.0, StatusCode::OK);
+
+        // The writer must enforce the field-section limit advertised by the lamp.
+        let limited = clients.pop().unwrap();
+        let (writer, _reader) = limited.open_bi().await?;
+        let oversized = Request::builder().uri("https://walle.lamp.dhttp.net/")
+            .header("x-large", "x".repeat(MAX_FIELD_SECTION_SIZE as usize)).body(Full::new(Bytes::new()))?;
+        assert_eq!(writer.write_request(oversized).await.unwrap_err().code, ErrorCode::ExcessiveLoad);
+        limited.close(ErrorCode::NoError.into(), "test complete").await;
         for client in clients {
             client.goaway().await?;
         }

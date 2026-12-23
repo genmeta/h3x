@@ -11,7 +11,7 @@ use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Read, Write, trailers::Trailers};
-use crate::{ArcQpack, ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 
 /// An HTTP response and its shared streaming body.
 #[derive(Debug)]
@@ -228,7 +228,6 @@ pub trait ReadResponse: Sized + Send {
     fn read_response(
         self,
         method: http::Method,
-        qpack: ArcQpack,
     ) -> impl Future<Output = Result<http::Response<Body>>> + Send;
 }
 
@@ -237,6 +236,5 @@ pub trait WriteResponse: Sized + Send {
         self,
         response: http::Response<Body>,
         method: http::Method,
-        qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send;
 }

@@ -51,11 +51,11 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         self.try_wake();
     }
 
-    pub(crate) fn local_not_goway(&self) -> Result<()> {
+    pub(crate) fn local_not_goaway(&self) -> Result<()> {
         self.view.local_not_goaway()
     }
 
-    pub(crate) fn remote_no_goway(&self) -> Result<()> {
+    pub(crate) fn remote_not_goaway(&self) -> Result<()> {
         self.view.remote_not_goway()
     }
 
@@ -68,8 +68,8 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         self.view.local_goaway()
     }
 
-    pub(crate) fn recv_goway(&self) -> ArcReceiving<()> {
-        self.view.recv_goway()
+    pub(crate) fn recv_goaway(&self) -> ArcReceiving<()> {
+        self.view.recv_goaway()
     }
 
     pub(crate) fn reject_from(&mut self, id: u64, qpack: &ArcQpack) -> Result<()> {
@@ -250,8 +250,9 @@ where
         {
             streams.lock().unwrap().remove_write(id);
         }
-        if let Err(error) = qpack.cancel_decode(vec![id]) {
-            Self::fail_connection(streams, qpack, error);
+        let error = qpack.on_stream_error(id, error);
+        if error.is_connection() {
+            streams.lock().unwrap().close(error);
         }
     }
 
@@ -274,32 +275,32 @@ where
             Self::fail_connection(streams, qpack, error);
             return;
         }
-        if error.code != ErrorCode::NoError
-            && read.is_some_and(|read| read.fail(error.clone(), |io| io.stop(error.code.as_u64())))
-        {
+        if error.code == ErrorCode::NoError {
+            return;
+        }
+        if read.is_some_and(|read| read.fail(error.clone(), |io| io.stop(error.code.as_u64()))) {
             streams.lock().unwrap().remove_read(id);
         }
-        if error.code != ErrorCode::NoError
-            && let Err(error) = qpack.cancel_decode(vec![id])
-        {
-            Self::fail_connection(streams, qpack, error);
+        let error = qpack.on_stream_error(id, error);
+        if error.is_connection() {
+            streams.lock().unwrap().close(error);
         }
     }
 
-    fn read_event_handler(&self, id: u64, qpack: ArcQpack) -> StreamEventHandler {
+    fn read_event_handler(&self, id: u64) -> StreamEventHandler {
         let streams = Arc::downgrade(&self.inner);
-        Arc::new(move |event| {
+        Arc::new(move |qpack, event| {
             if let Some(streams) = streams.upgrade() {
-                Self::on_read_event(&streams, &qpack, id, event);
+                Self::on_read_event(&streams, qpack, id, event);
             }
         })
     }
 
-    fn write_event_handler(&self, id: u64, qpack: ArcQpack) -> StreamEventHandler {
+    fn write_event_handler(&self, id: u64) -> StreamEventHandler {
         let streams = Arc::downgrade(&self.inner);
-        Arc::new(move |event| {
+        Arc::new(move |qpack, event| {
             if let Some(streams) = streams.upgrade() {
-                Self::on_write_event(&streams, &qpack, id, event);
+                Self::on_write_event(&streams, qpack, id, event);
             }
         })
     }
@@ -313,8 +314,8 @@ where
         send: W,
         qpack: ArcQpack,
     ) -> (H3ReadStream<R>, H3WriteStream<W>) {
-        let read = H3ReadStream::new(id, recv, self.read_event_handler(id, qpack.clone()));
-        let write = H3WriteStream::new(id, send, self.write_event_handler(id, qpack));
+        let read = H3ReadStream::new(id, recv, qpack.clone(), self.read_event_handler(id));
+        let write = H3WriteStream::new(id, send, qpack, self.write_event_handler(id));
         guard.reads.insert(id, read.state.clone());
         guard.writes.insert(id, write.state.clone());
         (read, write)

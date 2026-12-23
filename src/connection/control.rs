@@ -26,7 +26,7 @@ pub(crate) struct Control<W = tokio::io::Sink> {
 impl<W> Control<W> {
     pub(crate) async fn open_uni_and_send_setting<T: crate::Transport<StreamWriter = W>>(
         &self,
-        transport: Arc<T>,
+        transport: T,
         qpack: crate::ArcQpack,
     ) -> Result<()>
     where
@@ -100,12 +100,12 @@ impl<W> Control<W> {
         Ok(Arc::clone(&stream))
     }
 
-    pub(super) async fn peer_settings(&self) -> super::Settings {
+    pub(super) async fn peer_settings(&self) -> &super::Settings {
         loop {
             // Construct before checking so notify_waiters cannot race with registration.
             let notified = self.settings_received.notified();
             if let Some(settings) = self.peer_settings.get() {
-                return settings.clone();
+                return settings;
             }
             notified.await;
         }

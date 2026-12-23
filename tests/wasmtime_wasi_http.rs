@@ -182,7 +182,7 @@ async fn handle_wasm(
 
 async fn serve(router: Router, server: h3x::H3Connection<Connection>) -> h3x::Result<()> {
     let (writer, reader) = server.accept_bi().await.unwrap();
-    let request = reader.read_request(server.qpack().clone()).await.unwrap();
+    let request = reader.read_request().await.unwrap();
     let method = request.method().clone();
     let mut response = router.oneshot(request.map(AxumBody::new)).await.unwrap();
     let guest = response.extensions_mut().remove::<GuestTask>();
@@ -190,7 +190,6 @@ async fn serve(router: Router, server: h3x::H3Connection<Connection>) -> h3x::Re
         .write_response(
             response.map(|body| body.map_err(Into::into).boxed_unsync()),
             method,
-            server.qpack().clone(),
         )
         .await;
     if let Some(guest) = guest {
@@ -229,8 +228,8 @@ async fn streams_large_bodies_and_trailers() {
             upload(b"hello-hello-hello-hello-hello-hello-hello-hello"),
         );
         let ((), response) = tokio::try_join!(
-            writer.write_request(request, client.qpack().clone()),
-            reader.read_response(Method::POST, client.qpack().clone())
+            writer.write_request(request),
+            reader.read_response(Method::POST)
         )
         .unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -269,14 +268,8 @@ async fn sends_headers_before_request_body_finishes() {
             while let Some(frame) = rest.frame().await { yield frame; }
         })
         .boxed_unsync();
-        let sending = tokio::spawn(writer.write_request(
-            request(RESPOND_THEN_READ.path, source),
-            client.qpack().clone(),
-        ));
-        let mut response = reader
-            .read_response(Method::POST, client.qpack().clone())
-            .await
-            .unwrap();
+        let sending = tokio::spawn(writer.write_request(request(RESPOND_THEN_READ.path, source)));
+        let mut response = reader.read_response(Method::POST).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             response.headers()["x-handler-mode"],
@@ -312,8 +305,8 @@ async fn cancelling_response_unblocks_guest() {
         let (writer, reader) = client.open_bi().await.unwrap();
         let request = request(STREAM_UNTIL_CANCELLED.path, h3x::Body::default());
         let ((), mut response) = tokio::try_join!(
-            writer.write_request(request, client.qpack().clone()),
-            reader.read_response(Method::POST, client.qpack().clone())
+            writer.write_request(request),
+            reader.read_response(Method::POST)
         )
         .unwrap();
         assert!(
@@ -352,12 +345,10 @@ async fn adapter_body_failure_cancels_output_without_poisoning_connection() {
         for (path, failed) in [(FAILING_ADAPTER_PATH, true), (HEALTHY_ADAPTER_PATH, false)] {
             let (writer, reader) = client.open_bi().await.unwrap();
             writer
-                .write_request(request(path, h3x::Body::default()), client.qpack().clone())
+                .write_request(request(path, h3x::Body::default()))
                 .await
                 .unwrap();
-            let response = reader
-                .read_response(Method::POST, client.qpack().clone())
-                .await;
+            let response = reader.read_response(Method::POST).await;
             if failed {
                 let error = match response {
                     Err(error) => error,

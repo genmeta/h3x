@@ -19,7 +19,7 @@ use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
-    ArcQpack, Error, ErrorCode, H3Connection, Role, Settings, Transport,
+    ArcQpack, Error, ErrorCode, H3Connection, Role, Settings, Transport, WriteRequest,
     connection::{control::Control, reject_push_stream},
     frame,
     stream::bi::ArcBiStreams,
@@ -132,10 +132,11 @@ impl CancelStream for Io {
 
 type BiStream = (StreamId, (Io, Io));
 
+#[derive(Clone)]
 struct TestTransport {
-    open: Mutex<Option<Option<BiStream>>>,
-    accept: Mutex<Option<BiStream>>,
-    closes: AtomicUsize,
+    open: Arc<Mutex<Option<Option<BiStream>>>>,
+    accept: Arc<Mutex<Option<BiStream>>>,
+    closes: Arc<AtomicUsize>,
     uni_writes_before_failure: Option<usize>,
     uni_flush_acked: Option<Arc<AtomicBool>>,
     open_ready: Option<Arc<tokio::sync::Notify>>,
@@ -144,9 +145,9 @@ struct TestTransport {
 impl TestTransport {
     fn new(open: Option<BiStream>, accept: Option<BiStream>) -> Self {
         Self {
-            open: Mutex::new(Some(open)),
-            accept: Mutex::new(accept),
-            closes: AtomicUsize::new(0),
+            open: Arc::new(Mutex::new(Some(open))),
+            accept: Arc::new(Mutex::new(accept)),
+            closes: Arc::default(),
             uni_writes_before_failure: None,
             uni_flush_acked: None,
             open_ready: None,
@@ -200,14 +201,18 @@ impl Transport for TestTransport {
         reason: &str,
     ) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.closes.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(AppError::new(code, reason.to_owned()).into())
+        let error = AppError::new(code, reason.to_owned());
+        async move {
+            tokio::task::yield_now().await;
+            error.into()
+        }
     }
 }
 
 fn connection(transport: TestTransport) -> H3Connection<TestTransport> {
     let settings = Arc::new(Settings::default());
     H3Connection {
-        transport: Arc::new(transport),
+        quic_conn: transport,
         qpack: ArcQpack::new(&settings).unwrap(),
         control: Arc::new(Control::new(settings)),
         bi_streams: ArcBiStreams::new(crate::Role::Client),
@@ -251,6 +256,24 @@ async fn bidirectional_admission_reports_transport_and_identifier_errors() {
         )),
     ));
     assert!(accepted.accept_bi().await.is_ok());
+}
+
+#[tokio::test]
+async fn opened_stream_observes_peer_field_limit_received_after_open() {
+    let connection = connection(TestTransport::new(
+        Some((
+            StreamId::new(Role::Client, Dir::Bi, 0),
+            (Io::default(), Io::default()),
+        )),
+        None,
+    ));
+    let (writer, _reader) = connection.open_bi().await.unwrap();
+    connection.qpack.configure(Default::default(), 0).unwrap();
+
+    let request = http::Request::new(crate::Body::default());
+    let error = writer.write_request(request).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::ExcessiveLoad);
+    assert!(connection.qpack.error().is_none());
 }
 
 #[tokio::test]
@@ -322,7 +345,7 @@ async fn local_goaway_blocks_opening_and_accepting() {
         .bi_streams
         .lock()
         .unwrap()
-        .goaway(connection.qpack())
+        .goaway(&connection.qpack)
         .unwrap();
     assert_eq!(
         connection.accept_bi().await.err().unwrap().code,
@@ -357,7 +380,7 @@ async fn unidirectional_stream_types_and_duplicates_fail_the_connection() {
             .receive_uni(Io::from(bytes), Arc::new(AtomicU8::new(0)))
             .await;
         if !bytes.is_empty() {
-            assert!(connection.qpack().error().is_some());
+            assert!(connection.qpack.error().is_some());
         }
     }
 
@@ -367,9 +390,34 @@ async fn unidirectional_stream_types_and_duplicates_fail_the_connection() {
         .receive_uni(Io::from(&[0]), Arc::new(AtomicU8::new(1)))
         .await;
     assert_eq!(
-        connection.qpack().error().unwrap().code,
+        connection.qpack.error().unwrap().code,
         ErrorCode::StreamCreationError
     );
+}
+
+#[tokio::test]
+async fn close_starts_immediately_and_waits_for_transport_termination() {
+    let connection = connection(TestTransport::new(None, None));
+    let code = VarInt::from_u32(0x1234);
+    let reason = String::from("finished");
+    let closing = connection.close(code, &reason);
+    assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+    drop(reason);
+    drop(connection);
+
+    tokio::pin!(closing);
+    assert!(futures::poll!(&mut closing).is_pending());
+    assert_eq!(
+        closing.await,
+        qtransport::Error::App(AppError::new(code, "finished"))
+    );
+}
+
+#[test]
+fn dropping_close_future_still_closes_the_transport() {
+    let connection = connection(TestTransport::new(None, None));
+    drop(connection.close(ErrorCode::NoError.into(), "finished"));
+    assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -378,9 +426,8 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
     let mut probe = TestTransport::new(None, None);
     probe.uni_flush_acked = Some(acked.clone());
     let connection = connection(probe);
-    let local = connection.local_goaway();
     let qpack = connection.qpack.clone();
-    let transport = connection.transport.clone();
+    let transport = connection.quic_connection().clone();
     let control = connection.control.clone();
     let control_transport = transport.clone();
     let control_qpack = qpack.clone();
@@ -394,8 +441,8 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
         Poll::Ready(())
     })
     .await;
-    let mut shutdown = Box::pin(connection.goaway());
-    local.await;
+    let mut shutdown = Box::pin(connection.clone().goaway());
+    connection.local_goaway().await;
     // There are no admitted requests and the peer has not sent GOAWAY.
     // Local GOAWAY must still be acknowledged before closing the transport.
     poll_fn(|cx| {
@@ -413,7 +460,7 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
 async fn goaway_waits_for_local_settings() {
     let connection = connection(TestTransport::new(None, None));
     let control = connection.control.clone();
-    let transport = connection.transport.clone();
+    let transport = connection.quic_connection().clone();
     let qpack = connection.qpack.clone();
     let mut shutdown = Box::pin(connection.goaway());
 
@@ -437,10 +484,13 @@ async fn goaway_write_failure_fails_and_closes_the_connection() {
     let connection = connection(TestTransport::new(None, None).failing_goaway());
     connection
         .control
-        .open_uni_and_send_setting(connection.transport.clone(), connection.qpack.clone())
+        .open_uni_and_send_setting(
+            connection.quic_connection().clone(),
+            connection.qpack.clone(),
+        )
         .await
         .unwrap();
-    let transport = connection.transport.clone();
+    let transport = connection.quic_connection().clone();
     let qpack = connection.qpack.clone();
 
     let error = connection.goaway().await.unwrap_err();
@@ -460,7 +510,7 @@ async fn constructor_starts_critical_stream_tasks_and_io_supports_writes() {
     let connection =
         H3Connection::new(TestTransport::new(None, None), Settings::default(), |_| {}).unwrap();
     tokio::task::yield_now().await;
-    assert!(connection.qpack().error().is_some());
+    assert!(connection.qpack.error().is_some());
 
     let mut io = Io::default();
     io.write_all(b"test").await.unwrap();
@@ -485,10 +535,10 @@ async fn pool_registers_and_drains_established_connections() {
     assert!(pool.insert(1, rejected.clone()).is_err());
     assert!(!pool.remove_connection(&1, &rejected));
     let registered = pool.get(&1).await.unwrap();
-    assert!(Arc::ptr_eq(&registered.transport, &connection.transport));
+    assert!(Arc::ptr_eq(&registered.control, &connection.control));
     let drained = pool.drain();
     assert_eq!(drained.len(), 2);
-    assert!(Arc::ptr_eq(&drained[1].transport, &second.transport));
+    assert!(Arc::ptr_eq(&drained[1].control, &second.control));
     assert!(!pool.remove(&1));
 }
 
@@ -505,17 +555,17 @@ async fn pool_keeps_two_connections_regardless_of_origin() {
     assert!(pool.insert(1, rejected.clone()).is_err());
     assert!(!pool.remove_connection(&1, &rejected));
     let reused = pool.get(&1).await.unwrap();
-    assert!(Arc::ptr_eq(&reused.transport, &outbound.transport));
+    assert!(Arc::ptr_eq(&reused.control, &outbound.control));
     assert!(pool.remove_connection(&1, &outbound));
     let reused = pool.get(&1).await.unwrap();
-    assert!(Arc::ptr_eq(&reused.transport, &inbound.transport));
+    assert!(Arc::ptr_eq(&reused.control, &inbound.control));
     assert_eq!(pool.drain().len(), 1);
 }
 
 #[tokio::test]
-async fn peer_settings_waits_for_validated_settings_and_reports_connection_failure() {
+async fn extended_connect_waits_for_validated_settings_and_reports_connection_failure() {
     let connection = connection(TestTransport::new(None, None));
-    let waiting = connection.peer_settings();
+    let waiting = connection.supports_extended_connect();
     tokio::pin!(waiting);
     poll_fn(|cx| {
         assert!(waiting.as_mut().poll(cx).is_pending());
@@ -540,31 +590,36 @@ async fn peer_settings_waits_for_validated_settings_and_reports_connection_failu
         )
         .await
         .unwrap_err();
-    assert_eq!(
-        waiting
-            .await
-            .unwrap()
-            .get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL),
-        Some(1)
-    );
-    assert_eq!(
-        connection
-            .peer_settings()
-            .await
-            .unwrap()
-            .get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL),
-        Some(1),
-    );
+    assert!(waiting.await.unwrap());
+    assert!(connection.supports_extended_connect().await.unwrap());
 
     let error = ErrorCode::ClosedCriticalStream.connection("control stream closed");
     connection.fail_connection(error.clone());
-    assert_eq!(connection.peer_settings().await.unwrap_err(), error);
+    assert_eq!(
+        connection.supports_extended_connect().await.unwrap_err(),
+        error
+    );
 }
 
 #[tokio::test]
-async fn connection_failure_wakes_a_pending_settings_waiter() {
+async fn extended_connect_is_disabled_when_omitted_or_zero() {
+    // Empty SETTINGS and SETTINGS with ENABLE_CONNECT_PROTOCOL=0.
+    for mut wire in [&[4, 0][..], &[4, 2, 8, 0]] {
+        let connection = connection(TestTransport::new(None, None));
+        let error = connection
+            .control
+            .receive_control(&mut wire, Role::Client, |_| Ok(()), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ClosedCriticalStream);
+        assert!(!connection.supports_extended_connect().await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn connection_failure_wakes_a_pending_extended_connect_waiter() {
     let connection = connection(TestTransport::new(None, None));
-    let waiting = connection.peer_settings();
+    let waiting = connection.supports_extended_connect();
     tokio::pin!(waiting);
     poll_fn(|cx| {
         assert!(waiting.as_mut().poll(cx).is_pending());
@@ -574,17 +629,13 @@ async fn connection_failure_wakes_a_pending_settings_waiter() {
     let error = ErrorCode::ClosedCriticalStream.connection("closed before SETTINGS");
     connection.fail_connection(error.clone());
     assert_eq!(waiting.await.unwrap_err(), error);
-    assert_eq!(
-        Settings(frame::Settings::default()).get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL),
-        None
-    );
 }
 
 #[tokio::test]
-async fn peer_settings_wakes_all_waiters_and_rejects_invalid_settings() {
+async fn extended_connect_wakes_all_waiters_and_rejects_invalid_settings() {
     let active = connection(TestTransport::new(None, None));
-    let first = active.peer_settings();
-    let second = active.peer_settings();
+    let first = active.supports_extended_connect();
+    let second = active.supports_extended_connect();
     tokio::pin!(first, second);
     poll_fn(|cx| {
         assert!(first.as_mut().poll(cx).is_pending());
@@ -603,20 +654,8 @@ async fn peer_settings_wakes_all_waiters_and_rejects_invalid_settings() {
         .await
         .unwrap_err();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        assert_eq!(
-            first
-                .await
-                .unwrap()
-                .get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL),
-            Some(1)
-        );
-        assert_eq!(
-            second
-                .await
-                .unwrap()
-                .get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL),
-            Some(1)
-        );
+        assert!(first.await.unwrap());
+        assert!(second.await.unwrap());
     })
     .await
     .expect("all SETTINGS waiters must wake");
@@ -628,7 +667,7 @@ async fn peer_settings_wakes_all_waiters_and_rejects_invalid_settings() {
         .receive_uni(Io::from(&[0, 4, 2, 8, 2]), Arc::new(AtomicU8::new(0)))
         .await;
     assert_eq!(
-        invalid.peer_settings().await.unwrap_err().code,
+        invalid.supports_extended_connect().await.unwrap_err().code,
         ErrorCode::SettingsError
     );
 }

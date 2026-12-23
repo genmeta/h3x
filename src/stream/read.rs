@@ -24,13 +24,20 @@ pub struct H3ReadStream<R: StopSending> {
     pub(crate) state: ArcH3Stream<R>,
     pub(crate) handler: StreamEventHandler,
     id: u64,
+    qpack: ArcQpack,
 }
 
 impl<R: StopSending> H3ReadStream<R> {
-    pub(crate) fn new(stream_id: u64, stream: R, handler: StreamEventHandler) -> Self {
+    pub(crate) fn new(
+        stream_id: u64,
+        stream: R,
+        qpack: ArcQpack,
+        handler: StreamEventHandler,
+    ) -> Self {
         Self {
             id: stream_id,
             state: ArcH3Stream::new(stream),
+            qpack,
             handler,
         }
     }
@@ -38,7 +45,7 @@ impl<R: StopSending> H3ReadStream<R> {
     fn fail(&self, error: Error) {
         let code = error.code.as_u64();
         if self.state.fail(error.clone(), |io| io.stop(code)) {
-            (self.handler)(Err(error));
+            (self.handler)(&self.qpack, Err(error));
         }
     }
 
@@ -47,11 +54,12 @@ impl<R: StopSending> H3ReadStream<R> {
         R: Send + 'static,
     {
         let state = self.state.clone();
+        let qpack = self.qpack.clone();
         let events = self.handler.clone();
         move |error| {
             let code = error.code.as_u64();
             if state.fail(error.clone(), |io| io.stop(code)) {
-                events(Err(error));
+                events(&qpack, Err(error));
             }
         }
     }
@@ -105,7 +113,7 @@ impl<R: AsyncRead + StopSending + Unpin> AsyncRead for H3ReadStream<R> {
                     *state = Err(error.clone());
                     drop(io);
                     drop(state);
-                    (self.handler)(Err(error.clone()));
+                    (self.handler)(&self.qpack, Err(error.clone()));
                     Poll::Ready(Err(error.into()))
                 } else {
                     *stream = H3Stream::Polling(io, cx.waker().clone());
@@ -117,7 +125,7 @@ impl<R: AsyncRead + StopSending + Unpin> AsyncRead for H3ReadStream<R> {
                     *stream = H3Stream::Finished;
                     drop(io);
                     drop(state);
-                    (self.handler)(Ok(()));
+                    (self.handler)(&self.qpack, Ok(()));
                 } else {
                     *stream = match closing_error {
                         Some(error) => H3Stream::Draining(io, error),
@@ -143,7 +151,7 @@ impl<R: AsyncRead + StopSending + Unpin> AsyncRead for H3ReadStream<R> {
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
-                (self.handler)(Err(error.clone()));
+                (self.handler)(&self.qpack, Err(error.clone()));
                 Poll::Ready(Err(error.into()))
             }
         }
@@ -171,10 +179,9 @@ pub(crate) enum NextFrame {
 impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
     pub(crate) async fn decode(
         &self,
-        qpack: &ArcQpack,
         payload: bytes::Bytes,
     ) -> crate::Result<Vec<crate::qpack::Field>> {
-        let decoding = qpack.decode(self.stream_id(), payload);
+        let decoding = self.qpack.decode(self.stream_id(), payload);
         tokio::pin!(decoding);
 
         poll_fn(|cx| {
@@ -276,7 +283,7 @@ impl<R> ReadRequest for H3ReadStream<R>
 where
     R: AsyncRead + StopSending + Unpin + Send + 'static,
 {
-    async fn read_request(self, qpack: ArcQpack) -> crate::Result<http::Request<crate::Body>> {
+    async fn read_request(self) -> crate::Result<http::Request<crate::Body>> {
         let mut reader = self;
         let mut body = crate::ArcWndBuf::new(frame::MAX_DATA_CHUNK);
         body.on_error(reader.error_handler());
@@ -285,18 +292,18 @@ where
             let frame = reader.read_headers_frame().await?.ok_or_else(|| {
                 ErrorCode::RequestIncomplete.stream("stream ended before request HEADERS")
             })?;
-            let fields = reader.decode(&qpack, frame.payload.field_section).await?;
+            let fields = reader.decode(frame.payload.field_section).await?;
             Request::from_fields(fields, consumer).map_err(Error::stream)
         }
         .await
         .map_err(|failure| {
             let failure = if failure.is_connection() {
-                qpack.on_connection_error(failure)
+                reader.qpack.on_connection_error(failure)
             } else {
                 failure.stream()
             };
             reader.fail(failure.clone());
-            qpack.error().unwrap_or(failure)
+            reader.qpack.error().unwrap_or(failure)
         })?;
         let message_trailers = request.trailers.clone();
 
@@ -338,7 +345,7 @@ where
                             }
                         }
                         NextFrame::Trailer(frame) => {
-                            let fields = reader.decode(&qpack, frame.payload.field_section).await?;
+                            let fields = reader.decode(frame.payload.field_section).await?;
                             message_trailers
                                 .extend_fields(fields)
                                 .map_err(Error::stream)?;
@@ -363,7 +370,7 @@ where
             };
             if let Err(failure) = result {
                 let failure = if failure.is_connection() {
-                    qpack.on_connection_error(failure)
+                    reader.qpack.on_connection_error(failure)
                 } else {
                     failure.stream()
                 };
@@ -384,7 +391,6 @@ where
     async fn read_response(
         self,
         request_method: http::Method,
-        qpack: ArcQpack,
     ) -> crate::Result<http::Response<crate::Body>> {
         let mut reader = self;
         let mut body = crate::ArcWndBuf::new(frame::MAX_DATA_CHUNK);
@@ -396,7 +402,7 @@ where
                     ErrorCode::RequestIncomplete
                         .stream("stream ended before final response HEADERS")
                 })?;
-                let fields = reader.decode(&qpack, frame.payload.field_section).await?;
+                let fields = reader.decode(frame.payload.field_section).await?;
                 let response =
                     Response::from_fields(fields, consumer.clone()).map_err(Error::stream)?;
                 if response.status().is_informational() {
@@ -409,12 +415,12 @@ where
         .await
         .map_err(|failure| {
             let failure = if failure.is_connection() {
-                qpack.on_connection_error(failure)
+                reader.qpack.on_connection_error(failure)
             } else {
                 failure.stream()
             };
             reader.fail(failure.clone());
-            qpack.error().unwrap_or(failure)
+            reader.qpack.error().unwrap_or(failure)
         })?;
 
         let body_allowed = request_method != http::Method::HEAD
@@ -467,7 +473,7 @@ where
                                 return Err(ErrorCode::MessageError
                                     .stream("trailers are not allowed for this response"));
                             }
-                            let fields = reader.decode(&qpack, frame.payload.field_section).await?;
+                            let fields = reader.decode(frame.payload.field_section).await?;
                             message_trailers
                                 .extend_fields(fields)
                                 .map_err(Error::stream)?;
@@ -492,7 +498,7 @@ where
             };
             if let Err(failure) = result {
                 let failure = if failure.is_connection() {
-                    qpack.on_connection_error(failure)
+                    reader.qpack.on_connection_error(failure)
                 } else {
                     failure.stream()
                 };

@@ -133,6 +133,7 @@ fn connection_failure(reason: &'static str) -> qtransport::Error {
     AppError::new(ErrorCode::InternalError.into(), reason).into()
 }
 
+#[derive(Clone)]
 struct IoFailureTransport {
     failure: watch::Sender<Option<qtransport::Error>>,
     writers: Arc<std::sync::Mutex<Vec<watch::Receiver<bool>>>>,
@@ -182,9 +183,10 @@ impl Transport for IoFailureTransport {
     }
 }
 
+#[derive(Clone)]
 struct ResponseTransport {
     io: IoFailureTransport,
-    reader: Mutex<Option<Reader>>,
+    reader: Arc<Mutex<Option<Reader>>>,
 }
 
 impl Transport for ResponseTransport {
@@ -248,12 +250,12 @@ async fn terminate_after_first_response_chunk(
                 failure: failure.clone(),
                 writers: Arc::default(),
             },
-            reader: Mutex::new(Some(Reader {
+            reader: Arc::new(Mutex::new(Some(Reader {
                 wire: wire.into(),
                 end,
                 failure: failure_rx,
                 progress: progress.clone(),
-            })),
+            }))),
         },
         Settings::default(),
         {
@@ -263,10 +265,7 @@ async fn terminate_after_first_response_chunk(
     )
     .unwrap();
     let (mut writer, reader) = connection.open_bi().await.unwrap();
-    let response = reader
-        .read_response(http::Method::GET, connection.qpack().clone())
-        .await
-        .unwrap();
+    let response = reader.read_response(http::Method::GET).await.unwrap();
     assert_eq!(response.status(), http::StatusCode::OK);
     let mut body = response.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
@@ -282,8 +281,8 @@ async fn terminate_after_first_response_chunk(
     failure.send_replace(Some(connection_failure("connection idle timeout")));
     unreusable.notified().await;
     assert_eq!(
-        connection.qpack().lock().unwrap().as_ref().err(),
-        Some(&expected)
+        connection.supports_extended_connect().await.unwrap_err(),
+        expected
     );
     assert_eq!(
         Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()),
@@ -700,8 +699,15 @@ async fn inbound_termination_preserves_outbound_and_rejects_late_insertion() {
     .unwrap();
     let cached = pool.drain();
     assert_eq!(cached.len(), 1);
-    assert!(std::ptr::eq(cached[0].transport(), outbound.transport()));
+    assert!(same_connection(&cached[0], &outbound));
     assert!(pool.insert(1, inbound).is_err());
+}
+
+fn same_connection(
+    a: &H3Connection<IoFailureTransport>,
+    b: &H3Connection<IoFailureTransport>,
+) -> bool {
+    Arc::ptr_eq(&a.quic_connection().writers, &b.quic_connection().writers)
 }
 
 fn healthy_connection(
@@ -755,23 +761,23 @@ async fn accepted_connections_are_reusable_during_build_and_survive_its_result()
                 accepted.push(connection);
             }
             let reused = pool.get(&1).await.unwrap();
-            assert!(std::ptr::eq(reused.transport(), accepted[0].transport()));
+            assert!(same_connection(&reused, &accepted[0]));
             resume.notify_one();
             let built = building.await.unwrap();
             let waited = waiting.await.unwrap();
-            assert!(std::ptr::eq(waited.transport(), built.transport()));
+            assert!(same_connection(&waited, &built));
             if outcome == 0 {
-                assert!(!std::ptr::eq(built.transport(), accepted[0].transport()));
+                assert!(!same_connection(&built, &accepted[0]));
             } else {
-                assert!(std::ptr::eq(built.transport(), accepted[0].transport()));
+                assert!(same_connection(&built, &accepted[0]));
             }
             let cached = pool.drain();
             assert_eq!(cached.len(), if outcome == 0 { 2 } else { accepted_count });
             if outcome == 0 && accepted_count == 1 {
-                assert!(std::ptr::eq(cached[1].transport(), built.transport()));
+                assert!(same_connection(&cached[1], &built));
             }
             for (cached, accepted) in cached.iter().zip(&accepted) {
-                assert!(std::ptr::eq(cached.transport(), accepted.transport()));
+                assert!(same_connection(cached, accepted));
             }
         }
     }
@@ -817,7 +823,7 @@ async fn accepted_connection_exit_does_not_start_a_second_concurrent_build() {
     resume.notify_one();
     let first = first.await.unwrap();
     let second = second.await.unwrap();
-    assert!(std::ptr::eq(first.transport(), second.transport()));
+    assert!(same_connection(&first, &second));
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
@@ -848,10 +854,7 @@ async fn first_request_timeout_leaves_shared_connect_and_other_keys_running() {
     let independent = pool.get(&2).await.unwrap();
     assert!(first.await.is_err());
     let connection = waiting.await.unwrap().unwrap();
-    assert!(!std::ptr::eq(
-        connection.transport(),
-        independent.transport()
-    ));
+    assert!(!same_connection(&connection, &independent));
     assert_eq!(builds.load(Ordering::SeqCst), 2);
     assert_eq!(pool.drain().len(), 2);
 }
@@ -881,7 +884,7 @@ async fn drain_detaches_pending_build_and_its_callback_from_replacement() {
     tokio::task::yield_now().await;
     let cached = pool.drain();
     assert_eq!(cached.len(), 1);
-    assert!(std::ptr::eq(cached[0].transport(), replacement.transport()));
+    assert!(same_connection(&cached[0], &replacement));
 }
 
 #[tokio::test]
@@ -960,7 +963,7 @@ async fn factory_completion_failure_and_cancellation_wake_all_waiters() {
         assert!(
             connections
                 .iter()
-                .all(|connection| std::ptr::eq(connection.transport(), connections[0].transport()))
+                .all(|connection| same_connection(connection, &connections[0]))
         );
         assert_eq!(builds.load(Ordering::SeqCst), 1);
         assert_eq!(pool.drain().len(), usize::from(outcome != 1));

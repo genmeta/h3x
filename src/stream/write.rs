@@ -33,13 +33,20 @@ pub struct H3WriteStream<W: CancelStream> {
     pub(crate) state: ArcH3Stream<W>,
     pub(crate) events: StreamEventHandler,
     id: u64,
+    qpack: ArcQpack,
 }
 
 impl<W: CancelStream> H3WriteStream<W> {
-    pub(crate) fn new(stream_id: u64, stream: W, events: StreamEventHandler) -> Self {
+    pub(crate) fn new(
+        stream_id: u64,
+        stream: W,
+        qpack: ArcQpack,
+        events: StreamEventHandler,
+    ) -> Self {
         Self {
             state: ArcH3Stream::new(stream),
             id: stream_id,
+            qpack,
             events,
         }
     }
@@ -47,7 +54,7 @@ impl<W: CancelStream> H3WriteStream<W> {
     fn fail(&self, error: Error) {
         let code = error.code.as_u64();
         if self.state.fail(error.clone(), |io| io.cancel(code)) {
-            (self.events)(Err(error));
+            (self.events)(&self.qpack, Err(error));
         }
     }
 
@@ -56,11 +63,12 @@ impl<W: CancelStream> H3WriteStream<W> {
         W: Send + 'static,
     {
         let state = self.state.clone();
+        let qpack = self.qpack.clone();
         let events = self.events.clone();
         move |error| {
             let code = error.code.as_u64();
             if state.fail(error.clone(), |io| io.cancel(code)) {
-                events(Err(error));
+                events(&qpack, Err(error));
             }
         }
     }
@@ -124,7 +132,7 @@ impl<W: AsyncWrite + CancelStream + Unpin> AsyncWrite for H3WriteStream<W> {
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
-                (self.events)(Err(error.clone()));
+                (self.events)(&self.qpack, Err(error.clone()));
                 Poll::Ready(Err(error.into()))
             }
         }
@@ -164,7 +172,7 @@ impl<W: AsyncWrite + CancelStream + Unpin> AsyncWrite for H3WriteStream<W> {
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
-                (self.events)(Err(error.clone()));
+                (self.events)(&self.qpack, Err(error.clone()));
                 Poll::Ready(Err(error.into()))
             }
         }
@@ -190,7 +198,7 @@ impl<W: AsyncWrite + CancelStream + Unpin> AsyncWrite for H3WriteStream<W> {
                 *stream = H3Stream::Finished;
                 drop(io);
                 drop(state);
-                (self.events)(Ok(()));
+                (self.events)(&self.qpack, Ok(()));
                 Poll::Ready(Ok(value))
             }
             Poll::Ready(Err(error))
@@ -207,7 +215,7 @@ impl<W: AsyncWrite + CancelStream + Unpin> AsyncWrite for H3WriteStream<W> {
                 *state = Err(error.clone());
                 drop(io);
                 drop(state);
-                (self.events)(Err(error.clone()));
+                (self.events)(&self.qpack, Err(error.clone()));
                 Poll::Ready(Err(error.into()))
             }
         }
@@ -233,7 +241,7 @@ where
     B: http_body::Body<Data = bytes::Bytes> + Send,
     B::Error: Into<crate::BoxError>,
 {
-    async fn write_request(mut self, request: http::Request<B>, qpack: ArcQpack) -> Result<()> {
+    async fn write_request(mut self, request: http::Request<B>) -> Result<()> {
         let (head, source) = request.into_parts();
         let request = Request::<Write>::from(http::Request::from_parts(
             head,
@@ -244,20 +252,20 @@ where
         let trailers = request.trailers;
         window.on_error(self.error_handler());
 
-        let sending = self.write_frames(fields, &window, &trailers, &qpack);
+        let sending = self.write_frames(fields, &window, &trailers);
         let forwarding = forward_body(source, window.clone(), trailers.clone());
         // These futures share the caller's task; failure drops the other future.
         match tokio::try_join!(biased; sending, forwarding) {
             Ok(_) => Ok(()),
             Err(error) => {
                 let error = if error.is_connection() {
-                    qpack.on_connection_error(error)
+                    self.qpack.on_connection_error(error)
                 } else {
                     error.stream()
                 };
                 self.fail(error.clone());
                 window.error(error.clone());
-                Err(qpack.error().unwrap_or(error))
+                Err(self.qpack.error().unwrap_or(error))
             }
         }
     }
@@ -270,7 +278,6 @@ where
     fn write_request(
         mut self,
         request: http::Request<ArcWndBuf>,
-        qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send {
         let request = Request::<Write>::from(request);
         let fields = request.fields();
@@ -280,17 +287,17 @@ where
         // reset the window immediately without losing its requested error code.
         window.on_error(self.error_handler());
         async move {
-            match self.write_frames(fields, &window, &trailers, &qpack).await {
+            match self.write_frames(fields, &window, &trailers).await {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     let error = if error.is_connection() {
-                        qpack.on_connection_error(error)
+                        self.qpack.on_connection_error(error)
                     } else {
                         error.stream()
                     };
                     self.fail(error.clone());
                     window.error(error.clone());
-                    Err(qpack.error().unwrap_or(error))
+                    Err(self.qpack.error().unwrap_or(error))
                 }
             }
         }
@@ -305,7 +312,6 @@ where
         mut self,
         response: http::Response<Body>,
         method: http::Method,
-        qpack: ArcQpack,
     ) -> Result<()> {
         let (head, source) = response.into_parts();
         let send_body = method != http::Method::HEAD
@@ -327,20 +333,20 @@ where
         let trailers = response.trailers;
         window.on_error(self.error_handler());
 
-        let sending = self.write_frames(fields, &window, &trailers, &qpack);
+        let sending = self.write_frames(fields, &window, &trailers);
         let forwarding = forward_body(source, window.clone(), trailers.clone());
         // These futures share the caller's task; failure drops the other future.
         match tokio::try_join!(biased; sending, forwarding) {
             Ok(_) => Ok(()),
             Err(error) => {
                 let error = if error.is_connection() {
-                    qpack.on_connection_error(error)
+                    self.qpack.on_connection_error(error)
                 } else {
                     error.stream()
                 };
                 self.fail(error.clone());
                 window.error(error.clone());
-                Err(qpack.error().unwrap_or(error))
+                Err(self.qpack.error().unwrap_or(error))
             }
         }
     }
@@ -355,9 +361,8 @@ where
         fields: Vec<Field>,
         window: &ArcWndBuf,
         trailers: &Trailers,
-        qpack: &ArcQpack,
     ) -> Result<()> {
-        let field_section = qpack.encode(self.stream_id(), fields)?;
+        let field_section = self.qpack.encode(self.stream_id(), fields)?;
         let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
         let mut encoded = Vec::new();
         encoded.put_frame(&headers);
@@ -386,7 +391,7 @@ where
         // The producer installs trailers before publishing window EOF.
         let fields = trailers.fields();
         if !fields.is_empty() {
-            let field_section = qpack.encode(self.stream_id(), fields)?;
+            let field_section = self.qpack.encode(self.stream_id(), fields)?;
             let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
             encoded.clear();
             encoded.put_frame(&headers);

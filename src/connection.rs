@@ -33,7 +33,7 @@ pub(crate) fn reject_push_stream(role: Role) -> Error {
 /// Construct inside a Tokio runtime. Tasks run until the transport terminates.
 /// `goaway()` can drain requests and close the transport.
 pub struct H3Connection<T: Transport> {
-    pub(crate) transport: Arc<T>,
+    pub(crate) quic_conn: T,
     pub(crate) qpack: ArcQpack,
     pub(crate) control: Arc<control::Control<T::StreamWriter>>,
     pub(crate) bi_streams: ArcBiStreams<T::StreamReader, T::StreamWriter>,
@@ -44,32 +44,22 @@ pub struct H3Connection<T: Transport> {
 pub type UnreusableCallback<T> = Box<dyn Fn(&H3Connection<T>) + Send + 'static>;
 
 impl<T: Transport> H3Connection<T> {
-    /// Borrow the underlying transport.
-    pub fn transport(&self) -> &T {
-        &self.transport
-    }
-
-    /// Close the underlying transport immediately. Use `goaway` to drain
-    /// admitted requests before closing.
-    pub fn close(&self, reason: impl Into<String>, code: u64) -> Result<()> {
-        let code = VarInt::try_from(code)
-            .map_err(|error| ErrorCode::InternalError.connection(error.to_string()))?;
-        drop(self.transport.close(code, &reason.into()));
-        Ok(())
-    }
-
     /// Install the reuse-removal callback before starting the connection tasks.
     /// The driver invokes it on local/peer GOAWAY or connection termination.
     /// Pass `|_| {}` for a connection without a reuse pool.
+    ///
+    /// Cloning the transport must produce a handle to the same QUIC connection.
     /// On failure or cancellation, transport cleanup follows its own drop semantics.
     pub fn new(
-        transport: T,
+        quic_conn: T,
         settings: Settings,
         on_unreusable: impl Fn(&Self) + Send + 'static,
-    ) -> Result<Self> {
-        let transport = Arc::new(transport);
+    ) -> Result<Self>
+    where
+        T: Clone,
+    {
         let settings = Arc::new(settings);
-        let bi = ArcBiStreams::new(transport.role());
+        let bi = ArcBiStreams::new(quic_conn.role());
 
         let qpack = ArcQpack::new(&settings)?;
         let (encoder_tx, encoder_rx) = tokio::sync::mpsc::channel(MAX_PENDING_INSTRUCTION);
@@ -81,12 +71,12 @@ impl<T: Transport> H3Connection<T> {
         })?;
         tokio::spawn({
             let qpack = qpack.clone();
-            let transport = transport.clone();
+            let transport = quic_conn.clone();
             async move { qpack.sync_encoder_with(transport, encoder_rx).await }
         });
         tokio::spawn({
             let qpack = qpack.clone();
-            let transport = transport.clone();
+            let transport = quic_conn.clone();
             async move { qpack.sync_decoder_with(transport).await }
         });
 
@@ -94,11 +84,11 @@ impl<T: Transport> H3Connection<T> {
         tokio::spawn({
             let control = control.clone();
             let qpack = qpack.clone();
-            let transport = transport.clone();
+            let transport = quic_conn.clone();
             async move { control.open_uni_and_send_setting(transport, qpack).await }
         });
         let connection = Self {
-            transport,
+            quic_conn,
             qpack,
             control,
             bi_streams: bi,
@@ -106,11 +96,11 @@ impl<T: Transport> H3Connection<T> {
         tokio::spawn({
             let connection = connection.clone();
             async move {
-                let mut processing = pin!(connection.clone().accept_and_process_uni());
+                let mut processing = pin!(connection.accept_and_process_uni());
                 let terminated = tokio::select! {
                     _ = &mut processing => true,
                     _ = connection.local_goaway() => false,
-                    _ = connection.peer_goaway() => false,
+                    _ = connection.peer_away() => false,
                 };
                 on_unreusable(&connection);
                 if !terminated {
@@ -121,49 +111,21 @@ impl<T: Transport> H3Connection<T> {
         Ok(connection)
     }
 
-    /// Wait for validated peer SETTINGS, returning an error if the connection fails.
-    pub async fn peer_settings(&self) -> Result<Settings> {
+    /// Borrow the underlying transport.
+    pub fn quic_connection(&self) -> &T {
+        &self.quic_conn
+    }
+
+    /// Wait for the peer's SETTINGS and report whether it enabled Extended CONNECT.
+    /// Returns false if the setting is absent or zero, and an error if the connection fails.
+    pub async fn supports_extended_connect(&self) -> Result<bool> {
         tokio::select! {
             biased;
             error = self.qpack.failed() => Err(error),
-            settings = self.control.peer_settings() => Ok(settings),
-        }
-    }
-
-    /// Compression state shared by messages on this connection.
-    pub fn qpack(&self) -> &ArcQpack {
-        &self.qpack
-    }
-
-    /// Open a bidirectional stream, returning (send, receive).
-    /// Admission stops on local or peer GOAWAY and connection close.
-    pub async fn open_bi(
-        &self,
-    ) -> Result<(
-        H3WriteStream<T::StreamWriter>,
-        H3ReadStream<T::StreamReader>,
-    )> {
-        let mut opening = pin!(self.transport.open_bi());
-        // Pending releases the lock; Ready registers the stream before GOAWAY can run.
-        poll_fn(|cx| {
-            let mut guard = self.bi_streams.lock().unwrap();
-            guard.local_not_goway()?;
-            let (id, (mut recv, mut send)) =
-                ready!(opening.as_mut().poll(cx))?.ok_or_else(|| {
-                    ErrorCode::StreamCreationError
-                        .connection("transport cannot open a bidirectional stream")
-                })?;
-            if let Err(error) = guard.remote_no_goway() {
-                recv.stop(ErrorCode::RequestRejected.as_u64());
-                send.cancel(ErrorCode::RequestRejected.as_u64());
-                return Poll::Ready(Err(error));
+            settings = self.control.peer_settings() => {
+                Ok(settings.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1))
             }
-            let (read, write) =
-                self.bi_streams
-                    .insert(&mut guard, id.into(), recv, send, self.qpack.clone());
-            Poll::Ready(Ok((write, read)))
-        })
-        .await
+        }
     }
 
     /// Send GOAWAY and wait for admitted requests before closing the transport.
@@ -182,33 +144,70 @@ impl<T: Transport> H3Connection<T> {
                     let control_stream = self.control
                         .write_goaway(local_goaway, |error| self.fail_connection(error))
                         .await?;
-                    let drained = self.bi_streams.drain();
-                    drained.await;
+                    self.bi_streams.drain().await;
                     Ok::<_, crate::Error>(control_stream)
                 } => result?,
             };
-            drop(self.transport.close(NoError.into(), ""));
+            drop(self.quic_conn.close(NoError.into(), ""));
             self.control.close();
             Ok(())
         }
     }
 
-    pub(crate) fn local_goaway(&self) -> impl Future<Output = ()> + Send + use<T> {
+    pub(crate) async fn local_goaway(&self) {
         let notification = self.bi_streams.lock().unwrap().local_goaway();
-        async move {
-            notification.await;
-        }
+        notification.await;
     }
 
-    fn peer_goaway(&self) -> impl Future<Output = ()> + Send + use<T> {
-        let notification = self.bi_streams.lock().unwrap().recv_goway();
-        async move {
-            let _ = notification.await;
-        }
+    async fn peer_away(&self) {
+        let notification = self.bi_streams.lock().unwrap().recv_goaway();
+        let _ = notification.await;
+    }
+
+    /// Start closing immediately. Await the future for the terminal QUIC
+    /// error, or drop it to let the transport finish closing in the background.
+    /// Use `goaway` to drain admitted requests before closing.
+    pub fn close(
+        &self,
+        code: VarInt,
+        reason: &str,
+    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+        self.quic_conn.close(code, reason)
     }
 }
 
 impl<T: Transport> H3Connection<T> {
+    /// Open a bidirectional stream, returning (send, receive).
+    /// Admission stops on local or peer GOAWAY and connection close.
+    pub async fn open_bi(
+        &self,
+    ) -> Result<(
+        H3WriteStream<T::StreamWriter>,
+        H3ReadStream<T::StreamReader>,
+    )> {
+        let mut opening = pin!(self.quic_conn.open_bi());
+        // Pending releases the lock; Ready registers the stream before GOAWAY can run.
+        poll_fn(|cx| {
+            let mut guard = self.bi_streams.lock().unwrap();
+            guard.local_not_goaway()?;
+            let (id, (mut recv, mut send)) =
+                ready!(opening.as_mut().poll(cx))?.ok_or_else(|| {
+                    ErrorCode::StreamCreationError
+                        .connection("transport cannot open a bidirectional stream")
+                })?;
+            if let Err(error) = guard.remote_not_goaway() {
+                recv.stop(ErrorCode::RequestRejected.as_u64());
+                send.cancel(ErrorCode::RequestRejected.as_u64());
+                return Poll::Ready(Err(error));
+            }
+            let (read, write) =
+                self.bi_streams
+                    .insert(&mut guard, id.into(), recv, send, self.qpack.clone());
+            Poll::Ready(Ok((write, read)))
+        })
+        .await
+    }
+
     /// Accept and register one peer bidirectional stream, returning (write, read).
     /// Admission stops on local GOAWAY or connection close; peer GOAWAY does not
     /// affect peer-initiated streams.
@@ -219,10 +218,10 @@ impl<T: Transport> H3Connection<T> {
         H3WriteStream<T::StreamWriter>,
         H3ReadStream<T::StreamReader>,
     )> {
-        let mut accepting = pin!(self.transport.accept_bi());
+        let mut accepting = pin!(self.quic_conn.accept_bi());
         poll_fn(|cx| {
             let mut guard = self.bi_streams.lock().unwrap();
-            guard.local_not_goway()?;
+            guard.local_not_goaway()?;
             let (id, (mut recv, mut send)) = ready!(accepting.as_mut().poll(cx))?;
             if let Err(error) = guard.accept(id) {
                 recv.stop(ErrorCode::RequestRejected.as_u64());
@@ -239,13 +238,16 @@ impl<T: Transport> H3Connection<T> {
 }
 
 impl<T: Transport> H3Connection<T> {
-    async fn accept_and_process_uni(self) {
+    async fn accept_and_process_uni(&self)
+    where
+        T: Clone,
+    {
         let peer_critical_streams = Arc::new(AtomicU8::new(0));
         let error = loop {
             tokio::select! {
                 biased;
                 error = self.qpack.failed() => break error,
-                accepted = self.transport.accept_uni() => match accepted {
+                accepted = self.quic_conn.accept_uni() => match accepted {
                     Ok((_, recv)) => {
                         tokio::spawn(self.clone().receive_uni(recv, peer_critical_streams.clone()));
                     }
@@ -254,7 +256,7 @@ impl<T: Transport> H3Connection<T> {
             }
         };
         let error = self.qpack.on_connection_error(error);
-        drop(self.transport.close(error.code.into(), &error.reason));
+        drop(self.quic_conn.close(error.code.into(), &error.reason));
         self.control.close();
         self.on_terminated(error);
     }
@@ -285,7 +287,7 @@ impl<T: Transport> H3Connection<T> {
                     self.control
                         .receive_control(
                             &mut recv,
-                            self.transport.role(),
+                            self.quic_conn.role(),
                             |settings| {
                                 let (peer, max_fields) = crate::qpack::limits(settings);
                                 self.qpack.configure(peer, max_fields)
@@ -299,7 +301,7 @@ impl<T: Transport> H3Connection<T> {
                         )
                         .await
                 }
-                StreamType::Push => Err(reject_push_stream(self.transport.role())),
+                StreamType::Push => Err(reject_push_stream(self.quic_conn.role())),
                 StreamType::QpackEncoder => self.qpack.receive_encoder(&mut recv).await,
                 StreamType::QpackDecoder => self.qpack.receive_decoder(&mut recv).await,
             }
@@ -312,7 +314,7 @@ impl<T: Transport> H3Connection<T> {
         // Retain the half until failure handling completes, including transport close.
         if let Err(error) = result {
             let error = self.qpack.on_connection_error(error);
-            drop(self.transport.close(error.code.into(), &error.reason));
+            drop(self.quic_conn.close(error.code.into(), &error.reason));
         }
     }
 
@@ -325,16 +327,16 @@ impl<T: Transport> H3Connection<T> {
     /// Apply a locally observed connection failure before transport termination is observed.
     pub(crate) fn fail_connection(&self, error: Error) -> Error {
         let error = self.qpack.on_connection_error(error);
-        drop(self.transport.close(error.code.into(), &error.reason));
+        drop(self.quic_conn.close(error.code.into(), &error.reason));
         self.bi_streams.lock().unwrap().close(error.clone());
         error
     }
 }
 
-impl<T: Transport> Clone for H3Connection<T> {
+impl<T: Transport + Clone> Clone for H3Connection<T> {
     fn clone(&self) -> Self {
         Self {
-            transport: self.transport.clone(),
+            quic_conn: self.quic_conn.clone(),
             qpack: self.qpack.clone(),
             control: self.control.clone(),
             bi_streams: self.bi_streams.clone(),

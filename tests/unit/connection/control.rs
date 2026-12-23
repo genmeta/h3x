@@ -224,7 +224,7 @@ async fn control_stream_initialization_stores_writer_and_maps_failures() {
     assert!(!writing.is_finished());
 
     let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
-    let transport = Arc::new(TestTransport::new(1));
+    let transport = TestTransport::new(1);
     control
         .open_uni_and_send_setting(transport.clone(), qpack)
         .await
@@ -234,7 +234,7 @@ async fn control_stream_initialization_stores_writer_and_maps_failures() {
 
     let control = Control::new(Arc::new(Settings::default()));
     let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
-    let transport = Arc::new(TestTransport::new(0));
+    let transport = TestTransport::new(0);
     assert_eq!(
         control
             .open_uni_and_send_setting(transport.clone(), qpack)
