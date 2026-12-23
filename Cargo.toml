@@ -9,11 +9,6 @@ license = "Apache-2.0"
 keywords = ["async", "quic", "http3"]
 categories = ["network-programming", "asynchronous"]
 
-[lib]
-path = "src/h3x.rs"
-test = false
-doctest = false
-
 [dependencies]
 async-trait = "0.1"
 bytes = "1"
