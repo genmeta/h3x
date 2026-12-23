@@ -13,7 +13,7 @@ impl<H> ArcHead<H> {
         Self(Arc::new(Mutex::new(head)))
     }
 
-    pub(super) fn lock(&self) -> MutexGuard<'_, H> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, H> {
         self.0.lock().unwrap()
     }
 

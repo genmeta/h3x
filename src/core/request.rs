@@ -105,6 +105,10 @@ impl<IO> Request<IO> {
 
     /// Read pseudo-headers and regular fields under the same lock.
     pub(crate) fn fields(&self) -> Vec<Field> {
+        self.method_and_fields().1
+    }
+
+    pub(crate) fn method_and_fields(&self) -> (Method, Vec<Field>) {
         let head = self.head.lock();
         let pseudo: [(&[u8], Option<&str>); 5] = [
             (b":method", Some(head.method.as_str())),
@@ -124,7 +128,7 @@ impl<IO> Request<IO> {
                 head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
             ),
         ];
-        super::fields(pseudo, &head.headers)
+        (head.method.clone(), super::fields(pseudo, &head.headers))
     }
 
     pub fn body(&self) -> &ArcWndBuf {
@@ -143,7 +147,7 @@ impl<IO> Request<IO> {
     }
 }
 
-impl Clone for Request<Write> {
+impl<IO> Clone for Request<IO> {
     fn clone(&self) -> Self {
         Self {
             stream_id: self.stream_id,
@@ -243,6 +247,10 @@ impl Request<Read> {
         fields: Vec<Field>,
         body: ArcWndBuf,
     ) -> Result<Self> {
+        Ok(Self::from_parts(stream_id, Self::parse_head(fields)?, body))
+    }
+
+    pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::request::Parts> {
         let mut method = None;
         let mut scheme = None;
         let mut authority = None;
@@ -331,7 +339,7 @@ impl Request<Read> {
         if let Some(protocol) = protocol {
             request.extensions_mut().insert(Arc::<str>::from(protocol));
         }
-        Ok(Self::from_parts(stream_id, request.into_parts().0, body))
+        Ok(request.into_parts().0)
     }
 }
 
@@ -384,6 +392,7 @@ impl StopSending for Request<Read> {
 impl CancelStream for Request<Write> {
     fn cancel(&mut self, error_code: VarInt) {
         self.body.cancel(error_code);
+        self.head_ready.submit();
     }
 }
 

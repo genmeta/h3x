@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use super::rejected;
 use crate::{
     ArcQpack, Error, ErrorCode, Goaway, Transport,
-    frame::{self, H3Frame},
+    frame::{self, FrameType, H3Frame},
     qpack::Field,
 };
 
@@ -35,12 +35,6 @@ impl<T: Transport> ArcH3ReadStream<T> {
         Self(Arc::new(Mutex::new(Ok(reader))))
     }
 
-    pub(crate) fn stop(&self, code: VarInt) {
-        if let Ok(reader) = &mut *self.0.lock().unwrap() {
-            reader.stop(code);
-        }
-    }
-
     pub(super) fn goaway(&self, goaway: Goaway) {
         let mut guard = self.0.lock().unwrap();
         if guard.is_ok() {
@@ -52,16 +46,23 @@ impl<T: Transport> ArcH3ReadStream<T> {
 }
 
 impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
-    async fn read_frame(&mut self) -> io::Result<Option<H3Frame>> {
+    pub(super) async fn next_known_type(&mut self) -> io::Result<Option<FrameType>> {
         while let Some(ty) = frame::be_frame_type(self).await? {
-            let length = frame::be_frame_length(self).await?;
-            if matches!(ty, frame::FrameType::Unknown(_)) {
-                frame::skip_payload(self, length.into()).await?;
-                continue;
+            if !matches!(ty, FrameType::Unknown(_)) {
+                return Ok(Some(ty));
             }
-            return frame::be_frame_payload(self, ty, length).await.map(Some);
+            let length = frame::be_frame_length(self).await?;
+            frame::skip_payload(self, length.inner()).await?;
         }
         Ok(None)
+    }
+
+    async fn read_frame(&mut self) -> io::Result<Option<H3Frame>> {
+        let Some(ty) = self.next_known_type().await? else {
+            return Ok(None);
+        };
+        let length = frame::be_frame_length(self).await?;
+        frame::be_frame_payload(self, ty, length).await.map(Some)
     }
 
     async fn decode(&self, qpack: &ArcQpack, headers: frame::Headers) -> crate::Result<Vec<Field>> {
@@ -109,6 +110,14 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
                     .connection("frame is not allowed on a request stream"))
             }
             None => Ok(None),
+        }
+    }
+}
+
+impl<T: Transport> StopSending for ArcH3ReadStream<T> {
+    fn stop(&mut self, code: VarInt) {
+        if let Ok(reader) = &mut *self.0.lock().unwrap() {
+            reader.stop(code);
         }
     }
 }

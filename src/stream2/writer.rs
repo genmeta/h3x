@@ -28,12 +28,6 @@ impl<T: Transport> ArcH3WriteStream<T> {
         Self(Arc::new(Mutex::new(Ok(writer))))
     }
 
-    pub(crate) fn cancel(&self, code: VarInt) {
-        if let Ok(writer) = &mut *self.0.lock().unwrap() {
-            writer.cancel(code);
-        }
-    }
-
     pub(super) fn goaway(&self, goaway: Goaway) {
         let mut slot = self.0.lock().unwrap();
         if slot.is_ok() {
@@ -83,6 +77,14 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
             return Ok(());
         }
         self.write_header_frame(qpack, fields).await
+    }
+}
+
+impl<T: Transport> CancelStream for ArcH3WriteStream<T> {
+    fn cancel(&mut self, code: VarInt) {
+        if let Ok(writer) = &mut *self.0.lock().unwrap() {
+            writer.cancel(code);
+        }
     }
 }
 

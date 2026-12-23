@@ -11,7 +11,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
 use crate::{
     ArcQpack, ArcWndBuf, Body, Error, ErrorCode, Result, Trailers,
-    common::{
+    core::{
         Write,
         request::{Request, WriteRequest},
         response::{Response, WriteResponse},

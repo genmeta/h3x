@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
 use crate::{
     ArcQpack, ArcWndBuf, Body, BoxError, Error, ErrorCode, Trailers,
-    common::{
+    core::{
         request::{ReadRequest, Request},
         response::{ReadResponse, Response},
     },
