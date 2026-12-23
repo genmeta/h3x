@@ -60,8 +60,7 @@ pub async fn respond(request: Request<Body>) -> Result<Response<Body>, Error> {
         return Ok(reply);
     }
     if expected == Method::GET {
-        // Finish the request direction before replying; dropping an unread body
-        // would send STOP_SENDING even for an empty GET whose FIN is still queued.
+        // Verify that the GET body is empty before replying.
         while let Some(frame) = body.frame().await {
             if frame?.into_data().is_ok_and(|data| !data.is_empty()) {
                 return json(StatusCode::PAYLOAD_TOO_LARGE, serde_json::json!({"error":"GET body must be empty"}));

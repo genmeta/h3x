@@ -40,3 +40,18 @@ fn submit_wakes_only_the_latest_waiter_once() {
             .is_ready()
     );
 }
+
+#[tokio::test]
+async fn header_outcome_is_stable_after_first_publication() {
+    let ready = crate::ArcHeadReady::default();
+    let error = crate::ErrorCode::RequestCancelled.stream("cancelled");
+    ready.error(error.clone());
+    ready.submit();
+    assert_eq!(ready.await, Err(error.clone()));
+
+    let sent = crate::ArcHeadReady::default();
+    sent.submit();
+    sent.clone().await.unwrap();
+    sent.error(error);
+    sent.await.unwrap();
+}

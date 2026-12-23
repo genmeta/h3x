@@ -82,7 +82,16 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             if step == 2 { assert!(lease_sent.elapsed() >= Duration::from_secs(20)); }
             assert_eq!(peer.unwrap().name(), lamp.name());
             let connection = H3Connection::new(native, Default::default(), |_| {})?;
-            let (writer, reader) = timeout(Duration::from_secs(3), connection.accept_bi()).await??;
+            let (tx, mut requests) = mpsc::channel(1);
+            let listener = connection.listen(|request, response| {
+                tx.try_send((request, response)).unwrap();
+                std::future::ready(Ok(()))
+            });
+            tokio::pin!(listener);
+            let (reader, writer) = tokio::select! {
+                result = &mut listener => panic!("listener exited early: {result:?}"),
+                pair = timeout(Duration::from_secs(3), requests.recv()) => pair?.unwrap(),
+            };
             let request = reader.read_request().await?;
             assert_eq!(request.method(), http::Method::POST);
             assert_eq!(request.uri().path_and_query().unwrap(), "/api/v2/publish?host=walle.lamp.dhttp.net");
@@ -103,12 +112,12 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             key.verify(input.as_bytes(), &STANDARD.decode(signature)?).unwrap();
             let body = Full::new(Bytes::new()).map_err(Into::into).boxed_unsync();
             let response = http::Response::builder().header("dhttp-dns-lease-millis", "30000").body(body)?;
-            // A successful publisher reads the lease from the headers and drops the response body.
+            // The publisher stops reading once it has received the lease headers.
             lease_sent = Instant::now();
             if let Err(error) = writer.write_response(response, parts.method).await {
                 assert_eq!(error.code, h3x::ErrorCode::NoError);
             }
-            assert!(timeout(Duration::from_secs(3), connection.accept_bi()).await?.is_err());
+            assert!(timeout(Duration::from_secs(3), &mut listener).await?.is_err());
         }
         book.del_sock_addr(direct.addr());
         book.del_sock_addr(lan);

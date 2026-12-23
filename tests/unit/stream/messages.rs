@@ -8,14 +8,12 @@ use tokio::{
     time::timeout,
 };
 
-use super::{
-    Active, Passive, Quic, field, qpack, sid,
-    standalone::stream2::{ReadRequest, ReadResponse, WriteRequest, WriteResponse},
-};
+use super::{Active, Passive, Quic, field, qpack, sid};
 use crate::{
     ArcWndBuf, Error, ErrorCode, Role,
     core::{Read, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
+    stream::{ReadRequest, ReadResponse, WriteRequest, WriteResponse},
 };
 
 fn incoming_request() -> Request<Read> {
@@ -61,7 +59,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
 
         let mut incoming = incoming_request();
         let reading = tokio::spawn(accept.read_request(incoming.clone(), qb.clone()));
-        incoming.head_ready().await;
+        incoming.head_ready().await.unwrap();
         assert_eq!(incoming.method(), Method::POST);
         assert_eq!(incoming.path(), "/upload");
         assert!(!reading.is_finished(), "body window should be full");
@@ -85,7 +83,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
 
         let mut result = incoming_response();
         let reading = tokio::spawn(recv.read_response(result.clone(), request.method(), qa));
-        result.head_ready().await;
+        result.head_ready().await.unwrap();
         assert_eq!(result.status(), StatusCode::CREATED);
         let mut received = Vec::new();
         result.read_to_end(&mut received).await.unwrap();
@@ -123,7 +121,10 @@ async fn missing_headers_signal_failure_to_both_head_and_body_waiters() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::RequestIncomplete);
-    assert!(request.head_ready().now_or_never().is_some());
+    assert_eq!(
+        request.head_ready().now_or_never(),
+        Some(Err(error.clone()))
+    );
     assert_eq!(
         Error::from_stream_io(request.read_u8().await.unwrap_err()),
         error
@@ -158,7 +159,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     let decoder = qpack();
     assert_eq!(
         recv.read_header_frame(&decoder).await.unwrap(),
-        Some(request.fields())
+        Some(request.method_and_fields().1)
     );
     assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
 }
@@ -187,7 +188,7 @@ async fn options_and_informational_responses_send_only_headers() {
         let decoder = qpack();
         assert_eq!(
             recv.read_header_frame(&decoder).await.unwrap(),
-            Some(response.fields())
+            Some(response.status_and_fields().1)
         );
         assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
     }

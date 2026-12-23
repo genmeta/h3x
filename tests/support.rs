@@ -10,7 +10,7 @@ use std::{
 use futures::task::AtomicWaker;
 use h3x::{Error, ErrorCode, H3Connection, Role, Settings, Transport};
 use qbase::{error::AppError, sid::Dir};
-use qtransport::{CancelStream, StopSending, StreamId, VarInt};
+use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex},
     sync::{Mutex, mpsc},
@@ -64,22 +64,31 @@ impl DirectionFailure {
 }
 
 pub struct Stream {
+    id: StreamId,
     io: DuplexStream,
     recv: Arc<DirectionFailure>,
     send: Arc<DirectionFailure>,
 }
 
+impl GetStreamId for Stream {
+    fn stream_id(&self) -> StreamId {
+        self.id
+    }
+}
+
 impl Stream {
-    fn reader(io: DuplexStream, recv: Arc<DirectionFailure>) -> Self {
+    fn reader(id: StreamId, io: DuplexStream, recv: Arc<DirectionFailure>) -> Self {
         Self {
+            id,
             io,
             recv,
             send: Arc::default(),
         }
     }
 
-    fn writer(io: DuplexStream, send: Arc<DirectionFailure>) -> Self {
+    fn writer(id: StreamId, io: DuplexStream, send: Arc<DirectionFailure>) -> Self {
         Self {
+            id,
             io,
             recv: Arc::default(),
             send,
@@ -157,7 +166,7 @@ impl Transport for Connection {
             Dir::Bi,
             self.0.next_bi.fetch_add(1, Ordering::Relaxed),
         );
-        let (local, peer) = bi_stream();
+        let (local, peer) = bi_stream(id);
         self.0
             .outgoing_bi
             .send((id, peer))
@@ -185,9 +194,9 @@ impl Transport for Connection {
         let direction = Arc::new(DirectionFailure::default());
         self.0
             .outgoing_uni
-            .send((id, Stream::reader(reader, direction.clone())))
+            .send((id, Stream::reader(id, reader, direction.clone())))
             .map_err(|_| closed("peer stopped accepting unidirectional streams"))?;
-        Ok(Some((id, Stream::writer(writer, direction))))
+        Ok(Some((id, Stream::writer(id, writer, direction))))
     }
 
     async fn accept_uni(&self) -> Result<UniStream, qtransport::Error> {
@@ -248,19 +257,50 @@ pub fn connection_pair_with_callbacks(
     )
 }
 
-fn bi_stream() -> ((Stream, Stream), (Stream, Stream)) {
+fn bi_stream(id: StreamId) -> ((Stream, Stream), (Stream, Stream)) {
     let (local_writer, peer_reader) = duplex(STREAM_CAPACITY);
     let (peer_writer, local_reader) = duplex(STREAM_CAPACITY);
     let local_to_peer = Arc::new(DirectionFailure::default());
     let peer_to_local = Arc::new(DirectionFailure::default());
     (
         (
-            Stream::reader(local_reader, peer_to_local.clone()),
-            Stream::writer(local_writer, local_to_peer.clone()),
+            Stream::reader(id, local_reader, peer_to_local.clone()),
+            Stream::writer(id, local_writer, local_to_peer.clone()),
         ),
         (
-            Stream::reader(peer_reader, local_to_peer),
-            Stream::writer(peer_writer, peer_to_local),
+            Stream::reader(id, peer_reader, local_to_peer),
+            Stream::writer(id, peer_writer, peer_to_local),
         ),
     )
+}
+
+/// Drive listen until one validated request reaches its handler.
+#[allow(dead_code)]
+pub async fn incoming(
+    server: &H3Connection<Connection>,
+) -> (h3x::Request<h3x::Read>, h3x::Response<h3x::Write>) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::select! {
+        result = server.listen(|request, response| {
+            tx.send((request, response)).unwrap();
+            std::future::ready(Ok(()))
+        }) => panic!("listener exited: {result:?}"),
+        pair = rx.recv() => pair.unwrap(),
+    }
+}
+
+/// A raw peer for tests which inject wire frames that a normal sender cannot produce.
+#[allow(dead_code)]
+pub async fn raw_response(
+    client: &H3Connection<Connection>,
+    server: &H3Connection<Connection>,
+) -> (Stream, h3x::Response<h3x::Read>) {
+    use tokio::io::AsyncWriteExt;
+    let (mut request, response) = client.get("/").await.unwrap();
+    let (_, (mut reader, writer)) = server.quic_connection().accept_bi().await.unwrap();
+    request.shutdown().await.unwrap();
+    tokio::io::copy(&mut reader, &mut tokio::io::sink())
+        .await
+        .unwrap();
+    (writer, response)
 }

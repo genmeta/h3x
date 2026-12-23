@@ -1,104 +1,216 @@
-pub(crate) mod bi;
-pub(crate) mod read;
-pub(crate) mod view;
-pub(crate) mod write;
+//! Bidirectional requests, grouped by the HTTP role of the local endpoint.
+pub(crate) mod io;
+pub(crate) mod reader;
+pub(crate) mod writer;
 
 use std::{
-    mem,
+    collections::HashMap,
+    marker::PhantomData,
     sync::{Arc, Mutex},
-    task::Waker,
 };
 
-pub(crate) use read::H3ReadStream;
-pub(crate) use write::H3WriteStream;
+pub(crate) use io::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
+use qbase::{
+    role::{Client, Server},
+    sid::{Dir, StreamId},
+    varint::VarInt,
+};
+use qtransport::{CancelStream, StopSending};
+pub(crate) use reader::ArcH3ReadStream;
+pub(crate) use writer::ArcH3WriteStream;
 
-use crate::{ArcQpack, Error};
+use crate::{ArcQpack, Error, ErrorCode, Goaway, Result, Transport};
 
-/// Completion of one transport direction: `Ok` for a normal finish and
-/// `Err` for an H3 failure that still needs to be propagated.
-pub(crate) type StreamEvent = crate::Result<()>;
-pub(crate) type StreamEventHandler = Arc<dyn Fn(&ArcQpack, StreamEvent) + Send + Sync>;
+pub(crate) type BiStream<T> = (StreamId, (ArcH3WriteStream<T>, ArcH3ReadStream<T>));
 
-/// Normal state of one transport half. Failures live in the surrounding
-/// `Result<H3Stream<T>, Error>` so every abnormal terminal state retains its
-/// complete H3 error.
-#[derive(Debug)]
-pub(crate) enum H3Stream<T> {
-    Idle(T),
-    Polling(T, Waker),
-    Draining(T, Error),
-    Finished,
-    Transition,
+struct H3Streams<T: Transport, Role> {
+    quic_conn: T,
+    qpack: ArcQpack,
+    reads: HashMap<StreamId, ArcH3ReadStream<T>>,
+    writes: HashMap<StreamId, ArcH3WriteStream<T>>,
+    // First rejected stream, inclusive.
+    goaway: Option<StreamId>,
+    _role: PhantomData<Role>,
 }
 
-impl<T> H3Stream<T> {
-    fn is_finished(&self) -> bool {
-        matches!(self, Self::Finished)
-    }
-}
+pub(crate) struct ArcH3Streams<T: Transport, Role>(Arc<Mutex<Result<H3Streams<T, Role>>>>);
 
-pub(crate) struct ArcH3Stream<T>(pub(crate) Arc<Mutex<crate::Result<H3Stream<T>>>>);
-
-impl<T> Clone for ArcH3Stream<T> {
+impl<T: Transport, Role> Clone for ArcH3Streams<T, Role> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<T> ArcH3Stream<T> {
-    pub(crate) fn new(io: T) -> Self {
-        Self(Arc::new(Mutex::new(Ok(H3Stream::Idle(io)))))
+impl<T: Transport, Role> ArcH3Streams<T, Role> {
+    pub(crate) fn new(quic_conn: T, qpack: ArcQpack) -> Self {
+        Self(Arc::new(Mutex::new(Ok(H3Streams {
+            quic_conn,
+            qpack,
+            reads: HashMap::new(),
+            writes: HashMap::new(),
+            goaway: None,
+            _role: PhantomData,
+        }))))
     }
 
-    /// Retain the first H3 failure, terminate active transport I/O, and wake a
-    /// task that was pending on that I/O. A normal finish may be upgraded to a
-    /// failure when message validation discovers an error after FIN.
-    pub(crate) fn fail(&self, error: Error, terminate: impl FnOnce(&mut T)) -> bool {
-        let mut state = self.0.lock().unwrap();
-        let waker = match state.as_mut() {
-            Err(_) => return false,
-            Ok(stream) => match mem::replace(stream, H3Stream::Transition) {
-                H3Stream::Idle(mut io) | H3Stream::Draining(mut io, _) => {
-                    terminate(&mut io);
-                    None
-                }
-                H3Stream::Polling(mut io, waker) => {
-                    terminate(&mut io);
-                    Some(waker)
-                }
-                H3Stream::Finished => None,
-                H3Stream::Transition => unreachable!(),
-            },
-        };
-        *state = Err(error);
-        drop(state);
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-        true
+    pub(crate) fn remove_read(&self, sid: StreamId) -> Option<ArcH3ReadStream<T>> {
+        self.0.lock().unwrap().as_mut().ok()?.reads.remove(&sid)
     }
 
-    /// Let a reader consume data available locally after transport termination.
-    pub(crate) fn drain_on_close(&self, error: Error) -> bool {
-        let mut state = self.0.lock().unwrap();
-        let waker = match state.as_mut() {
-            Err(_) | Ok(H3Stream::Draining(_, _) | H3Stream::Finished) => return false,
-            Ok(stream) => match mem::replace(stream, H3Stream::Transition) {
-                H3Stream::Idle(io) => {
-                    *stream = H3Stream::Draining(io, error);
-                    None
-                }
-                H3Stream::Polling(io, waker) => {
-                    *stream = H3Stream::Draining(io, error);
-                    Some(waker)
-                }
-                _ => unreachable!(),
-            },
-        };
-        drop(state);
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-        true
+    pub(crate) fn remove_write(&self, sid: StreamId) -> Option<ArcH3WriteStream<T>> {
+        self.0.lock().unwrap().as_mut().ok()?.writes.remove(&sid)
     }
+
+    /// Transport termination wakes pending I/O and may leave readable bytes before EOF.
+    pub(crate) fn close(&self, error: Error) {
+        let mut state = self.0.lock().unwrap();
+        if state.is_ok() {
+            let streams = std::mem::replace(&mut *state, Err(error.connection()));
+            drop(state);
+            drop(streams);
+        }
+    }
+}
+
+impl<T: Transport, Role> H3Streams<T, Role> {
+    // Called with the same lock that protects the GOAWAY boundary.
+    fn register(
+        &mut self,
+        id: StreamId,
+        reader: T::StreamReader,
+        writer: T::StreamWriter,
+    ) -> BiStream<T> {
+        let read = ArcH3ReadStream::new(reader);
+        let write = ArcH3WriteStream::new(writer);
+        self.reads.insert(id, read.clone());
+        self.writes.insert(id, write.clone());
+        (id, (write, read))
+    }
+}
+
+impl<T: Transport> ArcH3Streams<T, Client> {
+    pub(crate) async fn open_bi(&self) -> Result<BiStream<T>>
+    where
+        T: Clone,
+    {
+        let transport = {
+            let state = self.0.lock().unwrap();
+            let streams = state.as_ref().map_err(Clone::clone)?;
+            if let Some(boundary) = streams.goaway {
+                return Err(rejected(boundary));
+            }
+            streams.quic_conn.clone()
+        };
+
+        let (id, (mut reader, mut writer)) = transport.open_bi().await?.ok_or_else(|| {
+            ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted")
+        })?;
+        if id.role() != transport.role() || id.dir() != Dir::Bi {
+            return Err(
+                ErrorCode::InternalError.connection("expected a local bidirectional stream")
+            );
+        }
+        let boundary = {
+            let mut state = self.0.lock().unwrap();
+            let streams = state.as_mut().map_err(|e| e.clone())?;
+            let Some(boundary) = streams.goaway else {
+                return Ok(streams.register(id, reader, writer));
+            };
+            boundary
+        };
+        // Even an ID below the boundary cannot start a new request after GOAWAY.
+        let code = VarInt::from(ErrorCode::RequestRejected);
+        reader.stop(code);
+        writer.cancel(code);
+        Err(rejected(boundary))
+    }
+
+    /// Control has checked the stream type, initiator and non-increasing boundary.
+    pub(crate) fn on_goaway(&self, max_sid: StreamId) -> Result<()> {
+        let (reads, writes, qpack) = {
+            let mut state = self.0.lock().unwrap();
+            let streams = state.as_mut().map_err(|e| e.clone())?;
+            streams.goaway = Some(max_sid);
+            let reads: Vec<_> = streams.reads.extract_if(|id, _| *id >= max_sid).collect();
+            let writes: Vec<_> = streams.writes.extract_if(|id, _| *id >= max_sid).collect();
+            (reads, writes, streams.qpack.clone())
+        };
+        let goaway = Goaway { id: max_sid.into() };
+        let mut ids = Vec::with_capacity(reads.len());
+        for (id, read) in reads {
+            read.goaway(goaway.clone());
+            ids.push(id.into());
+        }
+        for (_, write) in writes {
+            write.goaway(goaway.clone());
+        }
+        if !ids.is_empty() {
+            qpack.cancel_decode(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl<T: Transport> ArcH3Streams<T, Server> {
+    pub(crate) async fn accept_bi(&self) -> Result<BiStream<T>>
+    where
+        T: Clone,
+    {
+        loop {
+            let transport = {
+                let state = self.0.lock().unwrap();
+                state.as_ref().map_err(Clone::clone)?.quic_conn.clone()
+            };
+            let (id, (mut reader, mut writer)) = transport.accept_bi().await?;
+            if id.role() != !transport.role() || id.dir() != Dir::Bi {
+                return Err(
+                    ErrorCode::InternalError.connection("expected a peer bidirectional stream")
+                );
+            }
+
+            // Admitting the last possible ID would leave no representable GOAWAY.
+            let has_successor = VarInt::try_from(u64::from(id) + 4).is_ok();
+            let qpack = {
+                let mut state = self.0.lock().unwrap();
+                let streams = state.as_mut().map_err(|e| e.clone())?;
+                if has_successor && streams.goaway.is_none_or(|boundary| id < boundary) {
+                    return Ok(streams.register(id, reader, writer));
+                }
+                streams.qpack.clone()
+            };
+            let code = VarInt::from(ErrorCode::RequestRejected);
+            reader.stop(code);
+            writer.cancel(code);
+            qpack.cancel_decode(vec![id.into()])?;
+        }
+    }
+
+    /// The caller accounts for completed requests. Include any concurrent admissions.
+    pub(crate) fn goaway(&self, max_sid: StreamId) -> Result<StreamId> {
+        let mut state = self.0.lock().unwrap();
+        let streams = state.as_mut().map_err(|e| e.clone())?;
+        if let Some(boundary) = streams.goaway {
+            return Ok(boundary);
+        }
+        let highest = streams
+            .reads
+            .keys()
+            .chain(streams.writes.keys())
+            .copied()
+            .max();
+        let boundary = match highest {
+            Some(id) if id >= max_sid => {
+                let next = VarInt::try_from(u64::from(id) + 4)
+                    .map_err(|_| ErrorCode::IdError.connection("GOAWAY exceeds stream ID space"))?;
+                StreamId::from(next)
+            }
+            _ => max_sid,
+        };
+        streams.goaway = Some(boundary);
+        Ok(boundary)
+    }
+}
+
+fn rejected(sid_ge: StreamId) -> Error {
+    ErrorCode::RequestRejected.stream(format!("request rejected by GOAWAY({})", sid_ge))
 }

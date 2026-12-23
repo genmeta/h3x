@@ -4,23 +4,20 @@ pub(crate) mod connection;
 pub(crate) mod core;
 mod error;
 pub(crate) mod frame;
+pub mod polyfill;
 pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
-pub use core::{
-    head::ArcHeadReady,
-    request::{ReadRequest, WriteRequest},
-    response::{ReadResponse, WriteResponse},
-};
+pub use core::{Read, Write, head::ArcHeadReady, request::Request, response::Response};
 
 pub use connection::{H3Connection, Settings, UnreusableCallback};
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
+pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
-pub use qtransport::{Role, Transport};
-pub use stream::{read::H3ReadStream, write::H3WriteStream};
+pub use qtransport::{CancelStream, Role, StopSending, Transport};
 
 /// SETTINGS identifier for the peer's QPACK dynamic-table capacity, in bytes.
 pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY as u64;
@@ -37,6 +34,3 @@ pub const ALPN: &[u8] = b"h3";
 /// Shared body storage, also available under its original ArcWndBuf name.
 pub use core::wnd_buf::ArcWndBuf;
 pub use core::{trailers::Trailers, wnd_buf::ArcWndBuf as WndBuf};
-
-pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-pub type Body = http_body_util::combinators::UnsyncBoxBody<bytes::Bytes, BoxError>;

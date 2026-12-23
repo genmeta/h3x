@@ -283,12 +283,12 @@ impl ArcWndBuf {
         }
     }
 
-    pub(crate) fn cancel(&self, code: VarInt) {
-        self.error(
-            crate::ErrorCode::try_from(code.inner())
-                .unwrap_or(crate::ErrorCode::InternalError)
-                .stream("body cancelled"),
-        );
+    pub(crate) fn cancel(&self, code: VarInt) -> Error {
+        let error = crate::ErrorCode::try_from(code.inner())
+            .unwrap_or(crate::ErrorCode::InternalError)
+            .stream("body cancelled");
+        self.error(error.clone());
+        error
     }
 
     fn poll_io<T>(

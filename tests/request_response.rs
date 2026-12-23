@@ -23,7 +23,7 @@ async fn collect(body: Body) -> Bytes {
 async fn content_length_request_and_response() {
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
-        let (ws, rs) = server.accept_bi().await.unwrap();
+        let (rs, ws) = support::incoming(&server).await;
         let request = rs.read_request().await.unwrap();
         assert_eq!(request.method(), Method::POST);
         assert_eq!(request.uri().path(), "/echo");
@@ -34,7 +34,7 @@ async fn content_length_request_and_response() {
             .unwrap();
         ws.write_response(response, Method::POST).await.unwrap();
     });
-    let (ws, rs) = client.open_bi().await.unwrap();
+    let (ws, rs) = client.post("/echo").await.unwrap();
     let request = http::Request::builder()
         .method(Method::POST)
         .uri("https://example.com/echo")
@@ -51,23 +51,27 @@ async fn content_length_request_and_response() {
 #[tokio::test]
 async fn completed_request_write_keeps_response_read_open() {
     let (client, server) = connection_pair();
-    let (ws, rs) = client.open_bi().await.unwrap();
-    let (peer_ws, peer_rs) = server.accept_bi().await.unwrap();
+    let (ws, rs) = client.post("/").await.unwrap();
     let request = http::Request::builder()
         .uri("https://example.com/")
+        .method(Method::POST)
         .body(full(b"request complete"))
         .unwrap();
     ws.write_request(request).await.unwrap();
+    let (peer_rs, peer_ws) = support::incoming(&server).await;
     let request = peer_rs.read_request().await.unwrap();
     assert_eq!(collect(request.into_body()).await, "request complete");
-    let mut receiving = Box::pin(rs.read_response(Method::GET));
+    let mut receiving = Box::pin(rs.read_response(Method::POST));
     assert!(
         tokio::time::timeout(Duration::from_millis(20), &mut receiving)
             .await
             .is_err()
     );
     peer_ws
-        .write_response(http::Response::new(full(b"response complete")), Method::GET)
+        .write_response(
+            http::Response::new(full(b"response complete")),
+            Method::POST,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -90,7 +94,7 @@ async fn request_and_response_trailers_follow_streamed_data() {
     }
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
-        let (ws, rs) = server.accept_bi().await.unwrap();
+        let (rs, ws) = support::incoming(&server).await;
         let request = rs.read_request().await.unwrap();
         let received = request.into_body().collect().await.unwrap();
         assert_eq!(
@@ -107,7 +111,7 @@ async fn request_and_response_trailers_follow_streamed_data() {
             .await
             .unwrap();
     });
-    let (ws, rs) = client.open_bi().await.unwrap();
+    let (ws, rs) = client.post("/").await.unwrap();
     let request = http::Request::builder()
         .method(Method::POST)
         .uri("https://example.com/")
@@ -135,7 +139,7 @@ async fn websocket_over_extended_connect() {
     const SERVER: &[u8] = b"\x81\x02ok";
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
-        let (ws, rs) = server.accept_bi().await.unwrap();
+        let (rs, ws) = support::incoming(&server).await;
         let request = rs.read_request().await.unwrap();
         assert_eq!(request.method(), Method::CONNECT);
         assert_eq!(
@@ -151,7 +155,10 @@ async fn websocket_over_extended_connect() {
         ws.write_response(response, Method::CONNECT).await.unwrap();
         assert_eq!(collect(request.into_body()).await, CLIENT);
     });
-    let (ws, rs) = client.open_bi().await.unwrap();
+    let (ws, rs) = client
+        .request(Method::CONNECT, "https://example.com/chat")
+        .await
+        .unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let source = StreamBody::new(async_stream::stream! {
         released.await.unwrap();
@@ -177,8 +184,7 @@ async fn websocket_over_extended_connect() {
 async fn known_frame_after_trailers_is_rejected() {
     for suffix in [&b"\x00\x00"[..], &b"\x01\x02\x00\x00"[..]] {
         let (client, server) = connection_pair();
-        let (_unused_direction_1, rs) = client.open_bi().await.unwrap();
-        let (mut ws, _unused_direction_2) = server.accept_bi().await.unwrap();
+        let (mut ws, rs) = support::raw_response(&client, &server).await;
         ws.write_all(b"\x01\x03\x00\x00\xd9\x01\x02\x00\x00")
             .await
             .unwrap();
@@ -187,7 +193,7 @@ async fn known_frame_after_trailers_is_rejected() {
         let response = rs.read_response(Method::GET).await.unwrap();
         let error = response.into_body().collect().await.unwrap_err();
         assert!(
-            error.to_string().contains("frame received after trailers"),
+            error.downcast_ref::<h3x::Error>().unwrap().code == h3x::ErrorCode::FrameUnexpected,
             "{error}"
         );
     }
@@ -196,8 +202,7 @@ async fn known_frame_after_trailers_is_rejected() {
 #[tokio::test]
 async fn trailers_followed_by_fin_are_accepted() {
     let (client, server) = connection_pair();
-    let (_unused_direction_3, rs) = client.open_bi().await.unwrap();
-    let (mut ws, _unused_direction_4) = server.accept_bi().await.unwrap();
+    let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(b"\x01\x03\x00\x00\xd9\x01\x02\x00\x00")
         .await
         .unwrap();

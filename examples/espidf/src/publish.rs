@@ -6,7 +6,7 @@ use dquic::{
     ArcAddrBook, ArcConnection, Endpoint, QuicEndpoint, Scope,
     qdns::{EndpointAddr, Publish, PublishFuture},
 };
-use h3x::{ErrorCode, H3Connection, ReadResponse, WriteRequest};
+use h3x::{ErrorCode, H3Connection, ReadResponse, StopSending, WriteRequest};
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
 use qtls::SignatureScheme;
@@ -134,14 +134,15 @@ impl Session {
     async fn send(&self, request: Request<Full<Bytes>>) -> Result<Duration, Error> {
         #[cfg(target_os = "espidf")]
         crate::report_heap("DDNS connected");
-        let (writer, reader) = self.0.open_bi().await?;
+        let (writer, mut reader) = self.0.post(request.uri().clone()).await?;
         let upload = async {
             match writer.write_request(request).await {
                 Err(error) if error.code == ErrorCode::NoError => Ok(()),
                 result => result,
             }
         };
-        let (_, response) = tokio::try_join!(upload, reader.read_response(Method::POST))?;
+        let (_, response) = tokio::try_join!(upload, reader.clone().read_response(Method::POST))?;
+        reader.stop(ErrorCode::NoError.into());
         if response.status() != StatusCode::OK {
             return Err(format!("DDNS returned {}", response.status()).into());
         }

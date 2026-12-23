@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use dquic::{ArcConnection, ParameterId, QuicEndpoint, qbase::datagram::MAX_DATAGRAM_SIZE};
-use h3x::{ALPN, Body, ErrorCode, H3Connection, ReadRequest, Role, Settings, WriteResponse};
+use h3x::{ALPN, Body, ErrorCode, H3Connection, ReadRequest, Role, Settings, StopSending, WriteResponse};
 #[cfg(not(target_os = "espidf"))]
 use h3x::{ReadResponse, WriteRequest};
 #[cfg(not(target_os = "espidf"))]
@@ -72,17 +72,17 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
 #[cfg(not(target_os = "espidf"))]
 async fn request(connection: &Connection, authority: &str, method: Method, path: &str, body: &[u8]) -> Result<(StatusCode, Vec<u8>), Error> {
     let started = std::time::Instant::now();
-    let (writer, reader) = connection.open_bi().await?;
     let request =
         Request::builder().method(method.clone()).uri(format!("https://{authority}{path}"))
             .header(header::CONTENT_TYPE, "application/json").body(Full::new(Bytes::copy_from_slice(body)))?;
+    let (writer, mut reader) = connection.request(method.clone(), request.uri().clone()).await?;
     let writing = async {
         let result = writer.write_request(request).await;
-        eprintln!("HTTP3 timing: request acknowledged {:?}", started.elapsed());
+        eprintln!("HTTP3 timing: request submitted {:?}", started.elapsed());
         result
     };
     let reading = async {
-        let result = reader.read_response(method).await;
+        let result = reader.clone().read_response(method).await;
         eprintln!("HTTP3 timing: response headers {:?}", started.elapsed());
         result
     };
@@ -96,6 +96,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     while let Some(frame) = body.frame().await {
         if let Ok(data) = frame?.into_data() {
             if bytes.len() + data.len() > MAX_RESPONSE_BODY_SIZE {
+                reader.stop(ErrorCode::RequestCancelled.into());
                 return Err("HTTP/3 response exceeds 16 KiB".into());
             }
             bytes.extend_from_slice(&data);
@@ -141,25 +142,43 @@ where
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 handshake complete");
     let connection = http3_connection(native)?;
-    let result = async {
-        while let Ok(stream) = timeout(HTTP3_IDLE_TIMEOUT, connection.accept_bi()).await {
-            let (writer, reader) = stream?;
-            let finished = timeout(Duration::from_secs(12), async {
-                let request = reader.read_request().await?;
+    let (done, mut completed) = tokio::sync::mpsc::channel(1);
+    let listening = connection.listen(|mut reader, writer| {
+        let done = &done;
+        let handler = &handler;
+        async move {
+            let result = timeout(Duration::from_secs(12), async {
+                let request = reader.clone().read_request().await?;
                 let method = request.method().clone();
                 let response = handler(request).await?;
                 let finished = response.extensions().get::<CloseAfterResponse>().is_some();
                 writer.write_response(response, method).await?;
-                if finished {
-                    connection.clone().goaway().await?;
-                }
+                // A route may have replied without consuming the entire upload.
+                reader.stop(ErrorCode::NoError.into());
                 Ok::<bool, Error>(finished)
-            }).await??;
-            if finished {
-                break;
-            }
+            }).await.map_err(Error::from).and_then(|result| result);
+            let _ = done.send(result).await;
+            Ok(())
         }
-        Ok::<(), Error>(())
+    });
+    tokio::pin!(listening);
+    let result = async {
+        loop {
+            tokio::select! {
+                result = &mut listening => return result.map_err(Error::from),
+                result = timeout(HTTP3_IDLE_TIMEOUT, completed.recv()) => match result {
+                    Ok(Some(Ok(false))) => continue,
+                    Ok(Some(Ok(true))) => {
+                        connection.goaway().await?;
+                        // The last response may still be in the background writer.
+                        let _ = timeout(HTTP3_IDLE_TIMEOUT, &mut listening).await;
+                    }
+                    Ok(Some(Err(error))) => return Err(error),
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
     }.await;
     drop(connection.close(ErrorCode::NoError.into(), "HTTP/3 connection finished"));
     println!("HTTP3: connection finished {result:?}");

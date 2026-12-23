@@ -13,8 +13,25 @@ use crate::{
 };
 
 impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
+    // A closed transport may still have buffered bytes and FIN. Only interrupt
+    // a pending stream read, leaving writes to the body window alone.
+    async fn receive<R>(
+        &mut self,
+        qpack: &ArcQpack,
+        read: impl AsyncFnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        tokio::select! {
+            biased;
+            result = read(self) => result,
+            error = qpack.failed() => {
+                self.stop(error.code.into());
+                Err(error)
+            }
+        }
+    }
+
     async fn read_head(&mut self, qpack: &ArcQpack) -> Result<Vec<Field>> {
-        self.read_header_frame(qpack)
+        self.receive(qpack, async |stream| stream.read_header_frame(qpack).await)
             .await?
             .ok_or_else(|| ErrorCode::RequestIncomplete.stream("stream ended before final HEADERS"))
     }
@@ -28,8 +45,11 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     ) -> Result<()> {
         if allowed {
             loop {
-                match self.read_next_frame(qpack).await? {
-                    Some(NextFrame::Data(len)) => self.read_data(len, body).await?,
+                let frame = self
+                    .receive(qpack, async |stream| stream.read_next_frame(qpack).await)
+                    .await?;
+                match frame {
+                    Some(NextFrame::Data(len)) => self.read_data(qpack, len, body).await?,
                     Some(NextFrame::Trailer(fields)) => {
                         trailers.extend_fields(fields)?;
                         break;
@@ -39,11 +59,15 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             }
         }
         // Reject a second HEADERS before it can block on QPACK.
-        if let Some(ty) = self
-            .next_known_type()
-            .await
-            .map_err(Error::from_stream_io)?
-        {
+        let next = self
+            .receive(qpack, async |stream| {
+                stream
+                    .next_known_type()
+                    .await
+                    .map_err(Error::from_stream_io)
+            })
+            .await?;
+        if let Some(ty) = next {
             if !allowed && matches!(ty, FrameType::Data | FrameType::Headers) {
                 return Err(
                     ErrorCode::MessageError.stream("response cannot have a body or trailers")
@@ -54,21 +78,30 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         body.shutdown().await.map_err(Error::from_stream_io)
     }
 
-    async fn read_data(&mut self, len: usize, body: &ArcWndBuf) -> Result<()> {
-        let mut payload = self.take(len as u64);
+    async fn read_data(
+        &mut self,
+        qpack: &ArcQpack,
+        mut len: usize,
+        body: &ArcWndBuf,
+    ) -> Result<()> {
         let mut chunk = bytes::BytesMut::new();
-        while payload.limit() > 0 {
+        while len > 0 {
             if chunk.capacity() == 0 {
-                chunk.reserve((payload.limit() as usize).min(MAX_DATA_CHUNK));
+                chunk.reserve(len.min(MAX_DATA_CHUNK));
             }
-            if payload
-                .read_buf(&mut chunk)
-                .await
-                .map_err(Error::from_stream_io)?
-                == 0
-            {
+            let n = self
+                .receive(qpack, async |stream| {
+                    stream
+                        .take(len as u64)
+                        .read_buf(&mut chunk)
+                        .await
+                        .map_err(Error::from_stream_io)
+                })
+                .await?;
+            if n == 0 {
                 return Err(ErrorCode::FrameError.connection("truncated DATA payload"));
             }
+            len -= n;
             body.write_bytes(chunk.split().freeze())
                 .await
                 .map_err(Error::from_stream_io)?;
@@ -76,9 +109,13 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         Ok(())
     }
 
-    fn fail(&mut self, body: &ArcWndBuf, error: &Error) {
-        self.stop(error.code.into());
+    fn fail(&mut self, qpack: &ArcQpack, body: &ArcWndBuf, error: Error) -> Error {
+        let error = qpack.error().unwrap_or_else(|| {
+            self.stop(error.code.into());
+            error
+        });
         body.error(error.clone());
+        error
     }
 }
 
@@ -88,15 +125,16 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T>
             .read_head(&qpack)
             .await
             .and_then(Request::parse_head)
-            .inspect_err(|error| {
-                self.fail(&request.body, error);
-                request.head_ready().submit();
+            .map_err(|error| {
+                let error = self.fail(&qpack, &request.body, error);
+                request.head_ready().error(error.clone());
+                error
             })?;
         *request.head.lock() = head;
         request.head_ready().submit();
         self.read_body(&qpack, &mut request.body, &request.trailers, true)
             .await
-            .inspect_err(|error| self.fail(&request.body, error))
+            .map_err(|error| self.fail(&qpack, &request.body, error))
     }
 }
 
@@ -112,9 +150,10 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
                 .read_head(&qpack)
                 .await
                 .and_then(Response::parse_head)
-                .inspect_err(|error| {
-                    self.fail(&response.body, error);
-                    response.head_ready().submit();
+                .map_err(|error| {
+                    let error = self.fail(&qpack, &response.body, error);
+                    response.head_ready().error(error.clone());
+                    error
                 })?;
             if !head.status.is_informational() {
                 break head;
@@ -126,6 +165,6 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
         response.head_ready().submit();
         self.read_body(&qpack, &mut response.body, &response.trailers, allowed)
             .await
-            .inspect_err(|error| self.fail(&response.body, error))
+            .map_err(|error| self.fail(&qpack, &response.body, error))
     }
 }

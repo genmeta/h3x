@@ -189,6 +189,18 @@ struct ResponseTransport {
     reader: Arc<Mutex<Option<Reader>>>,
 }
 
+impl qtransport::GetStreamId for Writer {
+    fn stream_id(&self) -> StreamId {
+        StreamId::new(Role::Client, qbase::sid::Dir::Bi, 0)
+    }
+}
+
+impl qtransport::GetStreamId for Reader {
+    fn stream_id(&self) -> StreamId {
+        StreamId::new(Role::Client, qbase::sid::Dir::Bi, 0)
+    }
+}
+
 impl Transport for ResponseTransport {
     type StreamReader = Reader;
     type StreamWriter = Writer;
@@ -264,8 +276,8 @@ async fn terminate_after_first_response_chunk(
         },
     )
     .unwrap();
-    let (mut writer, reader) = connection.open_bi().await.unwrap();
-    let response = reader.read_response(http::Method::GET).await.unwrap();
+    let (mut writer, reader) = connection.post("/").await.unwrap();
+    let response = reader.read_response(http::Method::POST).await.unwrap();
     assert_eq!(response.status(), http::StatusCode::OK);
     let mut body = response.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();

@@ -7,6 +7,8 @@ use bytes::Bytes;
 use h3x::{Body, BoxError, ErrorCode, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
+use qtransport::{CancelStream, StopSending};
+use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 
 async fn bounded<T>(future: impl Future<Output = T>) -> T {
@@ -33,7 +35,7 @@ async fn empty_requests_preserve_headers_and_finish_before_the_response() {
     bounded(async {
         let (client, server) = support::connection_pair();
         let serving = tokio::spawn(async move {
-            let (writer, reader) = server.accept_bi().await.unwrap();
+            let (reader, writer) = support::incoming(&server).await;
             let request = reader.read_request().await.unwrap();
             assert_eq!(request.method(), http::Method::POST);
             assert_eq!(request.uri(), "https://example.com/empty");
@@ -58,7 +60,7 @@ async fn empty_requests_preserve_headers_and_finish_before_the_response() {
                 .await
                 .unwrap();
         });
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post("/").await.unwrap();
         let request = http::Request::builder()
             .method("POST")
             .uri("https://example.com/empty")
@@ -88,7 +90,7 @@ async fn axum_echo_streams_both_directions_with_trailers() {
                     http::Response::new(request.into_body())
                 }),
             );
-            let (writer, reader) = server.accept_bi().await.unwrap();
+            let (reader, writer) = support::incoming(&server).await;
             let request = reader.read_request().await.unwrap();
             assert!(request.extensions().get::<Arc<str>>().is_none());
             let method = request.method().clone();
@@ -104,7 +106,7 @@ async fn axum_echo_streams_both_directions_with_trailers() {
                 .await
                 .unwrap();
         });
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post("/").await.unwrap();
         let request = http::Request::builder()
             .method("POST")
             .uri("https://example.com/")
@@ -137,7 +139,7 @@ async fn response_headers_do_not_wait_for_source_eof() {
             yield Ok::<_, BoxError>(Frame::data(Bytes::from_static(b"late")));
         });
         let serving = tokio::spawn(async move {
-            let (writer, reader) = server.accept_bi().await.unwrap();
+            let (reader, writer) = support::incoming(&server).await;
             let request = reader.read_request().await.unwrap();
             writer
                 .write_response(
@@ -155,7 +157,7 @@ async fn response_headers_do_not_wait_for_source_eof() {
                 "late"
             );
         });
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post("/").await.unwrap();
         let request = http::Request::builder()
             .method("POST")
             .uri("https://example.com/")
@@ -175,42 +177,47 @@ async fn response_headers_do_not_wait_for_source_eof() {
 }
 
 #[tokio::test]
-async fn dropping_unpolled_write_futures_cancels_transport() {
+async fn explicitly_cancel_unpolled_write_futures() {
     bounded(async {
-        for response in [false, true] {
-            let (client, server) = support::connection_pair();
-            let (writer, reader) = client.open_bi().await.unwrap();
-            let (peer_writer, peer_reader) = server.accept_bi().await.unwrap();
-            if response {
-                drop(
-                    peer_writer
-                        .write_response(http::Response::new(Body::default()), http::Method::GET),
-                );
-                let error = reader.read_response(http::Method::GET).await.unwrap_err();
-                assert_eq!(error.code, ErrorCode::RequestCancelled);
-            } else {
-                drop(writer.write_request(http::Request::new(Body::default())));
-                let error = peer_reader.read_request().await.unwrap_err();
-                assert_eq!(error.code, ErrorCode::RequestCancelled);
-            }
-        }
+        let (client, server) = support::connection_pair();
+        let (mut writer, reader) = client.get("/").await.unwrap();
+        let upload = writer
+            .clone()
+            .write_request(http::Request::new(Body::default()));
+        writer.cancel(ErrorCode::RequestCancelled.into());
+        drop(upload);
+        assert_eq!(
+            reader.head_ready().await.unwrap_err().code,
+            ErrorCode::RequestCancelled
+        );
+
+        let (mut writer, reader) = client.get("/").await.unwrap();
+        writer.shutdown().await.unwrap();
+        let (_request, mut reply) = support::incoming(&server).await;
+        let download = reply
+            .clone()
+            .write_response(http::Response::new(Body::default()), http::Method::GET);
+        reply.cancel(ErrorCode::RequestCancelled.into());
+        drop(download);
+        let error = reader.read_response(http::Method::GET).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestCancelled);
     })
     .await;
 }
 
 #[tokio::test]
-async fn unpolled_incoming_drop_stops_large_upload_and_allows_response() {
+async fn explicit_stop_before_reading_ends_large_upload_and_allows_response() {
     bounded(async {
         let (client, server) = support::connection_pair();
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post("/").await.unwrap();
         let request = http::Request::builder()
+            .method(http::Method::POST)
             .uri("https://example.com/")
             .body(payload())
             .unwrap();
         let uploading = tokio::spawn(writer.write_request(request));
-        let (writer, request_reader) = server.accept_bi().await.unwrap();
-        let request = request_reader.read_request().await.unwrap();
-        drop(request);
+        let (mut request_reader, writer) = support::incoming(&server).await;
+        request_reader.stop(ErrorCode::NoError.into());
         writer
             .write_response(
                 http::Response::new(
@@ -218,11 +225,11 @@ async fn unpolled_incoming_drop_stops_large_upload_and_allows_response() {
                         .map_err(Into::into)
                         .boxed_unsync(),
                 ),
-                http::Method::GET,
+                http::Method::POST,
             )
             .await
             .unwrap();
-        let response = reader.read_response(http::Method::GET).await.unwrap();
+        let response = reader.read_response(http::Method::POST).await.unwrap();
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
             "declined"
@@ -237,13 +244,12 @@ async fn unpolled_incoming_drop_stops_large_upload_and_allows_response() {
 async fn producer_error_preserves_source_and_connection_remains_usable() {
     bounded(async {
         let (client, server) = support::connection_pair();
-        let (writer, reader) = client.open_bi().await.unwrap();
-        let (_peer_writer, peer_reader) = server.accept_bi().await.unwrap();
+        let (writer, reader) = client.post("/").await.unwrap();
         let failed = StreamBody::new(futures::stream::iter([Err::<Frame<Bytes>, _>(
             std::io::Error::other("producer failed"),
         )]));
         let error = writer
-            .write_request(http::Request::new(failed))
+            .write_request(http::Request::post("/").body(failed).unwrap())
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::RequestCancelled);
@@ -251,16 +257,19 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             std::error::Error::source(&error).unwrap().to_string(),
             "producer failed"
         );
-        assert!(peer_reader.read_request().await.is_err());
-        drop(reader);
+        assert_eq!(
+            reader.head_ready().await.unwrap_err().code,
+            ErrorCode::RequestCancelled
+        );
 
-        let (writer, _unused_direction_1) = client.open_bi().await.unwrap();
-        let (_unused_direction_2, reader) = server.accept_bi().await.unwrap();
+        let (writer, _unused_direction_1) = client.post("/").await.unwrap();
         let request = http::Request::builder()
+            .method(http::Method::POST)
             .uri("https://example.com/")
             .body(Full::new(Bytes::from_static(b"healthy")))
             .unwrap();
         writer.write_request(request).await.unwrap();
+        let (reader, _reply) = support::incoming(&server).await;
         let request = reader.read_request().await.unwrap();
         assert_eq!(
             request.into_body().collect().await.unwrap().to_bytes(),
@@ -279,8 +288,9 @@ async fn no_content_responses_never_poll_source() {
             (http::Method::GET, http::StatusCode::NOT_MODIFIED),
         ] {
             let (client, server) = support::connection_pair();
-            let (_writer, reader) = client.open_bi().await.unwrap();
-            let (writer, _reader) = server.accept_bi().await.unwrap();
+            let (mut req, reader) = client.request(method.clone(), "/").await.unwrap();
+            req.shutdown().await.unwrap();
+            let (_reader, writer) = support::incoming(&server).await;
             let (dropped, observed) = tokio::sync::oneshot::channel();
             let guard = scopeguard::guard(dropped, |tx| {
                 let _ = tx.send(());
@@ -321,13 +331,17 @@ async fn no_content_responses_never_poll_source() {
 async fn data_after_trailers_fails_locally() {
     bounded(async {
         let (client, _server) = support::connection_pair();
-        let (writer, _reader) = client.open_bi().await.unwrap();
+        let (writer, _reader) = client.post("/").await.unwrap();
         let frames = futures::stream::iter([
             Ok::<_, BoxError>(Frame::trailers(http::HeaderMap::new())),
             Ok(Frame::data(Bytes::from_static(b"invalid"))),
         ]);
         let error = writer
-            .write_request(http::Request::new(StreamBody::new(frames)))
+            .write_request(
+                http::Request::post("/")
+                    .body(StreamBody::new(frames))
+                    .unwrap(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::MessageError);

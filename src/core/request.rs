@@ -1,5 +1,4 @@
 use std::{
-    future::Future,
     io,
     marker::PhantomData,
     pin::Pin,
@@ -16,9 +15,13 @@ use super::{
     head::{ArcHead, ArcHeadReady},
     trailers::Trailers,
 };
-use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, ErrorCode, Result, qpack::Field};
 
 /// An HTTP request and its shared streaming body.
+///
+/// Finish a write with `shutdown().await` or explicitly call [`CancelStream::cancel`].
+/// Read to EOF or explicitly call [`StopSending::stop`]. Dropping a request
+/// leaves its background task running.
 #[derive(Debug)]
 pub struct Request<IO> {
     stream_id: StreamId,
@@ -104,10 +107,6 @@ impl<IO> Request<IO> {
     }
 
     /// Read pseudo-headers and regular fields under the same lock.
-    pub(crate) fn fields(&self) -> Vec<Field> {
-        self.method_and_fields().1
-    }
-
     pub(crate) fn method_and_fields(&self) -> (Method, Vec<Field>) {
         let head = self.head.lock();
         let pseudo: [(&[u8], Option<&str>); 5] = [
@@ -168,7 +167,7 @@ impl Request<Write> {
         Self::from_parts(stream_id, head, body)
     }
 
-    fn normalize_websocket_scheme(head: &mut http::request::Parts) {
+    pub(crate) fn normalize_websocket_scheme(head: &mut http::request::Parts) {
         if head.method != Method::CONNECT
             || head.extensions.get::<Arc<str>>().map(AsRef::as_ref) != Some("websocket")
         {
@@ -192,7 +191,7 @@ impl Request<Write> {
         head.uri = uri.build().expect("existing URI components remain valid");
     }
 
-    fn update_target(&mut self, update: impl FnOnce(&mut http::request::Parts)) -> &mut Self {
+    fn head_then(&mut self, update: impl FnOnce(&mut http::request::Parts)) -> &mut Self {
         let mut head = self.head.lock();
         update(&mut head);
         Self::normalize_websocket_scheme(&mut head);
@@ -201,15 +200,15 @@ impl Request<Write> {
     }
 
     pub fn set_method(&mut self, method: Method) -> &mut Self {
-        self.update_target(|head| head.method = method)
+        self.head_then(|head| head.method = method)
     }
 
     pub fn set_uri(&mut self, uri: Uri) -> &mut Self {
-        self.update_target(|head| head.uri = uri)
+        self.head_then(|head| head.uri = uri)
     }
 
     pub fn set_protocol(&mut self, protocol: &str) -> &mut Self {
-        self.update_target(|head| {
+        self.head_then(|head| {
             head.extensions.insert(Arc::<str>::from(protocol));
         })
     }
@@ -242,14 +241,6 @@ impl Request<Write> {
 }
 
 impl Request<Read> {
-    pub(crate) fn from_fields(
-        stream_id: StreamId,
-        fields: Vec<Field>,
-        body: ArcWndBuf,
-    ) -> Result<Self> {
-        Ok(Self::from_parts(stream_id, Self::parse_head(fields)?, body))
-    }
-
     pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::request::Parts> {
         let mut method = None;
         let mut scheme = None;
@@ -385,24 +376,12 @@ impl AsyncWrite for Request<Write> {
 
 impl StopSending for Request<Read> {
     fn stop(&mut self, error_code: VarInt) {
-        self.body.stop(error_code);
+        self.head_ready.error(self.body.cancel(error_code));
     }
 }
 
 impl CancelStream for Request<Write> {
     fn cancel(&mut self, error_code: VarInt) {
-        self.body.cancel(error_code);
-        self.head_ready.submit();
+        self.head_ready.error(self.body.cancel(error_code));
     }
-}
-
-pub trait ReadRequest: Sized + Send {
-    fn read_request(self) -> impl Future<Output = Result<http::Request<Body>>> + Send;
-}
-
-/// Send a request with any `http_body::Body<Data = Bytes>` or a shared body window.
-/// `http_body_util::Empty<Bytes>` sends headers and finishes the write direction.
-/// Standard bodies are consumed directly, including bodies that are not `Unpin`.
-pub trait WriteRequest<B = Body>: Sized + Send {
-    fn write_request(self, request: http::Request<B>) -> impl Future<Output = Result<()>> + Send;
 }

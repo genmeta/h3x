@@ -26,8 +26,8 @@ fn connection_error<T: Transport>(connection: &H3Connection<T>) -> Option<crate:
     if let Some(error) = connection.qpack.error() {
         return Some(error);
     }
-    if !connection.bi_streams.can_open_bi() {
-        Some(ErrorCode::RequestRejected.connection("connection is draining"))
+    if connection.on_unreusable.lock().unwrap().is_none() {
+        Some(ErrorCode::RequestRejected.connection("connection is no longer reusable"))
     } else {
         None
     }

@@ -29,7 +29,7 @@ async fn writes_settings_and_goaway_and_maps_closed_writer() {
         .unwrap();
     control
         .stream
-        .obtain(Arc::new(tokio::sync::Mutex::new(tokio::io::sink())));
+        .send_replace(Some(Arc::new(tokio::sync::Mutex::new(tokio::io::sink()))));
     control
         .write_goaway(StreamId::from(vi(4)), |error| error)
         .await

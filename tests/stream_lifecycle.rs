@@ -2,15 +2,16 @@ mod support;
 
 use std::time::Duration;
 
-use h3x::{ErrorCode, ReadResponse};
-use qtransport::{CancelStream, GetStreamId, StopSending, VarInt};
+use h3x::{Error, ErrorCode, Transport};
+use qtransport::{CancelStream, GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn both_halves_keep_the_transport_stream_id_after_shutdown_and_stop() {
     let (client, server) = support::connection_pair();
-    let (mut writer, mut reader) = server.open_bi().await.unwrap();
-    let (peer_writer, peer_reader) = client.accept_bi().await.unwrap();
+    let (mut writer, mut reader) = server.post("/").await.unwrap();
+    writer.flush().await.unwrap();
+    let (peer_reader, peer_writer) = support::incoming(&client).await;
     let id = qtransport::StreamId::new(h3x::Role::Server, qbase::sid::Dir::Bi, 0);
     assert_eq!(GetStreamId::stream_id(&peer_writer), id);
     assert_eq!(GetStreamId::stream_id(&peer_reader), id);
@@ -37,160 +38,208 @@ async fn peer_goaway_evicts_connection_and_preserves_incoming_streams() {
         },
     );
     assert!(pool.insert(1, server.clone()).is_ok());
-    let (mut writer, _reader) = client.open_bi().await.unwrap();
-    let client_drain = tokio::spawn(client.goaway());
+    client.goaway().await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), removal.wait_for(|removed| *removed))
         .await
         .unwrap()
         .unwrap();
     assert!(!pool.remove(&1));
     assert_eq!(
-        server.open_bi().await.err().unwrap().code,
+        server.get("/").await.unwrap_err().code,
         ErrorCode::RequestRejected
     );
     tokio::time::timeout(Duration::from_secs(1), async {
+        let (mut writer, _reader) = client.post("/").await.unwrap();
         writer.write_all(b"still usable").await.unwrap();
-        let (_writer, mut reader) = server.accept_bi().await.unwrap();
+        let (mut reader, _writer) = support::incoming(&server).await;
         let mut bytes = [0; 12];
         reader.read_exact(&mut bytes).await.unwrap();
         assert_eq!(&bytes, b"still usable");
     })
     .await
     .unwrap();
-    client_drain.abort();
 }
 
 #[tokio::test]
-async fn drain_waits_for_read_after_write_shutdown() {
+async fn goaway_preserves_admitted_requests_without_waiting_for_them() {
     let (client, server) = support::connection_pair();
-    let (mut cw, mut cr) = client.open_bi().await.unwrap();
-    let (mut sw, mut sr) = server.accept_bi().await.unwrap();
-    cw.shutdown().await.unwrap();
-    assert_eq!(sr.read(&mut [0]).await.unwrap(), 0);
-    let mut drain = tokio::spawn(client.goaway());
-    let peer_drain = tokio::spawn(server.goaway());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), &mut drain)
-            .await
-            .is_err()
-    );
-    sw.write_all(b"response").await.unwrap();
-    sw.shutdown().await.unwrap();
-    let mut body = Vec::new();
-    cr.read_to_end(&mut body).await.unwrap();
-    assert_eq!(body, b"response");
-    tokio::time::timeout(Duration::from_secs(1), drain)
+    let (mut req, mut resp) = client.post("/").await.unwrap();
+    req.shutdown().await.unwrap();
+    let (mut incoming, mut reply) = support::incoming(&server).await;
+    assert_eq!(incoming.read(&mut [0]).await.unwrap(), 0);
+    tokio::time::timeout(Duration::from_secs(1), server.goaway())
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), peer_drain)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    reply.write_all(b"response").await.unwrap();
+    reply.shutdown().await.unwrap();
+    let mut data = Vec::new();
+    resp.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, b"response");
 }
 
 #[tokio::test]
-async fn read_cancel_also_cancels_write_and_completes_drain() {
-    let (client, server) = support::connection_pair();
-    let (_cw, mut cr) = client.open_bi().await.unwrap();
-    let (sw, sr) = server.accept_bi().await.unwrap();
-    cr.stop(VarInt::from_u32(0));
-    let drain = tokio::spawn(client.goaway());
-    let peer_drain = tokio::spawn(server.goaway());
-    drop((sw, sr));
-    tokio::time::timeout(Duration::from_secs(1), drain)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), peer_drain)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
-async fn no_error_stop_allows_an_early_response() {
-    let (client, server) = support::connection_pair();
-    let (_cw, mut cr) = client.open_bi().await.unwrap();
-    let (mut sw, mut sr) = server.accept_bi().await.unwrap();
-
-    sr.stop(ErrorCode::NoError.into());
-    sw.write_all(b"early response").await.unwrap();
-    sw.shutdown().await.unwrap();
-
-    let mut response = Vec::new();
-    cr.read_to_end(&mut response).await.unwrap();
-    assert_eq!(response, b"early response");
-}
-
-#[tokio::test]
-async fn no_error_cancel_allows_reading_the_response() {
-    let (client, server) = support::connection_pair();
-    let (cw, mut cr) = client.open_bi().await.unwrap();
-    let (mut sw, _sr) = server.accept_bi().await.unwrap();
-
-    (&cw).cancel(ErrorCode::NoError.into());
-    sw.write_all(b"response after upload cancellation")
-        .await
-        .unwrap();
-    sw.shutdown().await.unwrap();
-
-    let mut response = Vec::new();
-    cr.read_to_end(&mut response).await.unwrap();
-    assert_eq!(response, b"response after upload cancellation");
-}
-
-#[tokio::test]
-async fn dropping_both_directions_wakes_drain() {
-    let (client, server) = support::connection_pair();
-    let local = client.open_bi().await.unwrap();
-    let peer = server.accept_bi().await.unwrap();
-    let mut drain = tokio::spawn(client.goaway());
-    let peer_drain = tokio::spawn(server.goaway());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), &mut drain)
-            .await
-            .is_err()
-    );
-    drop((local, peer));
-    tokio::time::timeout(Duration::from_secs(1), drain)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), peer_drain)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
-async fn cancelling_response_headers_after_no_error_upload_stop_still_stops_peer_writer() {
-    for poll_before_drop in [false, true] {
+async fn peer_goaway_interrupts_unsubmitted_messages() {
+    tokio::time::timeout(Duration::from_secs(2), async {
         let (client, server) = support::connection_pair();
-        let (mut request_writer, response_reader) = client.open_bi().await.unwrap();
-        let (mut response_writer, mut request_reader) = server.accept_bi().await.unwrap();
-        request_reader.stop(ErrorCode::NoError.into());
-        let error = request_writer.write_all(b"upload").await.unwrap_err();
-        assert_eq!(h3x::Error::from(error).code, ErrorCode::NoError);
+        let (mut request, response) = client.post("/").await.unwrap();
+        server.goaway().await.unwrap();
+        assert_eq!(
+            response.head_ready().await.unwrap_err().code,
+            ErrorCode::RequestRejected
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(
+            Error::from_stream_io(request.write_all(b"late").await.unwrap_err()).code,
+            ErrorCode::RequestRejected
+        );
+    })
+    .await
+    .unwrap();
+}
 
-        let mut reading = Box::pin(response_reader.read_response(http::Method::POST));
-        if poll_before_drop {
-            std::future::poll_fn(|cx| {
-                assert!(reading.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+#[tokio::test]
+async fn cancelling_one_direction_interrupts_the_other_before_headers() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for stop_read in [false, true] {
+            let (client, server) = support::connection_pair();
+            let (mut req, mut resp) = client.post("/").await.unwrap();
+            let (_, (mut peer_read, mut peer_write)) =
+                server.quic_connection().accept_bi().await.unwrap();
+            let code = ErrorCode::RequestCancelled;
+            if stop_read {
+                resp.stop(code.into());
+                assert_eq!(
+                    Error::from_stream_io(peer_read.read_u8().await.unwrap_err()).code,
+                    code
+                );
+                assert_eq!(
+                    Error::from_stream_io(req.write_u8(1).await.unwrap_err()).code,
+                    code
+                );
+            } else {
+                req.cancel(code.into());
+                assert_eq!(resp.head_ready().await.unwrap_err().code, code);
+                assert_eq!(
+                    Error::from_stream_io(peer_write.write_u8(1).await.unwrap_err()).code,
+                    code
+                );
+            }
         }
-        drop(reading);
-        let error = response_writer.write_all(b"headers").await.unwrap_err();
-        assert_eq!(h3x::Error::from(error).code, ErrorCode::RequestCancelled);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reset_during_response_headers_cancels_a_writer_waiting_for_the_application() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut req, resp) = client.post("/").await.unwrap();
+        let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
+        write.cancel(ErrorCode::RequestRejected.into());
+        let error = resp.head_ready().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestRejected);
+        assert_eq!(
+            Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
+            error.code
+        );
+        assert_eq!(
+            Error::from_stream_io(req.write_u8(1).await.unwrap_err()),
+            error
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn write_failure_stops_read_and_wakes_the_response_head() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut req, resp) = client.post("/").await.unwrap();
+        let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
+        read.stop(ErrorCode::RequestRejected.into());
+        req.flush().await.unwrap();
+        assert_eq!(
+            resp.head_ready().await.unwrap_err().code,
+            ErrorCode::RequestRejected
+        );
+        assert_eq!(
+            Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
+            ErrorCode::RequestRejected
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_response_submission_resets_the_peer_and_stops_the_upload() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut request, response) = client.post("/").await.unwrap();
+        request.flush().await.unwrap();
+        let (mut incoming, reply) = support::incoming(&server).await;
+        let code = ErrorCode::RequestRejected;
+        reply.head_ready().error(code.stream("response rejected"));
+        assert_eq!(response.head_ready().await.unwrap_err().code, code);
+        assert_eq!(
+            Error::from_stream_io(incoming.read_u8().await.unwrap_err()).code,
+            code
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn no_error_stop_or_cancel_allows_an_early_response() {
+    for stop_read in [true, false] {
+        let (client, server) = support::connection_pair();
+        let (mut req, mut resp) = client.post("/").await.unwrap();
+        req.flush().await.unwrap();
+        let (mut input, mut output) = support::incoming(&server).await;
+        if stop_read {
+            input.stop(ErrorCode::NoError.into());
+        } else {
+            req.cancel(ErrorCode::NoError.into());
+        }
+        output.write_all(b"early response").await.unwrap();
+        output.shutdown().await.unwrap();
+        let mut data = Vec::new();
+        resp.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, b"early response");
     }
+}
+
+#[tokio::test]
+async fn dropping_a_message_does_not_cancel_the_pair() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (request, mut response) = client.post("/").await.unwrap();
+        let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
+        drop(request);
+        tokio::task::yield_now().await;
+        assert!(futures::poll!(std::pin::pin!(read.read_u8())).is_pending());
+        response.stop(ErrorCode::RequestCancelled.into());
+        assert_eq!(
+            Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
+            ErrorCode::RequestCancelled
+        );
+        assert_eq!(
+            Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
+            ErrorCode::RequestCancelled
+        );
+
+        let (mut request, response) = client.post("/").await.unwrap();
+        let (_, (mut read, _write)) = server.quic_connection().accept_bi().await.unwrap();
+        drop(response);
+        request.shutdown().await.unwrap();
+        assert_eq!(read.read_u8().await.unwrap(), 1); // HEADERS
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -214,12 +263,12 @@ async fn pools_can_reuse_different_connections_to_the_same_peer() {
     assert!(b.insert(1, b_accepted.clone()).is_ok());
 
     tokio::time::timeout(Duration::from_secs(1), async {
-        let (mut a_writer, _a_reader) = a.get(&1).await.unwrap().open_bi().await.unwrap();
-        let (mut b_writer, _b_reader) = b.get(&1).await.unwrap().open_bi().await.unwrap();
+        let (mut a_writer, _a_reader) = a.get(&1).await.unwrap().post("/").await.unwrap();
+        let (mut b_writer, _b_reader) = b.get(&1).await.unwrap().post("/").await.unwrap();
         a_writer.write_all(b"from a").await.unwrap();
         b_writer.write_all(b"from b").await.unwrap();
-        let (_writer, mut b_reader) = b_accepted.accept_bi().await.unwrap();
-        let (_writer, mut a_reader) = a_accepted.accept_bi().await.unwrap();
+        let (mut b_reader, _b_response) = support::incoming(&b_accepted).await;
+        let (mut a_reader, _a_response) = support::incoming(&a_accepted).await;
         let mut bytes = [0; 6];
         b_reader.read_exact(&mut bytes).await.unwrap();
         assert_eq!(&bytes, b"from a");

@@ -28,7 +28,11 @@ fn stream_id() -> StreamId {
 }
 
 fn parse(values: &[(&'static str, &'static str)]) -> Result<Request<Read>> {
-    Request::from_fields(stream_id(), fields(values), ArcWndBuf::new(1))
+    Ok(Request::from_parts(
+        stream_id(),
+        Request::parse_head(fields(values))?,
+        ArcWndBuf::new(1),
+    ))
 }
 
 #[test]
@@ -178,8 +182,11 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
     assert_eq!(response.clone().stream_id(), id);
 
     let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
-    let mut response =
-        Response::from_fields(id, fields(&[(":status", "200")]), ArcWndBuf::new(1)).unwrap();
+    let mut response = Response::<Read>::from_parts(
+        id,
+        Response::parse_head(fields(&[(":status", "200")])).unwrap(),
+        ArcWndBuf::new(1),
+    );
     request.cancel(ErrorCode::RequestCancelled.into());
     response.stop(ErrorCode::RequestCancelled.into());
     assert_eq!(request.clone().stream_id(), id);
@@ -202,7 +209,7 @@ fn request_clone_encodes_changes_made_after_cloning() {
     assert_eq!(writer.path(), "/chat?room=1");
     assert_eq!(writer.headers().get_all(header::ACCEPT).iter().count(), 2);
     assert_eq!(
-        writer.fields(),
+        writer.method_and_fields().1,
         fields(&[
             (":method", "CONNECT"),
             (":scheme", "https"),
@@ -238,7 +245,7 @@ fn response_clone_observes_status_and_sensitive_headers() {
     expected[1].never_index = true;
     assert_eq!(writer.status(), StatusCode::CREATED);
     assert!(writer.headers()[header::SET_COOKIE].is_sensitive());
-    assert_eq!(writer.fields(), expected);
+    assert_eq!(writer.status_and_fields().1, expected);
     let (head, _) = writer.into_parts();
     response.set_status(StatusCode::OK);
     assert_eq!(head.status, StatusCode::CREATED);
@@ -287,4 +294,16 @@ async fn flush_and_shutdown_submit_heads_without_body_data() {
             response.write_all(b"y").await.unwrap();
         }
     }
+}
+
+#[tokio::test]
+async fn cancelling_an_unsubmitted_message_fails_its_head_waiter() {
+    let id = stream_id();
+    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
+    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
+    let code = ErrorCode::RequestCancelled;
+    request.cancel(code.into());
+    response.cancel(code.into());
+    assert_eq!(request.head_ready().await.unwrap_err().code, code);
+    assert_eq!(response.head_ready().await.unwrap_err().code, code);
 }
