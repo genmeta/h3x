@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::FutureExt;
 use http::{HeaderValue, Method, StatusCode, header};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
+use tokio::io::AsyncWriteExt;
 
 use crate::{
     ArcWndBuf, ErrorCode, Result,
@@ -241,4 +243,48 @@ fn response_clone_observes_status_and_sensitive_headers() {
     response.set_status(StatusCode::OK);
     assert_eq!(head.status, StatusCode::CREATED);
     assert!(head.headers[header::SET_COOKIE].is_sensitive());
+}
+
+#[tokio::test]
+async fn head_ready_precedes_body_backpressure_and_is_shared_by_clones() {
+    let mut request_body = ArcWndBuf::new(1);
+    let mut response_body = ArcWndBuf::new(1);
+    request_body.write_all(b"a").await.unwrap();
+    response_body.write_all(b"b").await.unwrap();
+    let mut request = Request::from_http(stream_id(), http::Request::new(request_body));
+    let mut response = Response::from_http(stream_id(), http::Response::new(response_body));
+    let mut request_ready = request.clone().head_ready();
+    let mut response_ready = response.clone().head_ready();
+
+    assert_eq!(request.write(b"").await.unwrap(), 0);
+    assert_eq!(response.write(b"").await.unwrap(), 0);
+    assert!(futures::poll!(&mut request_ready).is_pending());
+    assert!(futures::poll!(&mut response_ready).is_pending());
+
+    assert!(request.write(b"x").now_or_never().is_none());
+    assert!(futures::poll!(&mut request_ready).is_ready());
+    assert!(futures::poll!(&mut response_ready).is_pending());
+    assert!(response.write(b"y").now_or_never().is_none());
+    assert!(futures::poll!(&mut response_ready).is_ready());
+}
+
+#[tokio::test]
+async fn flush_and_shutdown_submit_heads_without_body_data() {
+    for shutdown in [false, true] {
+        let mut request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
+        let mut response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
+        if shutdown {
+            request.shutdown().await.unwrap();
+            response.shutdown().await.unwrap();
+        } else {
+            request.flush().await.unwrap();
+            response.flush().await.unwrap();
+        }
+        assert!(request.head_ready().now_or_never().is_some());
+        assert!(response.head_ready().now_or_never().is_some());
+        if !shutdown {
+            request.write_all(b"x").await.unwrap();
+            response.write_all(b"y").await.unwrap();
+        }
+    }
 }

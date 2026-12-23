@@ -35,8 +35,8 @@ struct HeadReady {
     waker: Option<Waker>,
 }
 
-/// The header phase has completed, successfully or with an error.
-/// One task may wait at a time. After publication all polls complete immediately.
+/// Shared notification that a message head was submitted.
+/// One task may wait at a time. A ready poll consumes the notification.
 #[derive(Clone, Debug, Default)]
 pub struct ArcHeadReady(Arc<Mutex<HeadReady>>);
 

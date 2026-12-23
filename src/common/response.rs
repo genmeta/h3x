@@ -10,7 +10,11 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::{Read, Write, head::ArcHead, trailers::Trailers};
+use super::{
+    Read, Write,
+    head::{ArcHead, ArcHeadReady},
+    trailers::Trailers,
+};
 use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 
 /// An HTTP response and its shared streaming body.
@@ -18,6 +22,7 @@ use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 pub struct Response<IO> {
     stream_id: StreamId,
     pub(crate) head: ArcHead<http::response::Parts>,
+    head_ready: ArcHeadReady,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -40,10 +45,16 @@ impl<IO> Response<IO> {
         Self {
             stream_id,
             head: ArcHead::new(head),
+            head_ready: ArcHeadReady::default(),
             body,
             trailers,
             _io: PhantomData,
         }
+    }
+
+    /// Wait for this response's head to be submitted.
+    pub fn head_ready(&self) -> ArcHeadReady {
+        self.head_ready.clone()
     }
 
     /// Split this response into its metadata and shared streaming body.
@@ -91,6 +102,7 @@ impl Clone for Response<Write> {
         Self {
             stream_id: self.stream_id,
             head: self.head.clone(),
+            head_ready: self.head_ready.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
             _io: PhantomData,
@@ -208,14 +220,19 @@ impl AsyncWrite for Response<Write> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if !buf.is_empty() {
+            self.head_ready.submit();
+        }
         Pin::new(&mut self.body).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.head_ready.submit();
         Pin::new(&mut self.body).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.head_ready.submit();
         Pin::new(&mut self.body).poll_shutdown(cx)
     }
 }
