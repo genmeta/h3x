@@ -37,7 +37,7 @@ impl TryFrom<VarInt> for StreamType {
     type Error = VarInt;
 
     fn try_from(ty: VarInt) -> std::result::Result<Self, Self::Error> {
-        match ty.into_u64() {
+        match ty.inner() {
             0 => Ok(Self::Control),
             1 => Ok(Self::Push),
             2 => Ok(Self::QpackEncoder),
@@ -57,7 +57,7 @@ pub(crate) async fn be_stream_type<R: AsyncRead + StopSending + Unpin + ?Sized>(
         Ok(Some(ty)) => match StreamType::try_from(ty) {
             Ok(ty) => Ok(Some(ty)),
             Err(_) => {
-                recv.stop(ErrorCode::StreamCreationError.as_u64());
+                recv.stop(ErrorCode::StreamCreationError.into());
                 Ok(None)
             }
         },
@@ -98,7 +98,7 @@ pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Con
         .ok_or_else(|| {
             ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
         })?;
-    let known = match ty.into_u64() {
+    let known = match ty.inner() {
         4 => Some(FrameType::Settings),
         3 => Some(FrameType::CancelPush),
         7 => Some(FrameType::Goaway),
@@ -119,10 +119,10 @@ pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Con
     let Some(known) = known else {
         return Ok(Control::Unknown { ty, length });
     };
-    if length.into_u64() > frame::MAX_BUFFERED_FRAME_PAYLOAD as u64 {
+    if length.inner() > frame::MAX_BUFFERED_FRAME_PAYLOAD as u64 {
         return Err(ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded"));
     }
-    let mut payload = vec![0; length.into_u64() as usize];
+    let mut payload = vec![0; length.inner() as usize];
     recv.read_exact(&mut payload)
         .await
         .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?;

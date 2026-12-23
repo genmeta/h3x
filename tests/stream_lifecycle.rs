@@ -3,8 +3,22 @@ mod support;
 use std::time::Duration;
 
 use h3x::{ErrorCode, ReadResponse};
-use qtransport::{CancelStream, StopSending};
+use qtransport::{CancelStream, GetStreamId, StopSending, VarInt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[tokio::test]
+async fn both_halves_keep_the_transport_stream_id_after_shutdown_and_stop() {
+    let (client, server) = support::connection_pair();
+    let (mut writer, mut reader) = server.open_bi().await.unwrap();
+    let (peer_writer, peer_reader) = client.accept_bi().await.unwrap();
+    let id = qtransport::StreamId::new(h3x::Role::Server, qbase::sid::Dir::Bi, 0);
+    assert_eq!(GetStreamId::stream_id(&peer_writer), id);
+    assert_eq!(GetStreamId::stream_id(&peer_reader), id);
+    writer.shutdown().await.unwrap();
+    reader.stop(ErrorCode::RequestCancelled.into());
+    assert_eq!(GetStreamId::stream_id(&writer), id);
+    assert_eq!(GetStreamId::stream_id(&reader), id);
+}
 
 #[tokio::test]
 async fn peer_goaway_evicts_connection_and_preserves_incoming_streams() {
@@ -82,7 +96,7 @@ async fn read_cancel_also_cancels_write_and_completes_drain() {
     let (client, server) = support::connection_pair();
     let (_cw, mut cr) = client.open_bi().await.unwrap();
     let (sw, sr) = server.accept_bi().await.unwrap();
-    cr.stop(0);
+    cr.stop(VarInt::from_u32(0));
     let drain = tokio::spawn(client.goaway());
     let peer_drain = tokio::spawn(server.goaway());
     drop((sw, sr));
@@ -104,7 +118,7 @@ async fn no_error_stop_allows_an_early_response() {
     let (_cw, mut cr) = client.open_bi().await.unwrap();
     let (mut sw, mut sr) = server.accept_bi().await.unwrap();
 
-    sr.stop(ErrorCode::NoError.as_u64());
+    sr.stop(ErrorCode::NoError.into());
     sw.write_all(b"early response").await.unwrap();
     sw.shutdown().await.unwrap();
 
@@ -119,7 +133,7 @@ async fn no_error_cancel_allows_reading_the_response() {
     let (cw, mut cr) = client.open_bi().await.unwrap();
     let (mut sw, _sr) = server.accept_bi().await.unwrap();
 
-    (&cw).cancel(ErrorCode::NoError.as_u64());
+    (&cw).cancel(ErrorCode::NoError.into());
     sw.write_all(b"response after upload cancellation")
         .await
         .unwrap();
@@ -161,7 +175,7 @@ async fn cancelling_response_headers_after_no_error_upload_stop_still_stops_peer
         let (client, server) = support::connection_pair();
         let (mut request_writer, response_reader) = client.open_bi().await.unwrap();
         let (mut response_writer, mut request_reader) = server.accept_bi().await.unwrap();
-        request_reader.stop(ErrorCode::NoError.as_u64());
+        request_reader.stop(ErrorCode::NoError.into());
         let error = request_writer.write_all(b"upload").await.unwrap_err();
         assert_eq!(h3x::Error::from(error).code, ErrorCode::NoError);
 

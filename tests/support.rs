@@ -128,14 +128,14 @@ impl AsyncWrite for Stream {
 }
 
 impl StopSending for Stream {
-    fn stop(&mut self, code: u64) {
-        self.recv.fail(code, "peer stopped the stream");
+    fn stop(&mut self, code: VarInt) {
+        self.recv.fail(code.inner(), "peer stopped the stream");
     }
 }
 
 impl CancelStream for Stream {
-    fn cancel(&mut self, code: u64) {
-        self.send.fail(code, "peer reset the stream");
+    fn cancel(&mut self, code: VarInt) {
+        self.send.fail(code.inner(), "peer reset the stream");
     }
 }
 

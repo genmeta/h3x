@@ -1,5 +1,5 @@
 use h3x::{ArcWndBuf, Error, ErrorCode};
-use qtransport::{CancelStream, StopSending};
+use qtransport::{CancelStream, StopSending, VarInt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
@@ -15,7 +15,11 @@ fn error_code_conversion() {
 #[tokio::test]
 async fn cancellation_affects_all_clones_and_preserves_first_error() {
     for mode in 0..4 {
-        for code in [ErrorCode::RequestCancelled.as_u64(), 0xdead] {
+        for code in [
+            ErrorCode::RequestCancelled.into(),
+            VarInt::from_u32(0xdead),
+            VarInt::MAX,
+        ] {
             let mut window = ArcWndBuf::new(8);
             let mut reader = window.clone();
             let mut writer = window.clone();
@@ -25,8 +29,8 @@ async fn cancellation_affects_all_clones_and_preserves_first_error() {
                 2 => (&window).stop(code),
                 _ => (&window).cancel(code),
             }
-            window.stop(ErrorCode::MessageError.as_u64());
-            let expected = ErrorCode::try_from(code).unwrap_or(ErrorCode::InternalError);
+            window.stop(ErrorCode::MessageError.into());
+            let expected = ErrorCode::try_from(code.inner()).unwrap_or(ErrorCode::InternalError);
             let error = reader.read(&mut [0; 1]).await.unwrap_err();
             let error = Error::from(error);
             assert!(matches!(error, Error::Stream(_)));

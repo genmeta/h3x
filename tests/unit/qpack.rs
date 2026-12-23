@@ -124,11 +124,11 @@ impl AsyncWrite for TestIo {
 }
 
 impl StopSending for TestIo {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, _: VarInt) {}
 }
 
 impl CancelStream for TestIo {
-    fn cancel(&mut self, _: u64) {}
+    fn cancel(&mut self, _: VarInt) {}
 }
 
 #[derive(Clone)]
@@ -481,8 +481,8 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
         .unwrap();
     tokio::io::AsyncWriteExt::flush(&mut io).await.unwrap();
     tokio::io::AsyncWriteExt::shutdown(&mut io).await.unwrap();
-    io.stop(1);
-    io.cancel(2);
+    io.stop(VarInt::from_u32(1));
+    io.cancel(VarInt::from_u32(2));
 
     for mode in [0, 1, 2] {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();

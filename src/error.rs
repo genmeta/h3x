@@ -106,7 +106,7 @@ impl Error {
                 .get_ref()
                 .and_then(|e| e.downcast_ref::<StreamError>())
             {
-                Some(StreamError::Reset(reset)) => ErrorCode::try_from(reset.error_code())
+                Some(StreamError::Reset(reset)) => ErrorCode::try_from(reset.error_code().inner())
                     .unwrap_or(ErrorCode::InternalError)
                     .stream(reset.to_string()),
                 _ => ErrorCode::InternalError.stream(error.to_string()),

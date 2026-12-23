@@ -11,12 +11,16 @@ use std::{
     task::{Wake, Waker},
 };
 
-use qtransport::StopSending;
+use qtransport::{StopSending, StreamId, VarInt};
 
 use crate::{
     ErrorCode,
     stream::{ArcH3Stream, H3Stream},
 };
+
+fn sid(id: u64) -> StreamId {
+    StreamId::from(VarInt::try_from(id).unwrap())
+}
 
 #[test]
 fn stream_state_retains_normal_and_failed_terminal_states() {
@@ -49,7 +53,7 @@ fn stream_state_retains_normal_and_failed_terminal_states() {
 struct Reader(usize);
 
 impl StopSending for Reader {
-    fn stop(&mut self, _: u64) {
+    fn stop(&mut self, _: VarInt) {
         self.0 += 1;
     }
 }
@@ -92,7 +96,7 @@ fn drain_on_close_retains_io_and_first_error_and_wakes_pending_reader_once() {
 
         let mut stops = 0;
         assert!(read.fail(later.clone(), |io| {
-            io.stop(later.code.as_u64());
+            io.stop(later.code.into());
             stops = io.0;
         }));
         assert_eq!(stops, 1);
@@ -112,7 +116,7 @@ fn drain_on_close_preserves_finished_and_failed_streams() {
 
     let failed = ArcH3Stream::new(Reader::default());
     let failure = ErrorCode::RequestCancelled.stream("already failed");
-    assert!(failed.fail(failure.clone(), |io| io.stop(failure.code.as_u64())));
+    assert!(failed.fail(failure.clone(), |io| io.stop(failure.code.into())));
     assert!(!failed.drain_on_close(error));
     assert_eq!(failed.0.lock().unwrap().as_ref().unwrap_err(), &failure);
 }

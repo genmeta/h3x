@@ -19,12 +19,12 @@ impl Frame<CancelPush> {
         reader: &mut T,
         length: VarInt,
     ) -> std::io::Result<Self> {
-        if length.into_u64() > VarInt::MAX_SIZE as u64 {
+        if length.inner() > VarInt::MAX_SIZE as u64 {
             return Err(ErrorCode::FrameError
                 .connection("CANCEL_PUSH payload exceeds the maximum identifier size")
                 .into());
         }
-        let mut payload = reader.take(length.into_u64());
+        let mut payload = reader.take(length.inner());
         let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
                 ErrorCode::FrameError

@@ -314,7 +314,7 @@ impl Settings {
     /// Unknown extension identifiers can be queried in the same way as known settings.
     pub fn get(&self, id: u64) -> Option<u64> {
         let id = VarInt::try_from(id).ok()?;
-        self.0.values.get(&id).map(|value| value.into_u64())
+        self.0.values.get(&id).map(|value| value.inner())
     }
 
     pub fn new(

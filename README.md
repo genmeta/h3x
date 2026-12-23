@@ -16,8 +16,8 @@ h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dqui
 
 ## Connection Lifecycle
 
-Use h3x 0.10 with dquic 0.11. If you implement a custom transport, use
-qtransport 0.5 and qbase 0.10 to match the types used by h3x.
+Check out dquic alongside h3x at `../dquic`. The library and ESP-IDF example
+use the same local checkout for their QUIC dependencies.
 
 After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
 `H3Connection::new` inside a Tokio runtime. Its role comes from the QUIC handshake.
@@ -56,10 +56,9 @@ failure, and terminal transport I/O failure are retained as the first H3 error.
 Direction completion is reported as `Result<(), Error>`, so normal and failed
 completion share registry cleanup while failures additionally propagate to the
 paired direction, QPACK, or the connection according to their scope.
-Custom receive/send types must implement `qtransport::StopSending` and
-`qtransport::CancelStream`, respectively. HTTP/3 calls these explicitly with
-the protocol error code before releasing unfinished directions; it does not rely
-on the underlying transport's `Drop` implementation.
+Custom receivers implement `qtransport::StopSending` and writers implement
+`qtransport::CancelStream`. Both take a `VarInt` error code. The HTTP/3 handles
+implement `GetStreamId` using the ID returned by `open_bi` or `accept_bi`.
 
 Streams returned by `open_bi()` and `accept_bi()` share their connection's QPACK
 state. Message reads and writes use it automatically for headers and trailers.

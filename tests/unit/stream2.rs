@@ -1,11 +1,6 @@
 // Compile the standalone module here until it is used by the connection.
 #[path = "../../src"]
 mod standalone {
-    // qtransport 0.5.0 predates the GetStreamId trait in dquic.
-    pub(crate) trait GetStreamId {
-        fn stream_id(&self) -> qtransport::StreamId;
-    }
-
     pub(crate) mod stream2;
 }
 
@@ -25,7 +20,7 @@ use qbase::{
     sid::{Dir, StreamId},
     varint::VarInt,
 };
-use qtransport::{CancelStream, StopSending};
+use qtransport::{CancelStream, GetStreamId, StopSending};
 use standalone::stream2::{ArcH3ReadStream, ArcH3Streams, ArcH3WriteStream, reader::NextFrame};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
@@ -45,7 +40,7 @@ struct Io {
 #[derive(Clone)]
 struct Half(Arc<Io>, StreamId);
 
-impl standalone::GetStreamId for Half {
+impl GetStreamId for Half {
     fn stream_id(&self) -> StreamId {
         self.1
     }
@@ -62,8 +57,8 @@ impl Half {
         )
     }
 
-    fn terminate(&self, code: u64) {
-        self.0.stopped.lock().unwrap().push(code);
+    fn terminate(&self, code: VarInt) {
+        self.0.stopped.lock().unwrap().push(code.inner());
         self.0.waker.wake();
     }
 
@@ -126,13 +121,13 @@ impl AsyncWrite for Half {
 }
 
 impl StopSending for Half {
-    fn stop(&mut self, code: u64) {
+    fn stop(&mut self, code: VarInt) {
         self.terminate(code)
     }
 }
 
 impl CancelStream for Half {
-    fn cancel(&mut self, code: u64) {
+    fn cancel(&mut self, code: VarInt) {
         self.terminate(code)
     }
 }

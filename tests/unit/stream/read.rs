@@ -16,6 +16,7 @@ use qbase::varint::{VarInt, WriteVarInt};
 use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
+use super::sid;
 use crate::{
     Error, ErrorCode, H3ReadStream, ReadRequest, ReadResponse,
     frame::{self, Frame, Write as _},
@@ -56,8 +57,8 @@ impl AsyncRead for Io {
 }
 
 impl StopSending for Io {
-    fn stop(&mut self, code: u64) {
-        self.stops.push(code);
+    fn stop(&mut self, code: VarInt) {
+        self.stops.push(code.inner());
     }
 }
 
@@ -84,8 +85,8 @@ impl AsyncRead for PendingIo {
 }
 
 impl StopSending for PendingIo {
-    fn stop(&mut self, code: u64) {
-        self.stops.lock().unwrap().push(code);
+    fn stop(&mut self, code: VarInt) {
+        self.stops.lock().unwrap().push(code.inner());
     }
 }
 
@@ -97,7 +98,7 @@ async fn dropping_header_futures_stops_unpolled_and_pending_native_reads() {
         for poll_before_drop in [false, true] {
             let stops = Arc::new(Mutex::new(Vec::new()));
             let stream = H3ReadStream::new(
-                0,
+                sid(0),
                 PendingIo {
                     bytes: Vec::new(),
                     offset: 0,
@@ -145,7 +146,7 @@ async fn header_failure_preserves_original_error_and_native_stop_code() {
         let stops = Arc::new(Mutex::new(Vec::new()));
         // A DATA frame before HEADERS is a connection-level FRAME_UNEXPECTED.
         let stream = H3ReadStream::new(
-            0,
+            sid(0),
             PendingIo {
                 bytes: vec![0, 0],
                 offset: 0,
@@ -196,12 +197,12 @@ fn read_poll_preserves_transient_errors_and_reports_terminal_error_once() {
     }
 
     impl StopSending for ScriptedIo {
-        fn stop(&mut self, _: u64) {}
+        fn stop(&mut self, _: VarInt) {}
     }
 
     let reported = Arc::new(Mutex::new(Vec::new()));
     let captured = reported.clone();
-    let mut stream = H3ReadStream::new(4, ScriptedIo(0), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(4), ScriptedIo(0), qpack(), events());
     let shared = stream.state.clone();
     stream.handler = Arc::new(move |_, event| {
         assert!(shared.0.try_lock().is_ok(), "notify outside the state lock");
@@ -249,7 +250,7 @@ fn events() -> StreamEventHandler {
 #[test]
 fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
     let stream = Arc::new(H3ReadStream::new(
-        4,
+        sid(4),
         Io::default(),
         qpack(),
         Arc::new(|qpack, event| {
@@ -277,7 +278,7 @@ fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
 
         headers_read.wait();
         let mut application = &*stream;
-        application.stop(ErrorCode::RequestCancelled.as_u64());
+        application.stop(ErrorCode::RequestCancelled.into());
         resume_decode.wait();
 
         let Poll::Ready(Err(error)) = receive.join().unwrap() else {
@@ -305,8 +306,8 @@ async fn header_and_next_frame_readers_skip_extensions_and_enforce_placement() {
     wire.put_varint(&VarInt::from_u32(2));
     wire.extend_from_slice(b"xx");
     wire.extend_from_slice(&headers(b"head"));
-    let mut stream = H3ReadStream::new(4, Io::new(wire), qpack(), events());
-    assert_eq!(stream.stream_id(), 4);
+    let mut stream = H3ReadStream::new(sid(4), Io::new(wire), qpack(), events());
+    assert_eq!(stream.stream_id(), sid(4));
     assert_eq!(
         stream
             .read_headers_frame()
@@ -319,43 +320,48 @@ async fn header_and_next_frame_readers_skip_extensions_and_enforce_placement() {
     );
     assert!(stream.read_headers_frame().await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(8, Io::new(vec![0, 1, b'x']), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(8), Io::new(vec![0, 1, b'x']), qpack(), events());
     let Some(NextFrame::Data(frame)) = stream.read_next_frame(false).await.unwrap() else {
         panic!("expected DATA")
     };
-    assert_eq!(frame.length.into_u64(), 1);
+    assert_eq!(frame.length.inner(), 1);
     let mut payload = [0];
     stream.read_exact(&mut payload).await.unwrap();
     assert_eq!(payload, [b'x']);
     assert!(stream.read_next_frame(false).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(12, Io::new(headers(b"trailers")), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(12), Io::new(headers(b"trailers")), qpack(), events());
     assert!(matches!(
         stream.read_next_frame(false).await.unwrap(),
         Some(NextFrame::Trailer(_))
     ));
     assert!(stream.read_next_frame(true).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(14, Io::new(vec![0x21, 2, b'x', b'y']), qpack(), events());
+    let mut stream = H3ReadStream::new(
+        sid(14),
+        Io::new(vec![0x21, 2, b'x', b'y']),
+        qpack(),
+        events(),
+    );
     assert!(stream.read_next_frame(true).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(16, Io::new(vec![0, 0]), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(16), Io::new(vec![0, 0]), qpack(), events());
     assert_eq!(
         stream.read_headers_frame().await.unwrap_err().code,
         ErrorCode::FrameUnexpected
     );
-    let mut stream = H3ReadStream::new(20, Io::new(vec![7, 1, 0]), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(20), Io::new(vec![7, 1, 0]), qpack(), events());
     assert_eq!(
         stream.read_next_frame(false).await.err().unwrap().code,
         ErrorCode::FrameUnexpected
     );
-    let mut stream = H3ReadStream::new(24, Io::new(vec![0]), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(24), Io::new(vec![0]), qpack(), events());
     assert_eq!(
         stream.read_next_frame(true).await.err().unwrap().code,
         ErrorCode::FrameUnexpected
     );
 
-    let mut stream = H3ReadStream::new(28, Io::new(vec![0x21, 2, b'x']), qpack(), events());
+    let mut stream = H3ReadStream::new(sid(28), Io::new(vec![0x21, 2, b'x']), qpack(), events());
     assert_eq!(
         stream.read_next_frame(true).await.err().unwrap().code,
         ErrorCode::FrameError
@@ -368,13 +374,13 @@ async fn read_completion_notifies_finish_once() {
         let error = ErrorCode::RequestRejected.stream("request rejected by GOAWAY");
         stream
             .state
-            .fail(error.clone(), |io| io.stop(error.code.as_u64()))
+            .fail(error.clone(), |io| io.stop(error.code.into()))
     }
 
     let completed = Arc::new(AtomicUsize::new(0));
     let count = completed.clone();
     let mut stream = H3ReadStream::new(
-        0,
+        sid(0),
         Io::new(b"abc".to_vec()),
         qpack(),
         Arc::new(move |_, event| {
@@ -389,15 +395,15 @@ async fn read_completion_notifies_finish_once() {
     stream.read_to_end(&mut out).await.unwrap();
     assert_eq!(out, b"abc");
     assert_eq!(completed.load(Ordering::SeqCst), 1);
-    stream.stop(ErrorCode::InternalError.as_u64());
+    stream.stop(ErrorCode::InternalError.into());
     assert!(!reject(&stream));
-    stream.stop(9);
+    stream.stop(VarInt::from_u32(9));
     assert_eq!(completed.load(Ordering::SeqCst), 1);
 
     let completed = Arc::new(AtomicUsize::new(0));
     let count = completed.clone();
     let mut rejected = H3ReadStream::new(
-        4,
+        sid(4),
         Io::default(),
         qpack(),
         Arc::new(move |_, event| {
@@ -418,7 +424,7 @@ async fn read_request_rejects_a_stream_without_initial_headers() {
     let completed = Arc::new(AtomicUsize::new(0));
     let count = completed.clone();
     let stream = H3ReadStream::new(
-        0,
+        sid(0),
         Io::default(),
         qpack(),
         Arc::new(move |_, event| {
@@ -464,7 +470,7 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
         }
     }
     impl StopSending for ShortIo {
-        fn stop(&mut self, _: u64) {}
+        fn stop(&mut self, _: VarInt) {}
     }
     for response in [false, true] {
         let qpack = qpack();
@@ -495,7 +501,7 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
         wire.extend_from_slice(&[42; 64]);
         let addresses = Arc::new(Mutex::new(Vec::new()));
         let stream = H3ReadStream::new(
-            0,
+            sid(0),
             ShortIo {
                 wire,
                 offset: 0,
@@ -557,7 +563,7 @@ async fn cancelling_request_body_stops_the_pending_transport_read() {
     );
     let stops = Arc::new(Mutex::new(Vec::new()));
     let stream = H3ReadStream::new(
-        0,
+        sid(0),
         PendingIo {
             bytes: wire,
             offset: 0,

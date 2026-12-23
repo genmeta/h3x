@@ -54,12 +54,12 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         let error = ErrorCode::RequestRejected.stream("request rejected by GOAWAY");
         let mut rejected = HashSet::new();
         for (id, read) in remove_rejected(&mut self.reads, id) {
-            if read.fail(error.clone(), |io| io.stop(error.code.as_u64())) {
+            if read.fail(error.clone(), |io| io.stop(error.code.into())) {
                 rejected.insert(id);
             }
         }
         for (id, write) in remove_rejected(&mut self.writes, id) {
-            if write.fail(error.clone(), |io| io.cancel(error.code.as_u64())) {
+            if write.fail(error.clone(), |io| io.cancel(error.code.into())) {
                 rejected.insert(id);
             }
         }
@@ -72,10 +72,10 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         let reads = mem::take(&mut self.reads);
         let writes = mem::take(&mut self.writes);
         for read in reads.into_values() {
-            read.fail(error.clone(), |io| io.stop(error.code.as_u64()));
+            read.fail(error.clone(), |io| io.stop(error.code.into()));
         }
         for write in writes.into_values() {
-            write.fail(error.clone(), |io| io.cancel(error.code.as_u64()));
+            write.fail(error.clone(), |io| io.cancel(error.code.into()));
         }
         self.try_wake();
     }
@@ -87,7 +87,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
             read.drain_on_close(error.clone());
         }
         for write in writes.into_values() {
-            write.fail(error.clone(), |io| io.cancel(error.code.as_u64()));
+            write.fail(error.clone(), |io| io.cancel(error.code.into()));
         }
         self.try_wake();
     }
@@ -242,7 +242,7 @@ where
         }
         if error.code != ErrorCode::NoError
             && write
-                .is_some_and(|write| write.fail(error.clone(), |io| io.cancel(error.code.as_u64())))
+                .is_some_and(|write| write.fail(error.clone(), |io| io.cancel(error.code.into())))
         {
             streams.lock().unwrap().remove_write(id);
         }
@@ -274,7 +274,7 @@ where
         if error.code == ErrorCode::NoError {
             return;
         }
-        if read.is_some_and(|read| read.fail(error.clone(), |io| io.stop(error.code.as_u64()))) {
+        if read.is_some_and(|read| read.fail(error.clone(), |io| io.stop(error.code.into()))) {
             streams.lock().unwrap().remove_read(id);
         }
         let error = qpack.on_stream_error(id, error);
@@ -318,17 +318,11 @@ where
                 .connection("transport cannot open a bidirectional stream")
         })?;
         if let Err(error) = streams.view.remote_not_goway() {
-            recv.stop(ErrorCode::RequestRejected.as_u64());
-            send.cancel(ErrorCode::RequestRejected.as_u64());
+            recv.stop(ErrorCode::RequestRejected.into());
+            send.cancel(ErrorCode::RequestRejected.into());
             return Poll::Ready(Err(error));
         }
-        Poll::Ready(Ok(self.insert(
-            &mut streams,
-            id.into(),
-            recv,
-            send,
-            qpack.clone(),
-        )))
+        Poll::Ready(Ok(self.insert(&mut streams, id, recv, send, qpack.clone())))
     }
 
     pub(crate) fn poll_accept_bi<F>(
@@ -344,29 +338,24 @@ where
         streams.view.local_not_goaway()?;
         let (id, (mut recv, mut send)) = ready!(accepting.poll(cx))?;
         if let Err(error) = streams.view.accept(id) {
-            recv.stop(error.code.as_u64());
-            send.cancel(error.code.as_u64());
+            recv.stop(error.code.into());
+            send.cancel(error.code.into());
             return Poll::Ready(Err(error));
         }
-        Poll::Ready(Ok(self.insert(
-            &mut streams,
-            id.into(),
-            recv,
-            send,
-            qpack.clone(),
-        )))
+        Poll::Ready(Ok(self.insert(&mut streams, id, recv, send, qpack.clone())))
     }
 
     fn insert(
         &self,
         guard: &mut BiStreams<R, W>,
-        id: u64,
+        stream_id: StreamId,
         recv: R,
         send: W,
         qpack: ArcQpack,
     ) -> (H3WriteStream<W>, H3ReadStream<R>) {
-        let read = H3ReadStream::new(id, recv, qpack.clone(), self.read_event_handler(id));
-        let write = H3WriteStream::new(id, send, qpack, self.write_event_handler(id));
+        let id = stream_id.into();
+        let read = H3ReadStream::new(stream_id, recv, qpack.clone(), self.read_event_handler(id));
+        let write = H3WriteStream::new(stream_id, send, qpack, self.write_event_handler(id));
         guard.reads.insert(id, read.state.clone());
         guard.writes.insert(id, write.state.clone());
         (write, read)

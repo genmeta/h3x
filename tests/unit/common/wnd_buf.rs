@@ -23,15 +23,15 @@ fn error_callback_observes_the_first_error_once() {
             calls.fetch_add(1, Ordering::SeqCst);
         }
     });
-    window.cancel(ErrorCode::RequestCancelled.as_u64());
-    window.cancel(ErrorCode::InternalError.as_u64());
+    window.cancel(ErrorCode::RequestCancelled.into());
+    window.cancel(ErrorCode::InternalError.into());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn callback_registered_after_failure_runs_immediately() {
     let window = ArcWndBuf::new(1);
-    window.cancel(ErrorCode::RequestCancelled.as_u64());
+    window.cancel(ErrorCode::RequestCancelled.into());
     let calls = Arc::new(AtomicUsize::new(0));
     window.on_error({
         let calls = calls.clone();

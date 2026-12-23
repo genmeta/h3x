@@ -13,10 +13,11 @@ use futures::{
     FutureExt,
     task::{ArcWake, waker},
 };
-use qbase::{sid::StreamId, varint::VarInt};
+use qbase::varint::VarInt;
 use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncRead, ReadBuf};
 
+use super::sid;
 use crate::{
     ArcQpack, Error, ErrorCode, H3ReadStream, H3WriteStream, ReadRequest, ReadResponse, Role,
     Settings, stream::bi::ArcBiStreams,
@@ -26,14 +27,14 @@ use crate::{
 struct Io(Arc<Mutex<Vec<u64>>>);
 
 impl StopSending for Io {
-    fn stop(&mut self, code: u64) {
-        self.0.lock().unwrap().push(code);
+    fn stop(&mut self, code: VarInt) {
+        self.0.lock().unwrap().push(code.inner());
     }
 }
 
 impl CancelStream for Io {
-    fn cancel(&mut self, code: u64) {
-        self.0.lock().unwrap().push(code);
+    fn cancel(&mut self, code: VarInt) {
+        self.0.lock().unwrap().push(code.inner());
     }
 }
 
@@ -78,10 +79,6 @@ fn insert(
     (read, write, recv, send)
 }
 
-fn sid(id: u64) -> StreamId {
-    StreamId::from(VarInt::try_from(id).unwrap())
-}
-
 fn qpack() -> ArcQpack {
     ArcQpack::new(&Settings::default()).unwrap()
 }
@@ -122,9 +119,9 @@ fn cancelling_either_direction_cancels_both_and_completes_drain() {
         streams.goaway(&qpack).unwrap();
         assert!(Pin::new(&mut drain).poll(&mut cx).is_pending());
         if read_first {
-            read.stop(42);
+            read.stop(VarInt::from_u32(42));
         } else {
-            (&write).cancel(42);
+            (&write).cancel(VarInt::from_u32(42));
         }
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert!(Pin::new(&mut drain).poll(&mut cx).is_ready());
@@ -151,11 +148,11 @@ fn concurrent_direction_aborts_converge_without_duplicate_transport_cancellation
         let read_barrier = barrier.clone();
         scope.spawn(move || {
             read_barrier.wait();
-            read.stop(42);
+            read.stop(VarInt::from_u32(42));
         });
         scope.spawn(move || {
             barrier.wait();
-            (&write).cancel(42);
+            (&write).cancel(VarInt::from_u32(42));
         });
     });
 
@@ -187,7 +184,7 @@ fn stopping_read_with_no_error_preserves_write_direction() {
     let (mut read, write, recv, send) = insert(&streams, Role::Server, 0, &qpack);
     streams.goaway(&qpack).unwrap();
 
-    read.stop(ErrorCode::NoError.as_u64());
+    read.stop(ErrorCode::NoError.into());
 
     assert!(streams.drain().now_or_never().is_none());
     assert_eq!(recv.codes(), [ErrorCode::NoError.as_u64()]);
@@ -204,7 +201,7 @@ fn cancelling_write_with_no_error_preserves_read_direction() {
     let (read, write, recv, send) = insert(&streams, Role::Client, 0, &qpack);
     streams.goaway(&qpack).unwrap();
 
-    (&write).cancel(ErrorCode::NoError.as_u64());
+    (&write).cancel(ErrorCode::NoError.into());
 
     assert!(streams.drain().now_or_never().is_none());
     assert!(recv.codes().is_empty());
@@ -222,9 +219,9 @@ fn no_error_cancels_qpack_decode_only_when_reading_stops() {
         let (mut read, write, _, _) = insert(&streams, Role::Client, 0, &qpack);
 
         if stop_read {
-            read.stop(ErrorCode::NoError.as_u64());
+            read.stop(ErrorCode::NoError.into());
         } else {
-            (&write).cancel(ErrorCode::NoError.as_u64());
+            (&write).cancel(ErrorCode::NoError.into());
         }
 
         let expected = if stop_read {
@@ -273,7 +270,7 @@ fn application_handles_do_not_keep_the_registry_alive() {
     drop(streams);
 
     // Without the registry, stopping the reader cannot reach the paired writer.
-    read.stop(ErrorCode::RequestCancelled.as_u64());
+    read.stop(ErrorCode::RequestCancelled.into());
     assert!(send.codes().is_empty());
 }
 
@@ -451,7 +448,7 @@ impl AsyncRead for TransportCloseReader {
 }
 
 impl StopSending for TransportCloseReader {
-    fn stop(&mut self, code: u64) {
+    fn stop(&mut self, code: VarInt) {
         self.stopped.stop(code);
     }
 }
@@ -544,7 +541,7 @@ impl AsyncRead for FinReader {
 }
 
 impl StopSending for FinReader {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, _: VarInt) {}
 }
 
 impl AsyncRead for ResetReader {
@@ -568,7 +565,7 @@ impl AsyncRead for ResetReader {
 }
 
 impl StopSending for ResetReader {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, _: VarInt) {}
 }
 
 #[tokio::test]
