@@ -137,6 +137,8 @@ impl<T: Transport> ArcH3Streams<T, Client> {
             let writes: Vec<_> = streams.writes.extract_if(|id, _| *id >= max_sid).collect();
             (reads, writes, streams.qpack.clone())
         };
+        // TODO: When both tasks wait on the application, neither has a QUIC
+        // waker. Decide how to notify them without coupling the two roles.
         let goaway = Goaway { id: max_sid.into() };
         let mut ids = Vec::with_capacity(reads.len());
         for (id, read) in reads {

@@ -9,6 +9,7 @@ pub(crate) mod qpack;
 pub(crate) mod stream;
 
 pub use common::{
+    header::ArcHeadReady,
     request::{ReadRequest, WriteRequest},
     response::{ReadResponse, WriteResponse},
 };
