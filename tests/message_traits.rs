@@ -4,6 +4,7 @@ mod support;
 use bytes::Bytes;
 use h3x::{Body, ErrorCode, ReadResponse, WriteResponse};
 use http_body_util::{BodyExt, Full};
+use qtransport::StopSending;
 use tokio::io::AsyncWriteExt;
 
 fn headers(fields: &[(&str, &str)]) -> Vec<u8> {
@@ -32,11 +33,9 @@ fn headers(fields: &[(&str, &str)]) -> Vec<u8> {
 
 async fn receive(wire: Vec<u8>) -> h3x::Result<http::Response<Body>> {
     let (client, server) = connection_pair();
-    let (mut _unused_direction_1, rs) = client.open_bi().await.unwrap();
-    let (mut ws, _unused_direction_2) = server.accept_bi().await.unwrap();
+    let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(&wire).await.unwrap();
     ws.shutdown().await.unwrap();
-    _unused_direction_1.shutdown().await.unwrap();
     rs.read_response(http::Method::GET).await
 }
 
@@ -62,8 +61,9 @@ async fn informational_response_and_unknown_frames_before_final_headers() {
 async fn content_length_does_not_change_body_storage_or_current_validation() {
     for length in ["0", "2", "4", "invalid"] {
         let (client, server) = connection_pair();
-        let (_unused_direction_3, rs) = client.open_bi().await.unwrap();
-        let (ws, _unused_direction_4) = server.accept_bi().await.unwrap();
+        let (mut req, rs) = client.get("/").await.unwrap();
+        req.shutdown().await.unwrap();
+        let (_request, ws) = support::incoming(&server).await;
         let response = http::Response::builder()
             .header("content-length", length)
             .body(
@@ -148,8 +148,7 @@ async fn responses_without_content_reject_incoming_trailers() {
 #[tokio::test]
 async fn content_length_returns_body_before_data_arrives() {
     let (client, server) = connection_pair();
-    let (_unused_direction_5, rs) = client.open_bi().await.unwrap();
-    let (mut ws, _unused_direction_6) = server.accept_bi().await.unwrap();
+    let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(&headers(&[(":status", "200"), ("content-length", "3")]))
         .await
         .unwrap();
@@ -169,20 +168,20 @@ async fn content_length_returns_body_before_data_arrives() {
 }
 
 #[tokio::test]
-async fn dropping_a_backpressured_body_unblocks_sender_without_failing_connection() {
+async fn stopping_a_backpressured_body_unblocks_sender_without_failing_connection() {
     let (client, server) = connection_pair();
-    let (_unused_direction_7, rs) = client.open_bi().await.unwrap();
-    let (mut ws, _unused_direction_8) = server.accept_bi().await.unwrap();
+    let (mut ws, mut rs) = support::raw_response(&client, &server).await;
     let mut wire = headers(&[(":status", "200")]);
     wire.extend([0, 0x80, 0x02, 0x00, 0x00]);
     wire.resize(wire.len() + 128 * 1024, b'x');
     let mut sending = tokio::spawn(async move { ws.write_all(&wire).await });
-    let response = rs.read_response(http::Method::GET).await.unwrap();
+    let response = rs.clone().read_response(http::Method::GET).await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), &mut sending)
             .await
             .is_err()
     );
+    rs.stop(ErrorCode::NoError.into());
     drop(response);
     let error = tokio::time::timeout(std::time::Duration::from_secs(1), sending)
         .await
@@ -190,8 +189,7 @@ async fn dropping_a_backpressured_body_unblocks_sender_without_failing_connectio
         .unwrap()
         .unwrap_err();
     assert_eq!(h3x::Error::from(error).code, ErrorCode::NoError);
-    let (_unused_direction_9, rs) = client.open_bi().await.unwrap();
-    let (mut ws, _unused_direction_10) = server.accept_bi().await.unwrap();
+    let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(&headers(&[(":status", "204")])).await.unwrap();
     ws.shutdown().await.unwrap();
     assert_eq!(

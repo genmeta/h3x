@@ -1,13 +1,10 @@
 //! SETTINGS and GOAWAY state and independent control-stream I/O.
 use std::sync::{Arc, OnceLock};
 
-use qbase::{
-    ArcReceiving,
-    sid::{Dir, StreamId},
-};
+use qbase::sid::{Dir, StreamId};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::Mutex,
+    sync::{Mutex, watch},
 };
 
 use crate::{
@@ -17,10 +14,13 @@ use crate::{
 
 /// Local and peer connection settings.
 pub(crate) struct Control<W = tokio::io::Sink> {
+    // The next peer request ordinal includes requests already removed from both maps.
+    pub(super) next_request: std::sync::Mutex<u64>,
+    pub(super) peer_goaway: watch::Sender<Option<StreamId>>,
     local_settings: Arc<super::Settings>,
     peer_settings: OnceLock<super::Settings>,
     settings_received: tokio::sync::Notify,
-    pub(crate) stream: ArcReceiving<Arc<Mutex<W>>>,
+    pub(crate) stream: watch::Sender<Option<Arc<Mutex<W>>>>,
 }
 
 impl<W> Control<W> {
@@ -41,7 +41,7 @@ impl<W> Control<W> {
                     ErrorCode::StreamCreationError.connection("unable to open control stream")
                 })?;
             self.write_settings(&mut send).await?;
-            self.stream.obtain(Arc::new(Mutex::new(send)));
+            self.stream.send_replace(Some(Arc::new(Mutex::new(send))));
             Ok::<_, Error>(())
         }
         .await
@@ -53,10 +53,12 @@ impl<W> Control<W> {
 
     pub(crate) fn new(local_settings: Arc<super::Settings>) -> Self {
         Self {
+            next_request: std::sync::Mutex::new(0),
+            peer_goaway: watch::channel(None).0,
             local_settings,
             peer_settings: OnceLock::new(),
             settings_received: tokio::sync::Notify::new(),
-            stream: ArcReceiving::default(),
+            stream: watch::channel(None).0,
         }
     }
 
@@ -64,22 +66,19 @@ impl<W> Control<W> {
         &self,
         id: StreamId,
         mut on_io_failure: impl FnMut(Error) -> Error,
-    ) -> Result<Arc<Mutex<W>>>
+    ) -> Result<()>
     where
         W: tokio::io::AsyncWrite + Unpin,
     {
-        let stream = self
-            .stream
-            .clone()
+        // GOAWAY does not end the connection. Retain the critical stream
+        // in Control until close, even if this write future is dropped.
+        let mut opened = self.stream.subscribe();
+        let stream = opened
+            .wait_for(Option::is_some)
             .await
-            .map_err(|error| {
-                ErrorCode::InternalError
-                    .connection(format!("control stream wait cancelled: {error}"))
-            })?
-            .ok_or_else(|| {
-                ErrorCode::InternalError.connection("local GOAWAY has already been sent")
-            })?;
-
+            .expect("control owns the sender")
+            .clone()
+            .unwrap();
         let mut writer = stream.lock().await;
         let mut bytes = Vec::new();
         bytes.put_control(&ControlFrame::Goaway(Frame::new(frame::Goaway {
@@ -90,14 +89,13 @@ impl<W> Control<W> {
             .await
             .map_err(|error| Error::from_io(error, ErrorCode::ClosedCriticalStream).connection())
             .map_err(&mut on_io_failure)?;
-        // Wait for transport acknowledgement before shutdown can close the
-        // connection, even if the request drain is already done.
+        // A successful GOAWAY future includes acknowledgement of the frame.
         writer
             .flush()
             .await
             .map_err(|error| Error::from_io(error, ErrorCode::ClosedCriticalStream).connection())
             .map_err(on_io_failure)?;
-        Ok(Arc::clone(&stream))
+        Ok(())
     }
 
     pub(super) async fn peer_settings(&self) -> &super::Settings {
@@ -112,7 +110,7 @@ impl<W> Control<W> {
     }
 
     pub(super) fn close(&self) {
-        self.stream.cancel();
+        self.stream.send_replace(None);
     }
 
     pub(crate) async fn write_settings<S: tokio::io::AsyncWrite + Unpin>(

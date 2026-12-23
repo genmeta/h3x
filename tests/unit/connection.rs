@@ -19,15 +19,16 @@ use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
-    ArcQpack, Error, ErrorCode, H3Connection, Role, Settings, Transport, WriteRequest,
+    Error, ErrorCode, H3Connection, Role, Settings, Transport, WriteRequest,
     connection::{control::Control, reject_push_stream},
     frame,
-    stream::bi::ArcBiStreams,
+    stream::ArcH3Streams,
 };
 
 #[derive(Default)]
 struct Io {
     bytes: VecDeque<u8>,
+    pending_read: bool,
     writes_before_failure: Option<usize>,
     flush_acked: Option<Arc<AtomicBool>>,
     stop_codes: Option<Arc<Mutex<Vec<u64>>>>,
@@ -64,12 +65,21 @@ impl Io {
     }
 }
 
+impl qtransport::GetStreamId for Io {
+    fn stream_id(&self) -> StreamId {
+        StreamId::new(Role::Client, Dir::Bi, 0)
+    }
+}
+
 impl AsyncRead for Io {
     fn poll_read(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if self.pending_read {
+            return Poll::Pending;
+        }
         while buf.remaining() > 0 {
             let Some(byte) = self.bytes.pop_front() else {
                 break;
@@ -211,17 +221,21 @@ impl Transport for TestTransport {
 
 fn connection(transport: TestTransport) -> H3Connection<TestTransport> {
     let settings = Arc::new(Settings::default());
+    let qpack = crate::unit::qpack::qpack();
     H3Connection {
+        client_streams: ArcH3Streams::new(transport.clone(), qpack.clone()),
+        server_streams: ArcH3Streams::new(transport.clone(), qpack.clone()),
         quic_conn: transport,
-        qpack: ArcQpack::new(&settings).unwrap(),
+        qpack,
         control: Arc::new(Control::new(settings)),
-        bi_streams: ArcBiStreams::new(crate::Role::Client),
+        on_unreusable: Arc::new(Mutex::new(Some(Box::new(|_| {})))),
     }
 }
 
 #[tokio::test]
 async fn bidirectional_admission_reports_transport_and_identifier_errors() {
     let error = connection(TestTransport::new(None, None))
+        .client_streams
         .open_bi()
         .await
         .err()
@@ -234,6 +248,7 @@ async fn bidirectional_admission_reports_transport_and_identifier_errors() {
     );
     let invalid_connection = connection(TestTransport::new(None, Some(invalid)));
     let error = invalid_connection
+        .server_streams
         .accept_bi()
         .await
         .err()
@@ -247,7 +262,7 @@ async fn bidirectional_admission_reports_transport_and_identifier_errors() {
         )),
         None,
     ));
-    assert!(opened.open_bi().await.is_ok());
+    assert!(opened.client_streams.open_bi().await.is_ok());
     let accepted = connection(TestTransport::new(
         None,
         Some((
@@ -255,7 +270,7 @@ async fn bidirectional_admission_reports_transport_and_identifier_errors() {
             (Io::default(), Io::default()),
         )),
     ));
-    assert!(accepted.accept_bi().await.is_ok());
+    assert!(accepted.server_streams.accept_bi().await.is_ok());
 }
 
 #[tokio::test]
@@ -263,15 +278,22 @@ async fn opened_stream_observes_peer_field_limit_received_after_open() {
     let connection = connection(TestTransport::new(
         Some((
             StreamId::new(Role::Client, Dir::Bi, 0),
-            (Io::default(), Io::default()),
+            (
+                Io {
+                    pending_read: true,
+                    ..Io::default()
+                },
+                Io::default(),
+            ),
         )),
         None,
     ));
-    let (writer, _reader) = connection.open_bi().await.unwrap();
+    let (writer, reader) = connection.get("/").await.unwrap();
     connection.qpack.configure(Default::default(), 0).unwrap();
 
     let request = http::Request::new(crate::Body::default());
-    let error = writer.write_request(request).await.unwrap_err();
+    writer.write_request(request).await.unwrap();
+    let error = reader.head_ready().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::ExcessiveLoad);
     assert!(connection.qpack.error().is_none());
 }
@@ -294,7 +316,7 @@ async fn open_bi_rejects_both_halves_if_peer_goaway_arrives_while_pending() {
         )
         .wait_to_open(ready.clone()),
     );
-    let mut opening = Box::pin(connection.open_bi());
+    let mut opening = Box::pin(connection.client_streams.open_bi());
 
     poll_fn(|cx| {
         assert!(opening.as_mut().poll(cx).is_pending());
@@ -302,11 +324,8 @@ async fn open_bi_rejects_both_halves_if_peer_goaway_arrives_while_pending() {
     })
     .await;
     connection
-        .bi_streams
-        .on_goaway(
-            qbase::sid::StreamId::new(crate::Role::Client, qbase::sid::Dir::Bi, 0),
-            &connection.qpack,
-        )
+        .client_streams
+        .on_goaway(StreamId::new(Role::Client, Dir::Bi, 0))
         .unwrap();
 
     ready.notify_one();
@@ -328,7 +347,7 @@ async fn open_bi_rejects_both_halves_if_peer_goaway_arrives_while_pending() {
 }
 
 #[tokio::test]
-async fn local_goaway_blocks_opening_and_accepting() {
+async fn local_goaway_rejects_late_requests_but_allows_opening() {
     let connection = connection(TestTransport::new(
         Some((
             StreamId::new(Role::Client, Dir::Bi, 0),
@@ -339,15 +358,19 @@ async fn local_goaway_blocks_opening_and_accepting() {
             (Io::default(), Io::default()),
         )),
     ));
-    connection.bi_streams.goaway(&connection.qpack).unwrap();
+    drop(connection.goaway());
+    // The only queued request is rejected. The next accept fails in the transport.
     assert_eq!(
-        connection.accept_bi().await.err().unwrap().code,
-        ErrorCode::RequestRejected
+        connection
+            .server_streams
+            .accept_bi()
+            .await
+            .err()
+            .unwrap()
+            .reason,
+        "accept failed"
     );
-    assert_eq!(
-        connection.open_bi().await.err().unwrap().code,
-        ErrorCode::RequestRejected
-    );
+    assert!(connection.client_streams.open_bi().await.is_ok());
 }
 
 #[tokio::test]
@@ -435,9 +458,8 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
     })
     .await;
     let mut shutdown = Box::pin(connection.clone().goaway());
-    connection.bi_streams.local_goaway().await;
     // There are no admitted requests and the peer has not sent GOAWAY.
-    // Local GOAWAY must still be acknowledged before closing the transport.
+    // GOAWAY must still be acknowledged without closing the transport.
     poll_fn(|cx| {
         assert!(shutdown.as_mut().poll(cx).is_pending());
         Poll::Ready(())
@@ -446,7 +468,7 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
     assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     acked.store(true, Ordering::SeqCst);
     shutdown.await.unwrap();
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -469,7 +491,7 @@ async fn goaway_waits_for_local_settings() {
         .await
         .unwrap();
     shutdown.await.unwrap();
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

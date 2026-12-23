@@ -14,6 +14,7 @@ use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{Method, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
+use qtransport::StopSending;
 use support::{Connection, connection_pair};
 use tower::ServiceExt;
 use wasmtime::{
@@ -181,7 +182,7 @@ async fn handle_wasm(
 }
 
 async fn serve(router: Router, server: h3x::H3Connection<Connection>) -> h3x::Result<()> {
-    let (writer, reader) = server.accept_bi().await.unwrap();
+    let (reader, writer) = support::incoming(&server).await;
     let request = reader.read_request().await.unwrap();
     let method = request.method().clone();
     let mut response = router.oneshot(request.map(AxumBody::new)).await.unwrap();
@@ -222,7 +223,7 @@ fn upload(bytes: &'static [u8]) -> h3x::Body {
 async fn streams_large_bodies_and_trailers() {
     let (client, server) = connection_pair();
     let client_side = async {
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post(READ_THEN_RESPOND.path).await.unwrap();
         let request = request(
             READ_THEN_RESPOND.path,
             upload(b"hello-hello-hello-hello-hello-hello-hello-hello"),
@@ -259,7 +260,7 @@ async fn streams_large_bodies_and_trailers() {
 async fn sends_headers_before_request_body_finishes() {
     let (client, server) = connection_pair();
     let client_side = async {
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, reader) = client.post(RESPOND_THEN_READ.path).await.unwrap();
         let (release, released) = tokio::sync::oneshot::channel();
         let source = StreamBody::new(async_stream::stream! {
             yield Ok::<_, h3x::BoxError>(Frame::data(Bytes::from_static(b"request-")));
@@ -302,11 +303,11 @@ async fn sends_headers_before_request_body_finishes() {
 async fn cancelling_response_unblocks_guest() {
     let (client, server) = connection_pair();
     let client_side = async {
-        let (writer, reader) = client.open_bi().await.unwrap();
+        let (writer, mut reader) = client.post(STREAM_UNTIL_CANCELLED.path).await.unwrap();
         let request = request(STREAM_UNTIL_CANCELLED.path, h3x::Body::default());
         let ((), mut response) = tokio::try_join!(
             writer.write_request(request),
-            reader.read_response(Method::POST)
+            reader.clone().read_response(Method::POST)
         )
         .unwrap();
         assert!(
@@ -318,7 +319,7 @@ async fn cancelling_response_unblocks_guest() {
                 .unwrap()
                 .is_data()
         );
-        drop(response);
+        reader.stop(h3x::ErrorCode::NoError.into());
     };
     let router = fixture_router();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -343,7 +344,7 @@ async fn adapter_body_failure_cancels_output_without_poisoning_connection() {
     };
     let client_side = async {
         for (path, failed) in [(FAILING_ADAPTER_PATH, true), (HEALTHY_ADAPTER_PATH, false)] {
-            let (writer, reader) = client.open_bi().await.unwrap();
+            let (writer, reader) = client.post(path).await.unwrap();
             writer
                 .write_request(request(path, h3x::Body::default()))
                 .await

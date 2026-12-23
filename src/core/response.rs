@@ -1,5 +1,4 @@
 use std::{
-    future::Future,
     io,
     marker::PhantomData,
     pin::Pin,
@@ -15,9 +14,13 @@ use super::{
     head::{ArcHead, ArcHeadReady},
     trailers::Trailers,
 };
-use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, ErrorCode, Result, qpack::Field};
 
 /// An HTTP response and its shared streaming body.
+///
+/// Read to EOF or explicitly call [`StopSending::stop`]. Finish a write with
+/// `shutdown().await` or explicitly call [`CancelStream::cancel`]. Dropping a
+/// response leaves its background task running.
 #[derive(Debug)]
 pub struct Response<IO> {
     stream_id: StreamId,
@@ -73,10 +76,6 @@ impl<IO> Response<IO> {
     }
 
     /// Convert response metadata to QPACK fields.
-    pub(crate) fn fields(&self) -> Vec<Field> {
-        self.status_and_fields().1
-    }
-
     pub(crate) fn status_and_fields(&self) -> (StatusCode, Vec<Field>) {
         let head = self.head.lock();
         let fields = super::fields(
@@ -155,14 +154,6 @@ impl Response<Write> {
 }
 
 impl Response<Read> {
-    pub(crate) fn from_fields(
-        stream_id: StreamId,
-        fields: Vec<Field>,
-        body: ArcWndBuf,
-    ) -> Result<Self> {
-        Ok(Self::from_parts(stream_id, Self::parse_head(fields)?, body))
-    }
-
     pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::response::Parts> {
         let mut status = None;
 
@@ -248,29 +239,12 @@ impl AsyncWrite for Response<Write> {
 
 impl StopSending for Response<Read> {
     fn stop(&mut self, error_code: VarInt) {
-        self.body.stop(error_code);
+        self.head_ready.error(self.body.cancel(error_code));
     }
 }
 
 impl CancelStream for Response<Write> {
     fn cancel(&mut self, error_code: VarInt) {
-        self.body.cancel(error_code);
-        self.head_ready.submit();
+        self.head_ready.error(self.body.cancel(error_code));
     }
-}
-
-pub trait ReadResponse: Sized + Send {
-    /// Read the final response, allowing request upload to continue independently.
-    fn read_response(
-        self,
-        method: http::Method,
-    ) -> impl Future<Output = Result<http::Response<Body>>> + Send;
-}
-
-pub trait WriteResponse: Sized + Send {
-    fn write_response(
-        self,
-        response: http::Response<Body>,
-        method: http::Method,
-    ) -> impl Future<Output = Result<()>> + Send;
 }

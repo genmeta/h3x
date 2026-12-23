@@ -4,7 +4,9 @@ pub(crate) mod response;
 pub(crate) mod trailers;
 pub mod wnd_buf;
 
+#[derive(Debug)]
 pub struct Read;
+#[derive(Debug)]
 pub struct Write;
 
 /// Preserve repeated header values and QPACK sensitivity in both message kinds.

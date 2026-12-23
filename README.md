@@ -26,45 +26,71 @@ After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
 let connection = h3x::H3Connection::new(native, h3x::Settings::default(), |_| {})?;
 ```
 
-Connection initialization starts the unidirectional stream accept task and the
-control and QPACK writers.
-`control.sync_control_with(...)` opens and owns the local control stream, writes SETTINGS, then
-waits for the local admission boundary to freeze, then writes GOAWAY once.
-`Control` stores local and peer settings. The stream view notifies shutdown
-waiters of the actual write result separately from freezing. The uni dispatcher calls
-`receive_control` with the peer reader and callbacks. Admission boundaries and
-stream registration remain protected by the same `BiStreams` lock.
-`accept_bi().await` directly accepts and registers a peer bidirectional stream,
-returning `(write, read)`. Applications drive request acceptance; there is no
-background bidirectional stream queue.
+The connection drives the control and QPACK streams in the background.
+Each endpoint can initiate requests and listen for peer requests concurrently.
+Custom transports implement `Clone` and provide readers and writers implementing
+`qtransport::GetStreamId` in addition to their usual transport traits.
 
-`H3ReadStream<R>` and `H3WriteStream<W>` keep separate I/O state.
-The connection stores a registered handle for each direction, sharing its state
-with the application handle. Dropping an unfinished read handle sends STOP_SENDING;
-dropping an unfinished write handle sends RESET_STREAM. Both use
-`H3_REQUEST_CANCELLED` and remove the affected stream registrations. Handles that
-already reached EOF/FIN or an error do not cancel again. Read and write directions are registered independently in `BiStreams` and removed
-immediately by completion callbacks on terminal I/O, cancellation, or handle drop.
-Draining waits until both registries are empty. `BiStreams` owns the drain
-notification. Each application handle carries a completion callback and its
-own I/O waker.
-Explicitly cancelling either direction cancels its peer direction and the
-request's QPACK state.
-Each direction stores `Result<H3Stream, Error>`. `H3Stream` contains only active
-I/O and the normal finished state; GOAWAY rejection, cancellation, protocol
-failure, and terminal transport I/O failure are retained as the first H3 error.
-Direction completion is reported as `Result<(), Error>`, so normal and failed
-completion share registry cleanup while failures additionally propagate to the
-paired direction, QPACK, or the connection according to their scope.
-Custom receivers implement `qtransport::StopSending` and writers implement
-`qtransport::CancelStream`. Both take a `VarInt` error code. The HTTP/3 handles
-implement `GetStreamId` using the ID returned by `open_bi` or `accept_bi`.
+`get`, `post`, `head`, `put`, `delete` and `patch` take a path or a full URI.
+Use a full URI when the peer needs the scheme and authority. Each call awaits
+QUIC stream credit, then returns a `Request<Write>` and a `Response<Read>` with
+the same stream ID. Use `request(method, uri)` for other methods such as CONNECT.
 
-Streams returned by `open_bi()` and `accept_bi()` share their connection's QPACK
-state. Message reads and writes use it automatically for headers and trailers.
-The connection starts both QPACK writers and handles critical-stream failures
-and transport termination.
-Local encoding errors, including oversized fields, fail only the current operation.
+```rust,no_run
+# async fn fetch(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+let (mut request, mut response) = connection.get("/items?page=1").await?;
+request.set_header(http::header::ACCEPT, "text/plain".parse().unwrap());
+request.shutdown().await?;
+response.head_ready().await?;
+let mut bytes = Vec::new();
+response.read_to_end(&mut bytes).await?;
+# Ok(())
+# }
+```
+
+Submit outgoing headers with the first nonempty write, flush or shutdown.
+Flush can start an upload before body bytes are available. Shutdown signals EOF.
+Wait for `head_ready().await?` before inspecting an incoming response. A header
+failure wakes that waiter with the error. Later errors are reported by body I/O.
+
+**You must finish each direction explicitly.** Dropping a message leaves its
+background task running. An unfinished write can leave the peer waiting for
+headers or EOF. An unread body can fill its window and stall the sender.
+
+- Read to EOF. To abandon a read early, call `stop(code)` with
+  `h3x::StopSending` in scope.
+- Finish writing with `shutdown().await?`, even for an empty message. To abort
+  a write, import `h3x::CancelStream` and call
+  `request.cancel(h3x::ErrorCode::RequestCancelled.into())` or the equivalent
+  on a response.
+
+```rust,no_run
+# async fn serve(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
+use h3x::{ErrorCode, StopSending};
+use tokio::io::AsyncWriteExt;
+
+connection.listen(|mut request, mut response| async move {
+    // This handler needs only the request headers.
+    request.stop(ErrorCode::NoError.into());
+    if request.path() == "/health" {
+        response.set_status(http::StatusCode::NO_CONTENT);
+    } else {
+        response.set_status(http::StatusCode::NOT_FOUND);
+    }
+    response.shutdown().await?;
+    Ok(())
+}).await
+# }
+```
+
+The listener drives handlers concurrently. Each handler receives a
+`Request<Read>` with validated headers and a `Response<Write>`. It can respond
+before the upload ends. Dropping the listener cancels the pending handlers.
+The read and write tasks release their registrations independently. A stream
+failure interrupts the paired task, including waits for headers and window space.
+A normal FIN or an explicit H3_NO_ERROR stop leaves the other direction usable.
 
 Decoder feedback owns bounded instruction storage. Insert-count progress is
 coalesced before queueing and stays ordered before dependent acknowledgments.
@@ -73,22 +99,12 @@ lock; reserved space handles synchronous resets, Drop, and GOAWAY cancellation.
 The existing QPACK change signal wakes both feedback writes and connection
 failure waiters. Encoder queue pressure continues to fall back to literal fields.
 
-`goaway(self).await` stops opening and accepting bidirectional streams on every
-clone, writes and flushes the local GOAWAY, waits for admitted requests to
-finish without requiring a peer GOAWAY, then closes QUIC with `H3_NO_ERROR`.
-Calling `goaway()` freezes admission immediately. Dropping the returned future
-leaves admission frozen without completing shutdown; await it to send GOAWAY,
-drain requests, and close the transport.
-Control and QPACK remain available during draining. On a connection managed directly by the
-application, receiving a peer GOAWAY only updates the peer boundary and rejects
-affected requests. A managing `Pool` removes that connection from reuse.
-
-Peer STOP/reset errors are observed through transport write, flush, or shutdown.
-There is no independent STOP notification input while waiting for body data.
-Applications finish or abort write futures and drop unused incoming bodies.
-Stream termination wakes pending network I/O and connection drain waiters;
-tasks waiting for body data or buffer space resume when the application advances
-or cancels the body.
+`connection.goaway().await?` sets the incoming request boundary and flushes
+GOAWAY. Requests already accepted can finish and the same connection can still
+initiate requests. Receiving GOAWAY stops new local requests and rejects active
+ones at or above the peer's boundary. Either GOAWAY removes the connection
+from pool reuse. Call `connection.close(code, reason)` to start closing QUIC.
+Await its future to observe the terminal transport error.
 
 ## Connection Pool
 
@@ -103,7 +119,7 @@ at most one weak reference to an active shared factory call. No lock is held whi
 connecting or waiting for that call.
 
 `H3Connection::new(transport, settings, on_unreusable)` installs a callback before
-starting its background driver. The driver calls it once when local or peer
+starting its background driver. The connection calls it once when local or peer
 GOAWAY occurs, or when the driver terminates, including transport idle timeout
 and no-viable-path errors. It receives the connection and must not block or
 panic. Pass `|_| {}` when no callback is needed.
@@ -145,9 +161,8 @@ and caller-managed shutdown; rejection does not close a transport.
   return its connection; they do not reinsert it or modify a replacement entry.
   Old and replacement entries may therefore temporarily have concurrent builds.
 - Local/peer GOAWAY and connection termination automatically remove the matching
-  connection through the constructor callback. The pool does not call `accept_bi`;
-  the component routing peer-initiated streams owns that receive loop.
-  Removal runs on the background driver. `get` also checks known failure and
+  connection through the constructor callback. Applications drive `listen` for
+  peer requests. `get` also checks known failure and
   GOAWAY state, but a connection can still fail after it has been returned.
   Existing handles and admitted requests remain owned by the application.
 - The pool has no shutdown or draining state. Dropping it releases cached handles
@@ -158,105 +173,46 @@ and caller-managed shutdown; rejection does not close a transport.
 
 The factory controls connection timeouts. `get` returns factory errors when no
 healthy connection is available in its entry.
-The pool does not send or automatically retry requests; after `get`, use `connection.open_bi().await` and the normal request APIs.
+After `pool.get(&key).await`, call a request method on the returned connection.
+The pool leaves retries to the caller.
 
-## Request and Response I/O
+## Standard HTTP message adapters
 
-Request writing accepts `http::Request<B>` with a standard HTTP body.
-Read operations return `http::Request<Body>` or `http::Response<Body>`, and response
-writing accepts `http::Response<Body>`. `h3x::Body` is an
-`UnsyncBoxBody<Bytes, BoxError>`; use `BodyExt::map_err` and `boxed_unsync` when
-preparing a response body. An existing `h3x::Body` can be passed directly.
+The `polyfill` module defines `ReadRequest`, `ReadResponse`, `WriteRequest` and
+`WriteResponse` for use with Axum, Wasmtime and other HTTP consumers. These
+traits and the boxed `Body` are also available at the crate root.
 
-```rust
+```rust,no_run
+# async fn upload(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> Result<(), h3x::BoxError> {
 use bytes::Bytes;
-use h3x::Body;
-use http_body_util::{Empty, Full};
+use h3x::polyfill::{ReadResponse, WriteRequest};
+use http_body_util::{BodyExt, Full};
 
-let request = http::Request::builder()
-    .method(http::Method::POST)
-    .uri("https://example.com/upload")
-    .body(Full::new(Bytes::from_static(b"hello")))?;
-let empty_request = http::Request::builder()
-    .uri("https://example.com/")
-    .body(Empty::<Bytes>::new())?;
-let response: http::Response<Body> = http::Response::new(Body::default());
-# Ok::<(), http::Error>(())
+let upload = http::Request::post("https://example.com/upload")
+    .body(Full::new(Bytes::from_static(b"hello"))).unwrap();
+let (request, response) = connection.post(upload.uri().clone()).await?;
+let ((), response) = tokio::try_join!(
+    request.write_request(upload),
+    response.read_response(http::Method::POST),
+)?;
+let bytes = response.into_body().collect().await?.to_bytes();
+# Ok(())
+# }
 ```
 
-Applications configure metadata with the standard HTTP APIs. Custom `Request<R/W>`,
-`Response<R/W>` and shared `Trailers` are no longer public message types.
+A handler can convert an incoming request with `request.read_request().await?`
+and pass an `http::Response<h3x::Body>` to
+`response.write_response(reply, method).await?`. Use the same method as the
+request. Drive upload and response reception concurrently for early responses.
 
-`write_request` is generic over `B: http_body::Body<Data = Bytes> + Send`, with
-`B::Error: Into<BoxError>`. Pass `Empty<Bytes>`, `Full<Bytes>`, `StreamBody`, or an
-existing boxed `Body` directly. The source is pinned inside the write future, so
-it does not need `Unpin`. Empty bodies send headers and finish the write direction.
-An existing `WndBuf` has a separate implementation that consumes its shared
-window directly.
-
-```rust,ignore
-use h3x::{ReadRequest, WriteResponse};
-use http_body_util::BodyExt;
-
-let (writer, reader) = connection.accept_bi().await?;
-let request = reader.read_request().await?;
-let method = request.method().clone();
-let response = router.oneshot(request.map(axum::body::Body::new)).await?;
-writer
-    .write_response(
-        response.map(|body| body.map_err(Into::into).boxed_unsync()),
-        method,
-    )
-    .await?;
-```
-
-Read operations return after headers. DATA, trailers, EOF and subsequent errors
-are delivered through `BodyExt::frame` or `BodyExt::collect`:
-
-```rust,ignore
-use http_body_util::BodyExt;
-
-let collected = response.into_body().collect().await?;
-let trailers = collected.trailers();
-let bytes = collected.to_bytes();
-```
-
-To produce trailers, use a `StreamBody` of `Frame::data` values followed by one
-`Frame::trailers` and EOF. h3x preserves duplicate fields and sensitive flags.
-Frames after trailers are rejected as a local source error. HEAD/204/304 response
-sources are dropped without polling. Responses still take the request method.
-
-### Buffering and ownership
-
-Bounded windows remain inside h3x: received DATA uses an 8 KiB window and outgoing
-Body frames feed a 64 KiB window. The receive task starts after headers. Writers
-poll body production and encoding concurrently within the write future, without
-spawning an extra producer task. A full window pauses its producer.
-
-Window chunk transfers share `Bytes` payloads without copying them. Capacity
-bounds queued bytes, not backing allocations or data retained by the application.
-QUIC and Wasm memory copies are separate from these window transfers.
-`ArcWndBuf`/`WndBuf` remain available as byte-buffer utilities; applications do
-not need them to send or receive HTTP messages.
-
-Dropping an incoming Body closes a local oneshot sender captured by its frame
-stream. The background receive task waits on that receiver alongside its I/O and
-stops reception with `H3_NO_ERROR` when the Body is abandoned, allowing an early
-response to proceed. The channel carries only lifetime notification; all payload
-bytes still use WndBuf. Window clones have no drop policy.
-
-Read and write handles both cancel unfinished work in `Drop`, using their existing
-terminal state. This also covers message futures that are never polled; there are
-no per-handle cancellation flags or scope guards. Raw I/O users must finish the
-needed direction explicitly: discarding an unfinished handle now means cancelling
-it, not merely removing its registration. Source errors retain their original cause.
-The application still owns the relationship between upload and response lifetimes.
-
-Drive request writing concurrently with response reading so early response
-headers do not wait for upload EOF. For example, spawn the write future and keep
-its JoinHandle; finish or abort it as required by the application's exchange
-lifecycle. Peer stop/reset is observed on subsequent transport I/O; the transport
-interface has no independent stop subscription while a source remains Pending.
+Standard body frames use the same bounded windows as native I/O. A full window
+pauses its producer. A final trailer frame preserves repeated and sensitive
+fields. A successful write submits EOF to the local window. The background
+task may still be sending data on QUIC. If an operation might end early, keep
+a clone of the native message before converting it. You must use that handle
+to stop an unread body or cancel an unfinished write. The sender
+omits data and trailers for GET requests and for responses to HEAD or OPTIONS,
+as well as 1xx, 204 and 304 responses.
 
 ## Errors
 
@@ -304,8 +260,9 @@ cancellation. Read response headers with `read_response`, then retain the body
 without polling it until the application accepts the tunnel. h3x may buffer
 received DATA in its bounded window during this wait; a full window backpressures
 the receive task. Only after acceptance should the caller consume the response
-body and produce WebSocket data on the request body. Abort the send future and
-drop the response body when abandoning the exchange.
+body and produce WebSocket data on the request body. When abandoning the
+exchange, explicitly cancel the upload and stop the download before dropping
+their handles.
 
 The server branches on `request.method()` and sends a 2xx response to accept a
 tunnel, passing `Method::CONNECT`. Both directions carry ordinary Body DATA frames.
@@ -315,8 +272,8 @@ consumer at its own boundary. There is no separate Tunnel type.
 CONNECT preserves all DATA payload bytes, including WebSocket masks,
 fragmentation, and negotiated compression. Unknown frames are skipped; trailing
 HEADERS and other prohibited frames produce a connection-level protocol error.
-Ordinary cancellation stays stream-local. GOAWAY stops admission while existing
-streams remain registered for draining until both directions finish or cancel.
+Ordinary cancellation stays stream-local. GOAWAY leaves admitted
+requests below the boundary active.
 
 This library provides the HTTP/3 capability only. Trusted backend routing,
 HTTP/1.1 Upgrade conversion, TLS dialing, subprotocol/extension validation, and

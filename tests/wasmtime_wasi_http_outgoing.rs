@@ -11,6 +11,7 @@ use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{HeaderValue, Method};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty};
+use qtransport::StopSending;
 use support::{Connection, connection_pair};
 use wasmtime::{
     Engine, Store,
@@ -39,7 +40,10 @@ fn fixture() -> &'static (Engine, Component) {
     })
 }
 
-type UploadJob = tokio::task::JoinHandle<h3x::Result<()>>;
+type UploadJob = (
+    tokio::task::JoinHandle<h3x::Result<()>>,
+    h3x::Response<h3x::Read>,
+);
 type HttpFuture<T> = Box<dyn Future<Output = Result<T, WasiHttpError>> + Send>;
 
 struct H3Hooks {
@@ -61,10 +65,18 @@ impl WasiHttpHooks for H3Hooks {
         response_done: HttpFuture<()>,
     ) -> HttpFuture<(http::Response<WasiBody>, HttpFuture<()>)> {
         assert_eq!(request.uri().scheme_str(), Some("https"));
+        // The fixture starts its follow-up only after releasing the previous
+        // response. Explicitly stop any remaining download on that stream.
+        if let Some((_, reader)) = self.uploads.lock().unwrap().last_mut() {
+            reader.stop(h3x::ErrorCode::NoError.into());
+        }
         let connection = self.connection.clone();
         let uploads = self.uploads.clone();
         Box::new(async move {
-            let (writer, reader) = connection.open_bi().await.map_err(body_error)?;
+            let (writer, reader) = connection
+                .request(request.method().clone(), request.uri().clone())
+                .await
+                .map_err(body_error)?;
             let method = request.method().clone();
             let request = request.map(|source| {
                 source
@@ -76,7 +88,7 @@ impl WasiHttpHooks for H3Hooks {
             uploads
                 .lock()
                 .unwrap()
-                .push(tokio::spawn(writer.write_request(request)));
+                .push((tokio::spawn(writer.write_request(request)), reader.clone()));
             let response = reader.read_response(method).await.map_err(body_error)?;
             Ok((
                 response.map(|source| source.map_err(body_error).boxed_unsync()),
@@ -159,7 +171,7 @@ async fn guest(client: h3x::H3Connection<Connection>, path: &str) {
         2,
         "scenario and healthy follow-up must both use h3x"
     );
-    for (index, job) in jobs.into_iter().enumerate() {
+    for (index, (job, _)) in jobs.into_iter().enumerate() {
         let writing = job.await.unwrap();
         if index == 0 && path.starts_with("/stopped-no-error/") {
             assert_eq!(writing.unwrap_err().code, h3x::ErrorCode::NoError);
@@ -178,8 +190,8 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         modes[1].to_owned(),
         modes[2].to_owned(),
     );
-    let (writer, reader) = server.accept_bi().await.unwrap();
-    let request = reader.read_request().await.unwrap();
+    let (mut reader, writer) = support::incoming(server).await;
+    let request = reader.clone().read_request().await.unwrap();
     assert_eq!(
         request.method(),
         if download == "head" {
@@ -217,7 +229,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         let mut source = request.into_body();
         let result = if read_upload == "stopped" || read_upload == "stopped-no-error" {
             assert!(source.frame().await.unwrap().unwrap().is_data());
-            drop(source);
+            reader.stop(h3x::ErrorCode::NoError.into());
             if read_upload == "stopped" {
                 Err(std::io::Error::other("server cancelled upload").into())
             } else {

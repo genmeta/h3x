@@ -106,13 +106,15 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
 
         // The writer must enforce the field-section limit advertised by the lamp.
         let limited = clients.pop().unwrap();
-        let (writer, _reader) = limited.open_bi().await?;
+        let (writer, reader) = limited.get("https://walle.lamp.dhttp.net/").await?;
         let oversized = Request::builder().uri("https://walle.lamp.dhttp.net/")
             .header("x-large", "x".repeat(MAX_FIELD_SECTION_SIZE as usize)).body(Full::new(Bytes::new()))?;
-        assert_eq!(writer.write_request(oversized).await.unwrap_err().code, ErrorCode::ExcessiveLoad);
+        writer.write_request(oversized).await?;
+        assert_eq!(reader.head_ready().await.unwrap_err().code, ErrorCode::ExcessiveLoad);
         limited.close(ErrorCode::NoError.into(), "test complete").await;
         for client in clients {
             client.goaway().await?;
+            client.close(ErrorCode::NoError.into(), "test complete").await;
         }
 
         assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
@@ -128,8 +130,8 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(WRITES.load(Ordering::SeqCst), 2);
 
         connection.clone().goaway().await?;
-        let error = connection.open_bi().await.err().expect("closed connection accepted a new stream");
-        assert_eq!(error.code, ErrorCode::RequestRejected);
+        // Local GOAWAY only stops requests initiated by the peer.
+        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
         drop(connection);
         native.close(0u32.into(), "test complete").await;
 

@@ -68,14 +68,18 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     async fn decode(&self, qpack: &ArcQpack, headers: frame::Headers) -> crate::Result<Vec<Field>> {
         let id = {
             let guard = self.0.lock().unwrap();
-            let reader = guard.as_ref().map_err(|goaway| rejected(goaway.id.into()))?;
+            let reader = guard
+                .as_ref()
+                .map_err(|goaway| rejected(goaway.id.into()))?;
             reader.stream_id()
         };
         let mut decoding = pin!(qpack.decode(id.into(), headers.field_section));
         // Serialize registration with GOAWAY, but release the half lock on every Pending.
         poll_fn(|cx| {
             let guard = self.0.lock().unwrap();
-            guard.as_ref().map_err(|goaway| rejected(goaway.id.into()))?;
+            guard
+                .as_ref()
+                .map_err(|goaway| rejected(goaway.id.into()))?;
             decoding.as_mut().poll(cx)
         })
         .await
@@ -129,7 +133,9 @@ impl<T: Transport> AsyncRead for ArcH3ReadStream<T> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let mut guard = self.0.lock().unwrap();
-        let reader = guard.as_mut().map_err(|goaway| rejected(goaway.id.into()))?;
+        let reader = guard
+            .as_mut()
+            .map_err(|goaway| rejected(goaway.id.into()))?;
         Pin::new(reader).poll_read(cx, buf)
     }
 }

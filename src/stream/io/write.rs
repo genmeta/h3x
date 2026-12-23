@@ -7,21 +7,9 @@ use crate::{
     ArcQpack, ArcWndBuf, Error, Result, Trailers, Transport,
     core::{Write, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
-    qpack::Field,
 };
 
 impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
-    async fn write_head(
-        &mut self,
-        qpack: &ArcQpack,
-        fields: Vec<Field>,
-        body: &ArcWndBuf,
-    ) -> Result<()> {
-        // Cancellation can also wake the task waiting for the head.
-        body.window.lock().unwrap().as_ref().map_err(Clone::clone)?;
-        self.write_header_frame(qpack, fields).await
-    }
-
     async fn write_body(
         &mut self,
         qpack: &ArcQpack,
@@ -49,10 +37,10 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
 
 impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<T> {
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
-        request.head_ready().await;
-        let (method, fields) = request.method_and_fields();
         async {
-            self.write_head(&qpack, fields, &request.body).await?;
+            request.head_ready().await?;
+            let (method, fields) = request.method_and_fields();
+            self.write_header_frame(&qpack, fields).await?;
             if method == Method::GET {
                 request
                     .body
@@ -77,10 +65,10 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
         method: Method,
         qpack: ArcQpack,
     ) -> Result<()> {
-        response.head_ready().await;
-        let (status, fields) = response.status_and_fields();
         async {
-            self.write_head(&qpack, fields, &response.body).await?;
+            response.head_ready().await?;
+            let (status, fields) = response.status_and_fields();
+            self.write_header_frame(&qpack, fields).await?;
             if matches!(method, Method::HEAD | Method::OPTIONS)
                 || status.is_informational()
                 || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)

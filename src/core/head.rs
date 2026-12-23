@@ -4,6 +4,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use crate::{Error, Result};
+
 /// Clones share the same request or response parts.
 #[derive(Clone, Debug)]
 pub(crate) struct ArcHead<H>(Arc<Mutex<H>>);
@@ -35,21 +37,26 @@ struct HeadReady {
     waker: Option<Waker>,
 }
 
-/// Shared notification that a message head was submitted.
-/// One task may wait at a time. A ready poll consumes the notification.
-#[derive(Clone, Debug, Default)]
-pub struct ArcHeadReady(Arc<Mutex<HeadReady>>);
+/// A single waiter can await the outcome of header submission repeatedly.
+#[derive(Clone, Debug)]
+pub struct ArcHeadReady(Arc<Mutex<Result<HeadReady>>>);
+
+impl Default for ArcHeadReady {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Ok(HeadReady::default()))))
+    }
+}
 
 impl Future for ArcHeadReady {
-    type Output = ();
+    type Output = Result<()>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = self.0.lock().unwrap();
-        if state.is_ready {
-            state.is_ready = false;
-            return Poll::Ready(());
+        let ready = state.as_mut().map_err(|error| error.clone())?;
+        if ready.is_ready {
+            return Poll::Ready(Ok(()));
         }
-        state.waker = Some(cx.waker().clone());
+        ready.waker = Some(cx.waker().clone());
         Poll::Pending
     }
 }
@@ -58,8 +65,26 @@ impl ArcHeadReady {
     pub fn submit(&self) {
         let waker = {
             let mut state = self.0.lock().unwrap();
-            state.is_ready = true;
-            state.waker.take()
+            let Ok(ready) = &mut *state else { return };
+            ready.is_ready = true;
+            ready.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// A failure after the headers were published belongs to the body.
+    pub fn error(&self, error: Error) {
+        let waker = {
+            let mut state = self.0.lock().unwrap();
+            let Ok(ready) = &mut *state else { return };
+            if ready.is_ready {
+                return;
+            }
+            let waker = ready.waker.take();
+            *state = Err(error);
+            waker
         };
         if let Some(waker) = waker {
             waker.wake();
