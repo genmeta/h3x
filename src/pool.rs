@@ -26,8 +26,7 @@ fn connection_error<T: Transport>(connection: &H3Connection<T>) -> Option<crate:
     if let Some(error) = connection.qpack.error() {
         return Some(error);
     }
-    let streams = connection.bi_streams.lock().unwrap();
-    if streams.local_not_goaway().is_err() || streams.remote_not_goaway().is_err() {
+    if !connection.bi_streams.can_open_bi() {
         Some(ErrorCode::RequestRejected.connection("connection is draining"))
     } else {
         None

@@ -40,7 +40,7 @@ async fn validates_ids_and_freezes_both_goaway_boundaries() {
 
     let remote = StreamId::new(Role::Client, Dir::Bi, 1);
     view.on_goaway(remote);
-    view.recv_goway().await.unwrap();
+    view.recv_goaway().await.unwrap();
     assert_eq!(
         view.remote_not_goway().unwrap_err().code,
         ErrorCode::RequestRejected

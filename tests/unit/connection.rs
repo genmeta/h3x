@@ -303,11 +303,9 @@ async fn open_bi_rejects_both_halves_if_peer_goaway_arrives_while_pending() {
     .await;
     connection
         .bi_streams
-        .lock()
-        .unwrap()
         .on_goaway(
             qbase::sid::StreamId::new(crate::Role::Client, qbase::sid::Dir::Bi, 0),
-            connection.qpack.clone(),
+            &connection.qpack,
         )
         .unwrap();
 
@@ -341,12 +339,7 @@ async fn local_goaway_blocks_opening_and_accepting() {
             (Io::default(), Io::default()),
         )),
     ));
-    connection
-        .bi_streams
-        .lock()
-        .unwrap()
-        .goaway(&connection.qpack)
-        .unwrap();
+    connection.bi_streams.goaway(&connection.qpack).unwrap();
     assert_eq!(
         connection.accept_bi().await.err().unwrap().code,
         ErrorCode::RequestRejected
@@ -442,7 +435,7 @@ async fn goaway_waits_for_flush_without_peer_goaway() {
     })
     .await;
     let mut shutdown = Box::pin(connection.clone().goaway());
-    connection.local_goaway().await;
+    connection.bi_streams.local_goaway().await;
     // There are no admitted requests and the peer has not sent GOAWAY.
     // Local GOAWAY must still be acknowledged before closing the transport.
     poll_fn(|cx| {

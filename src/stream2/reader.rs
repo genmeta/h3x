@@ -1,0 +1,126 @@
+use std::{
+    future::poll_fn,
+    io,
+    pin::{Pin, pin},
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+};
+
+use qtransport::{StopSending, VarInt};
+use tokio::io::{AsyncRead, ReadBuf};
+
+use super::{GetStreamId, rejected};
+use crate::{
+    ArcQpack, Error, ErrorCode, Goaway, Transport,
+    frame::{self, H3Frame},
+    qpack::Field,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NextFrame {
+    Data(usize),
+    Trailer(Vec<Field>),
+}
+
+pub(crate) struct ArcH3ReadStream<T: Transport>(Arc<Mutex<Result<T::StreamReader, Goaway>>>);
+
+impl<T: Transport> Clone for ArcH3ReadStream<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: Transport> ArcH3ReadStream<T> {
+    pub(super) fn new(reader: T::StreamReader) -> Self {
+        Self(Arc::new(Mutex::new(Ok(reader))))
+    }
+
+    pub(crate) fn stop(&self, code: VarInt) {
+        if let Ok(reader) = &mut *self.0.lock().unwrap() {
+            reader.stop(code.into());
+        }
+    }
+
+    pub(super) fn goaway(&self, goaway: Goaway) {
+        let mut guard = self.0.lock().unwrap();
+        if guard.is_ok() {
+            let mut reader = std::mem::replace(&mut *guard, Err(goaway)).unwrap();
+            drop(guard);
+            reader.stop(VarInt::from(ErrorCode::RequestRejected).into());
+        }
+    }
+}
+
+impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
+    async fn read_frame(&mut self) -> io::Result<Option<H3Frame>> {
+        while let Some(ty) = frame::be_frame_type(self).await? {
+            let length = frame::be_frame_length(self).await?;
+            if matches!(ty, frame::FrameType::Unknown(_)) {
+                frame::skip_payload(self, length.into()).await?;
+                continue;
+            }
+            return frame::be_frame_payload(self, ty, length).await.map(Some);
+        }
+        Ok(None)
+    }
+
+    async fn decode(&self, qpack: &ArcQpack, headers: frame::Headers) -> crate::Result<Vec<Field>> {
+        let id = {
+            let guard = self.0.lock().unwrap();
+            let reader = guard.as_ref().map_err(|goaway| rejected(goaway.id.into()))?;
+            reader.stream_id()
+        };
+        let mut decoding = pin!(qpack.decode(id.into(), headers.field_section));
+        // Serialize registration with GOAWAY, but release the half lock on every Pending.
+        poll_fn(|cx| {
+            let guard = self.0.lock().unwrap();
+            guard.as_ref().map_err(|goaway| rejected(goaway.id.into()))?;
+            decoding.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    pub(crate) async fn read_header_frame(
+        &mut self,
+        qpack: &ArcQpack,
+    ) -> crate::Result<Option<Vec<Field>>> {
+        match self.read_frame().await.map_err(Error::from_stream_io)? {
+            Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload).await.map(Some),
+            Some(_) => {
+                Err(ErrorCode::FrameUnexpected.connection("expected HEADERS before message body"))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Consume the declared DATA length before reading the next frame.
+    pub(crate) async fn read_next_frame(
+        &mut self,
+        qpack: &ArcQpack,
+    ) -> crate::Result<Option<NextFrame>> {
+        match self.read_frame().await.map_err(Error::from_stream_io)? {
+            Some(H3Frame::Headers(frame)) => {
+                let fields = self.decode(qpack, frame.payload).await?;
+                Ok(Some(NextFrame::Trailer(fields)))
+            }
+            Some(H3Frame::Data(frame)) => Ok(Some(NextFrame::Data(frame.payload.0))),
+            Some(_) => {
+                Err(ErrorCode::FrameUnexpected
+                    .connection("frame is not allowed on a request stream"))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+impl<T: Transport> AsyncRead for ArcH3ReadStream<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut guard = self.0.lock().unwrap();
+        let reader = guard.as_mut().map_err(|goaway| rejected(goaway.id.into()))?;
+        Pin::new(reader).poll_read(cx, buf)
+    }
+}
