@@ -31,10 +31,12 @@ Each endpoint can initiate requests and listen for peer requests concurrently.
 Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
 
-`get`, `post`, `head`, `put`, `delete` and `patch` take a path or a full URI.
-Use a full URI when the peer needs the scheme and authority. Each call awaits
-QUIC stream credit, then returns a `Request<Write>` and a `Response<Read>` with
-the same stream ID. Use `request(method, uri)` for other methods such as CONNECT.
+`get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
+a path or a full URI. Use a full URI when the peer needs the scheme and authority.
+`options("*")` targets the whole server. Use `connect("example.org:443")` for
+CONNECT and `request(method, uri)` for custom methods. Each call awaits QUIC
+stream credit, then returns a `Request<Write>` and a `Response<Read>` with the
+same stream ID.
 
 ```rust,no_run
 # async fn fetch(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
@@ -254,7 +256,10 @@ For CONNECT, drive `write_request` concurrently with response reception and use
 a streaming Body whose data producer can wait for the successful response.
 Before sending Extended CONNECT, check `connection.supports_extended_connect().await?`.
 It waits for validated peer SETTINGS and returns `false` when the peer omits
-or disables the setting. The peer can still reject a specific protocol.
+or disables the setting. With the native API, use
+`connection.connect("https://example.com/chat").await?` and call
+`request.set_protocol("websocket")` before flushing the request headers.
+The peer can still reject a specific protocol.
 The caller controls acceptance, rejection and
 cancellation. Read response headers with `read_response`, then retain the body
 without polling it until the application accepts the tunnel. h3x may buffer

@@ -48,6 +48,31 @@ where
         self.request(Method::PATCH, path).await
     }
 
+    /// Use `host:port` for CONNECT. For Extended CONNECT, pass a full URI
+    /// and call `request.set_protocol(...)` before submitting the headers.
+    pub async fn connect(
+        &self,
+        target: impl TryInto<Uri>,
+    ) -> Result<(Request<Write>, Response<Read>)> {
+        self.request(Method::CONNECT, target).await
+    }
+
+    /// Use `"*"` to request options for the server as a whole.
+    pub async fn options(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(Request<Write>, Response<Read>)> {
+        self.request(Method::OPTIONS, path).await
+    }
+
+    pub async fn trace(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+        self.request(Method::TRACE, path).await
+    }
+
+    pub async fn query(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+        self.request(Method::QUERY, path).await
+    }
+
     /// Open the request stream without waiting for a response. Write, flush or
     /// shut down the returned request to submit its headers.
     pub async fn request(

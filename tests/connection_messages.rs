@@ -11,18 +11,22 @@ use tokio::{
 };
 
 #[tokio::test]
-async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
+async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
     timeout(Duration::from_secs(3), async {
         let (client, server) = support::connection_pair();
         let listening = tokio::spawn(async move {
             server
                 .listen(|mut request, mut response| async move {
                     assert_eq!(request.stream_id(), response.stream_id());
-                    assert_eq!(request.path(), "/item?q=1");
+                    if request.method() == Method::OPTIONS {
+                        assert_eq!(request.path(), "*");
+                    } else {
+                        assert_eq!(request.path(), "/item?q=1");
+                    }
                     assert_eq!(request.headers()[header::ACCEPT], "text/plain");
                     let mut data = Vec::new();
                     request.read_to_end(&mut data).await?;
-                    if request.method() == Method::POST {
+                    if matches!(request.method(), Method::POST | Method::QUERY) {
                         assert_eq!(data, vec![42; 150_000]);
                     } else {
                         assert!(data.is_empty());
@@ -46,6 +50,9 @@ async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
             Method::PUT,
             Method::DELETE,
             Method::PATCH,
+            Method::OPTIONS,
+            Method::TRACE,
+            Method::QUERY,
         ]
         .into_iter()
         .enumerate()
@@ -56,7 +63,11 @@ async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
                 Method::HEAD => client.head(path).await,
                 Method::PUT => client.put(path).await,
                 Method::DELETE => client.delete(path).await,
-                _ => client.patch(path).await,
+                Method::PATCH => client.patch(path).await,
+                Method::OPTIONS => client.options("*").await,
+                Method::TRACE => client.trace(path).await,
+                Method::QUERY => client.query(path).await,
+                _ => unreachable!(),
             }
             .unwrap();
             assert_eq!(req.method(), method);
@@ -66,7 +77,7 @@ async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
             );
             assert_eq!(req.stream_id(), resp.stream_id());
             req.set_header(header::ACCEPT, HeaderValue::from_static("text/plain"));
-            if method == Method::POST {
+            if matches!(method, Method::POST | Method::QUERY) {
                 req.write_all(&vec![42; 150_000]).await.unwrap();
             }
             req.shutdown().await.unwrap();
@@ -77,7 +88,7 @@ async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
             resp.read_to_end(&mut data).await.unwrap();
             assert_eq!(
                 data,
-                if method == Method::HEAD {
+                if matches!(method, Method::HEAD | Method::OPTIONS) {
                     &b""[..]
                 } else {
                     b"ok"
@@ -85,6 +96,33 @@ async fn six_methods_deliver_decoded_heads_and_independent_bodies() {
             );
         }
         listening.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn connect_preserves_authority_and_allows_writes_after_acceptance() {
+    timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut request, mut response) = client.connect("example.org:443").await.unwrap();
+        request.flush().await.unwrap();
+        let (mut incoming, mut reply) = support::incoming(&server).await;
+        assert_eq!(incoming.method(), Method::CONNECT);
+        assert_eq!(incoming.authority(), "example.org:443");
+        assert!(incoming.scheme().is_empty());
+        assert!(incoming.path().is_empty());
+        reply.flush().await.unwrap();
+        response.head_ready().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        request.write_all(b"ping").await.unwrap();
+        request.shutdown().await.unwrap();
+        tokio::io::copy(&mut incoming, &mut reply).await.unwrap();
+        reply.shutdown().await.unwrap();
+        let mut echoed = Vec::new();
+        response.read_to_end(&mut echoed).await.unwrap();
+        assert_eq!(echoed, b"ping");
     })
     .await
     .unwrap();
