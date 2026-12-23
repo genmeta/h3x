@@ -155,10 +155,7 @@ async fn websocket_over_extended_connect() {
         ws.write_response(response, Method::CONNECT).await.unwrap();
         assert_eq!(collect(request.into_body()).await, CLIENT);
     });
-    let (ws, rs) = client
-        .request(Method::CONNECT, "https://example.com/chat")
-        .await
-        .unwrap();
+    let (ws, rs) = client.connect("https://example.com/chat").await.unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let source = StreamBody::new(async_stream::stream! {
         released.await.unwrap();
