@@ -2,32 +2,31 @@
 use std::{
     collections::{HashMap, HashSet},
     mem,
-    ops::Deref,
     pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
 
 use futures::task::AtomicWaker;
-use qbase::{ArcReceiving, sid::StreamId};
+use qbase::sid::StreamId;
 use qtransport::{CancelStream, StopSending};
 
 use super::{ArcH3Stream, H3ReadStream, H3WriteStream, StreamEventHandler, view::StreamView};
 use crate::{ArcQpack, Error, ErrorCode, Result, Role};
 
 /// Admission boundaries and registered streams share the connection's lock.
-pub(crate) struct BiStreams<R: StopSending, W: CancelStream> {
+struct BiStreams<R: StopSending, W: CancelStream> {
     view: StreamView,
-    pub(crate) reads: HashMap<u64, ArcH3Stream<R>>,
-    pub(crate) writes: HashMap<u64, ArcH3Stream<W>>,
+    reads: HashMap<u64, ArcH3Stream<R>>,
+    writes: HashMap<u64, ArcH3Stream<W>>,
     drain: ArcDrain,
 }
 
 impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
-    pub(crate) fn new(role: Role) -> Self {
+    fn new(role: Role) -> Self {
         Self {
             view: StreamView::new(role),
             reads: HashMap::default(),
@@ -36,7 +35,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         }
     }
 
-    pub(crate) fn try_wake(&self) {
+    fn try_wake(&self) {
         self.drain
             .clean_if(|| self.reads.is_empty() && self.writes.is_empty());
     }
@@ -51,28 +50,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         self.try_wake();
     }
 
-    pub(crate) fn local_not_goaway(&self) -> Result<()> {
-        self.view.local_not_goaway()
-    }
-
-    pub(crate) fn remote_not_goaway(&self) -> Result<()> {
-        self.view.remote_not_goway()
-    }
-
-    pub(crate) fn accept(&mut self, id: StreamId) -> Result<()> {
-        self.view.local_not_goaway()?;
-        self.view.accept(id)
-    }
-
-    pub(crate) fn local_goaway(&self) -> impl Future<Output = StreamId> + use<R, W> {
-        self.view.local_goaway()
-    }
-
-    pub(crate) fn recv_goaway(&self) -> ArcReceiving<()> {
-        self.view.recv_goaway()
-    }
-
-    pub(crate) fn reject_from(&mut self, id: u64, qpack: &ArcQpack) -> Result<()> {
+    fn reject_from(&mut self, id: u64, qpack: &ArcQpack) -> Result<()> {
         let error = ErrorCode::RequestRejected.stream("request rejected by GOAWAY");
         let mut rejected = HashSet::new();
         for (id, read) in remove_rejected(&mut self.reads, id) {
@@ -90,21 +68,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         Ok(())
     }
 
-    /// Freeze admission and cancel rejected requests without waiting for the write.
-    pub(crate) fn goaway(&mut self, qpack: &ArcQpack) -> Result<StreamId> {
-        let id = self.view.goaway();
-        self.drain.goaway();
-        self.reject_from(id.into(), qpack)?;
-        Ok(id)
-    }
-
-    pub(crate) fn on_goaway(&mut self, id: StreamId, qpack: ArcQpack) -> Result<()> {
-        self.view.on_goaway(id);
-        self.reject_from(id.into(), &qpack)?;
-        Ok(())
-    }
-
-    pub(crate) fn close(&mut self, error: Error) {
+    fn close(&mut self, error: Error) {
         let reads = mem::take(&mut self.reads);
         let writes = mem::take(&mut self.writes);
         for read in reads.into_values() {
@@ -116,7 +80,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
         self.try_wake();
     }
 
-    pub(crate) fn close_after_transport(&mut self, error: Error) {
+    fn close_after_transport(&mut self, error: Error) {
         let reads = mem::take(&mut self.reads);
         let writes = mem::take(&mut self.writes);
         for read in reads.into_values() {
@@ -130,7 +94,7 @@ impl<R: StopSending, W: CancelStream> BiStreams<R, W> {
 }
 
 pub(crate) struct ArcBiStreams<R: StopSending, W: CancelStream> {
-    pub(crate) inner: Arc<Mutex<BiStreams<R, W>>>,
+    inner: Arc<Mutex<BiStreams<R, W>>>,
 }
 
 impl<R: StopSending, W: CancelStream> Clone for ArcBiStreams<R, W> {
@@ -141,19 +105,49 @@ impl<R: StopSending, W: CancelStream> Clone for ArcBiStreams<R, W> {
     }
 }
 
-impl<R: StopSending, W: CancelStream> Deref for ArcBiStreams<R, W> {
-    type Target = Mutex<BiStreams<R, W>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
 impl<R: StopSending, W: CancelStream> ArcBiStreams<R, W> {
     pub(crate) fn new(role: Role) -> Self {
         Self {
             inner: Arc::new(Mutex::new(BiStreams::new(role))),
         }
+    }
+
+    pub(crate) fn can_open_bi(&self) -> bool {
+        let streams = self.inner.lock().unwrap();
+        streams.view.local_not_goaway().is_ok() && streams.view.remote_not_goway().is_ok()
+    }
+
+    pub(crate) async fn local_goaway(&self) -> StreamId {
+        let notification = self.inner.lock().unwrap().view.local_goaway();
+        notification.await
+    }
+
+    pub(crate) async fn peer_away(&self) {
+        let notification = self.inner.lock().unwrap().view.recv_goaway();
+        let _ = notification.await;
+    }
+
+    /// Freeze admission and cancel rejected requests without waiting for the write.
+    pub(crate) fn goaway(&self, qpack: &ArcQpack) -> Result<StreamId> {
+        let mut streams = self.inner.lock().unwrap();
+        let id = streams.view.goaway();
+        streams.drain.goaway();
+        streams.reject_from(id.into(), qpack)?;
+        Ok(id)
+    }
+
+    pub(crate) fn on_goaway(&self, id: StreamId, qpack: &ArcQpack) -> Result<()> {
+        let mut streams = self.inner.lock().unwrap();
+        streams.view.on_goaway(id);
+        streams.reject_from(id.into(), qpack)
+    }
+
+    pub(crate) fn close(&self, error: Error) {
+        self.inner.lock().unwrap().close(error);
+    }
+
+    pub(crate) fn close_after_transport(&self, error: Error) {
+        self.inner.lock().unwrap().close_after_transport(error);
     }
 
     /// Wait for both directions to finish after admission has been frozen.
@@ -214,6 +208,8 @@ impl Future for ArcDrain {
         guard.poll(cx)
     }
 }
+
+type BiStream<R, W> = (StreamId, (R, W));
 
 impl<R, W> ArcBiStreams<R, W>
 where
@@ -305,20 +301,75 @@ where
         })
     }
 
-    // The caller holds the admission lock across checking and registration.
-    pub(crate) fn insert(
+    // Each poll holds the admission lock until Pending or registration.
+    pub(crate) fn poll_open_bi<F>(
+        &self,
+        cx: &mut Context<'_>,
+        opening: Pin<&mut F>,
+        qpack: &ArcQpack,
+    ) -> Poll<Result<(H3WriteStream<W>, H3ReadStream<R>)>>
+    where
+        F: Future<Output = std::result::Result<Option<BiStream<R, W>>, qtransport::Error>>,
+    {
+        let mut streams = self.inner.lock().unwrap();
+        streams.view.local_not_goaway()?;
+        let (id, (mut recv, mut send)) = ready!(opening.poll(cx))?.ok_or_else(|| {
+            ErrorCode::StreamCreationError
+                .connection("transport cannot open a bidirectional stream")
+        })?;
+        if let Err(error) = streams.view.remote_not_goway() {
+            recv.stop(ErrorCode::RequestRejected.as_u64());
+            send.cancel(ErrorCode::RequestRejected.as_u64());
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(self.insert(
+            &mut streams,
+            id.into(),
+            recv,
+            send,
+            qpack.clone(),
+        )))
+    }
+
+    pub(crate) fn poll_accept_bi<F>(
+        &self,
+        cx: &mut Context<'_>,
+        accepting: Pin<&mut F>,
+        qpack: &ArcQpack,
+    ) -> Poll<Result<(H3WriteStream<W>, H3ReadStream<R>)>>
+    where
+        F: Future<Output = std::result::Result<BiStream<R, W>, qtransport::Error>>,
+    {
+        let mut streams = self.inner.lock().unwrap();
+        streams.view.local_not_goaway()?;
+        let (id, (mut recv, mut send)) = ready!(accepting.poll(cx))?;
+        if let Err(error) = streams.view.accept(id) {
+            recv.stop(error.code.as_u64());
+            send.cancel(error.code.as_u64());
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(self.insert(
+            &mut streams,
+            id.into(),
+            recv,
+            send,
+            qpack.clone(),
+        )))
+    }
+
+    fn insert(
         &self,
         guard: &mut BiStreams<R, W>,
         id: u64,
         recv: R,
         send: W,
         qpack: ArcQpack,
-    ) -> (H3ReadStream<R>, H3WriteStream<W>) {
+    ) -> (H3WriteStream<W>, H3ReadStream<R>) {
         let read = H3ReadStream::new(id, recv, qpack.clone(), self.read_event_handler(id));
         let write = H3WriteStream::new(id, send, qpack, self.write_event_handler(id));
         guard.reads.insert(id, read.state.clone());
         guard.writes.insert(id, write.state.clone());
-        (read, write)
+        (write, read)
     }
 }
 
