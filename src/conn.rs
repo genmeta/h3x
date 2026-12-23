@@ -11,13 +11,11 @@ use qbase::{
 
 use crate::{
     Error, ErrorCode, Result, Role, Transport,
+    control::Control,
     frame::{self, StreamType},
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
     stream::ArcH3Streams,
 };
-
-pub(crate) mod control;
-mod requests;
 
 pub(crate) fn reject_push_stream(role: Role) -> Error {
     match role {
@@ -32,7 +30,7 @@ pub(crate) fn reject_push_stream(role: Role) -> Error {
 pub struct H3Connection<T: Transport> {
     pub(crate) quic_conn: T,
     pub(crate) qpack: ArcQpack,
-    pub(crate) control: Arc<control::Control<T::StreamWriter>>,
+    pub(crate) control: Arc<Control<T::StreamWriter>>,
     pub(crate) client_streams: ArcH3Streams<T, Client>,
     pub(crate) server_streams: ArcH3Streams<T, Server>,
     pub(crate) on_unreusable: Arc<Mutex<Option<UnreusableCallback<T>>>>,
@@ -78,7 +76,7 @@ impl<T: Transport> H3Connection<T> {
             async move { qpack.sync_decoder_with(transport).await }
         });
 
-        let control = Arc::new(control::Control::new(settings));
+        let control = Arc::new(Control::new(settings));
         tokio::spawn({
             let control = control.clone();
             let qpack = qpack.clone();

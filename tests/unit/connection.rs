@@ -20,9 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
     Error, ErrorCode, H3Connection, Role, Settings, Transport, WriteRequest,
-    connection::{control::Control, reject_push_stream},
-    frame,
-    stream::ArcH3Streams,
+    conn::reject_push_stream, control::Control, frame, stream::ArcH3Streams,
 };
 
 #[derive(Default)]
