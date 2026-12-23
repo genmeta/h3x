@@ -4,6 +4,8 @@ mod standalone {
     pub(crate) mod stream2;
 }
 
+mod messages;
+
 use std::{
     collections::VecDeque,
     future::pending,
@@ -351,16 +353,38 @@ async fn explicit_removal_is_independent_for_each_half() {
     let io = Quic::new(Role::Client);
     let (read, write) = io.queue(0);
     let client = Active::new(io, qpack());
-    let (id, (w, mut r)) = client.open_bi().await.unwrap();
-    w.cancel(ErrorCode::NoError.into());
+    let (id, (mut w, mut r)) = client.open_bi().await.unwrap();
+    CancelStream::cancel(&mut w, ErrorCode::NoError.into());
     assert!(client.remove_write(id).is_some());
     assert!(client.remove_write(id).is_none());
     assert_eq!(r.read(&mut [0]).await.unwrap(), 0);
     client.on_goaway(sid(0)).unwrap();
-    r.stop(ErrorCode::NoError.into());
+    StopSending::stop(&mut r, ErrorCode::NoError.into());
     assert_eq!(write.codes(), [ErrorCode::NoError.as_u64()]);
     assert_eq!(read.codes(), [ErrorCode::RequestRejected.as_u64()]);
     assert!(client.remove_read(id).is_none());
+}
+
+#[tokio::test]
+async fn cancellation_through_clones_reaches_only_the_target_half() {
+    let io = Quic::new(Role::Client);
+    let (read, write) = io.queue(0);
+    let client = Active::new(io, qpack());
+    let (_, (mut w, mut r)) = client.open_bi().await.unwrap();
+
+    r.clone().stop(ErrorCode::RequestCancelled.into());
+    assert_eq!(read.codes(), [ErrorCode::RequestCancelled.as_u64()]);
+    assert!(write.codes().is_empty());
+    let error = r.read_u8().await.unwrap_err();
+    assert_eq!(
+        Error::from_stream_io(error).code,
+        ErrorCode::RequestCancelled
+    );
+
+    w.clone().cancel(ErrorCode::NoError.into());
+    assert_eq!(write.codes(), [ErrorCode::NoError.as_u64()]);
+    let error = w.write(b"x").await.unwrap_err();
+    assert_eq!(Error::from_stream_io(error).code, ErrorCode::NoError);
 }
 
 fn field(name: &'static [u8], value: &'static [u8]) -> Field {

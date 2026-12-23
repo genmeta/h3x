@@ -74,11 +74,16 @@ impl<IO> Response<IO> {
 
     /// Convert response metadata to QPACK fields.
     pub(crate) fn fields(&self) -> Vec<Field> {
+        self.status_and_fields().1
+    }
+
+    pub(crate) fn status_and_fields(&self) -> (StatusCode, Vec<Field>) {
         let head = self.head.lock();
-        super::fields(
+        let fields = super::fields(
             [(b":status".as_slice(), Some(head.status.as_str()))],
             &head.headers,
-        )
+        );
+        (head.status, fields)
     }
 
     pub fn body(&self) -> &ArcWndBuf {
@@ -97,7 +102,7 @@ impl<IO> Response<IO> {
     }
 }
 
-impl Clone for Response<Write> {
+impl<IO> Clone for Response<IO> {
     fn clone(&self) -> Self {
         Self {
             stream_id: self.stream_id,
@@ -155,6 +160,10 @@ impl Response<Read> {
         fields: Vec<Field>,
         body: ArcWndBuf,
     ) -> Result<Self> {
+        Ok(Self::from_parts(stream_id, Self::parse_head(fields)?, body))
+    }
+
+    pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::response::Parts> {
         let mut status = None;
 
         let mut response = http::Response::new(());
@@ -193,7 +202,7 @@ impl Response<Read> {
         *response.status_mut() =
             status.ok_or_else(|| ErrorCode::MessageError.stream("missing or invalid :status"))?;
         *response.version_mut() = http::Version::HTTP_3;
-        Ok(Self::from_parts(stream_id, response.into_parts().0, body))
+        Ok(response.into_parts().0)
     }
 }
 
@@ -246,6 +255,7 @@ impl StopSending for Response<Read> {
 impl CancelStream for Response<Write> {
     fn cancel(&mut self, error_code: VarInt) {
         self.body.cancel(error_code);
+        self.head_ready.submit();
     }
 }
 

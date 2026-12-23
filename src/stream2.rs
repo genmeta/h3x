@@ -1,4 +1,5 @@
 //! Bidirectional requests, grouped by the HTTP role of the local endpoint.
+pub(crate) mod io;
 pub(crate) mod reader;
 pub(crate) mod writer;
 
@@ -14,6 +15,7 @@ use qbase::{
     varint::VarInt,
 };
 use qtransport::{CancelStream, StopSending};
+pub(crate) use io::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub(crate) use reader::ArcH3ReadStream;
 pub(crate) use writer::ArcH3WriteStream;
 

@@ -8,7 +8,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
     ArcWndBuf, ErrorCode, Result,
-    common::{Read, Write, request::Request, response::Response},
+    core::{Read, Write, request::Request, response::Response},
     qpack::Field,
 };
 

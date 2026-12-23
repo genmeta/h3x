@@ -1,18 +1,19 @@
 #![doc = include_str!("../README.md")]
 
-pub(crate) mod common;
 pub(crate) mod connection;
+pub(crate) mod core;
 mod error;
 pub(crate) mod frame;
 pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
-pub use common::{
+pub use core::{
     head::ArcHeadReady,
     request::{ReadRequest, WriteRequest},
     response::{ReadResponse, WriteResponse},
 };
+
 pub use connection::{H3Connection, Settings, UnreusableCallback};
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
@@ -34,8 +35,8 @@ pub const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = frame::SETTINGS_ENABLE_CONNECT
 pub const ALPN: &[u8] = b"h3";
 
 /// Shared body storage, also available under its original ArcWndBuf name.
-pub use common::wnd_buf::ArcWndBuf;
-pub use common::{trailers::Trailers, wnd_buf::ArcWndBuf as WndBuf};
+pub use core::wnd_buf::ArcWndBuf;
+pub use core::{trailers::Trailers, wnd_buf::ArcWndBuf as WndBuf};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type Body = http_body_util::combinators::UnsyncBoxBody<bytes::Bytes, BoxError>;
