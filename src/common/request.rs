@@ -11,14 +11,14 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::{Read, Write, trailers::Trailers};
+use super::{Read, Write, head::ArcHead, trailers::Trailers};
 use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 
 /// An HTTP request and its shared streaming body.
 #[derive(Debug)]
 pub struct Request<IO> {
     stream_id: StreamId,
-    pub(crate) head: http::request::Parts,
+    pub(crate) head: ArcHead<http::request::Parts>,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -40,7 +40,7 @@ impl<IO> Request<IO> {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         Self {
             stream_id,
-            head,
+            head: ArcHead::new(head),
             body,
             trailers,
             _io: PhantomData,
@@ -49,64 +49,71 @@ impl<IO> Request<IO> {
 
     /// Split this request into its metadata and shared streaming body.
     pub fn into_parts(self) -> (http::request::Parts, ArcWndBuf) {
-        let mut head = self.head;
+        let mut head = self.head.into_inner();
         head.extensions.insert(self.trailers);
         (head, self.body)
     }
 
-    pub fn method(&self) -> &Method {
-        &self.head.method
+    pub fn method(&self) -> Method {
+        self.head.lock().method.clone()
     }
 
-    pub fn uri(&self) -> &Uri {
-        &self.head.uri
+    pub fn uri(&self) -> Uri {
+        self.head.lock().uri.clone()
     }
 
-    pub fn protocol(&self) -> Option<&str> {
-        self.head.extensions.get::<Arc<str>>().map(AsRef::as_ref)
+    pub fn protocol(&self) -> Option<Arc<str>> {
+        self.head.lock().extensions.get::<Arc<str>>().cloned()
     }
 
-    pub fn authority(&self) -> &str {
-        self.head.uri.authority().map_or("", |value| value.as_str())
-    }
-
-    pub fn path(&self) -> &str {
+    pub fn authority(&self) -> String {
         self.head
+            .lock()
+            .uri
+            .authority()
+            .map_or("", http::uri::Authority::as_str)
+            .to_owned()
+    }
+
+    pub fn path(&self) -> String {
+        self.head
+            .lock()
             .uri
             .path_and_query()
-            .map_or("", |value| value.as_str())
+            .map_or("", http::uri::PathAndQuery::as_str)
+            .to_owned()
     }
 
-    pub fn scheme(&self) -> &str {
-        self.head.uri.scheme_str().unwrap_or("")
+    pub fn scheme(&self) -> String {
+        self.head.lock().uri.scheme_str().unwrap_or("").to_owned()
     }
 
-    pub fn headers(&self) -> &HeaderMap {
-        &self.head.headers
+    pub fn headers(&self) -> HeaderMap {
+        self.head.lock().headers.clone()
     }
 
-    pub(crate) fn pseudo_headers(&self) -> [(&'static [u8], Option<&str>); 5] {
-        [
-            (b":method", Some(self.head.method.as_str())),
-            (b":scheme", self.head.uri.scheme_str()),
+    /// Read pseudo-headers and regular fields under the same lock.
+    pub(crate) fn fields(&self) -> Vec<Field> {
+        let head = self.head.lock();
+        let pseudo: [(&[u8], Option<&str>); 5] = [
+            (b":method", Some(head.method.as_str())),
+            (b":scheme", head.uri.scheme_str()),
             (
                 b":authority",
-                self.head.uri.authority().map(http::uri::Authority::as_str),
+                head.uri.authority().map(http::uri::Authority::as_str),
             ),
             (
                 b":path",
-                self.head
-                    .uri
+                head.uri
                     .path_and_query()
                     .map(http::uri::PathAndQuery::as_str),
             ),
-            (b":protocol", self.protocol()),
-        ]
-    }
-
-    /// Convert request metadata to QPACK fields.
-    pub(crate) fn fields(&self) -> Vec<Field> {
-        super::fields(self.pseudo_headers(), self.headers())
+            (
+                b":protocol",
+                head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
+            ),
+        ];
+        super::fields(pseudo, &head.headers)
     }
 
     pub fn body(&self) -> &ArcWndBuf {
@@ -141,16 +148,17 @@ impl Request<Write> {
     pub(crate) fn from_http(stream_id: StreamId, request: http::Request<ArcWndBuf>) -> Self {
         let (mut head, body) = request.into_parts();
         head.version = http::Version::HTTP_3;
-        let mut request = Self::from_parts(stream_id, head, body);
-        request.normalize_websocket_scheme();
-        request
+        Self::normalize_websocket_scheme(&mut head);
+        Self::from_parts(stream_id, head, body)
     }
 
-    fn normalize_websocket_scheme(&mut self) {
-        if self.head.method != Method::CONNECT || self.protocol() != Some("websocket") {
+    fn normalize_websocket_scheme(head: &mut http::request::Parts) {
+        if head.method != Method::CONNECT
+            || head.extensions.get::<Arc<str>>().map(AsRef::as_ref) != Some("websocket")
+        {
             return;
         }
-        let Some(scheme) = self.head.uri.scheme_str() else {
+        let Some(scheme) = head.uri.scheme_str() else {
             return;
         };
         let scheme = match scheme {
@@ -159,40 +167,44 @@ impl Request<Write> {
             _ => return,
         };
         let mut uri = Uri::builder().scheme(scheme);
-        if let Some(authority) = self.head.uri.authority() {
+        if let Some(authority) = head.uri.authority() {
             uri = uri.authority(authority.clone());
         }
-        if let Some(path) = self.head.uri.path_and_query() {
+        if let Some(path) = head.uri.path_and_query() {
             uri = uri.path_and_query(path.clone());
         }
-        self.head.uri = uri.build().expect("existing URI components remain valid");
+        head.uri = uri.build().expect("existing URI components remain valid");
+    }
+
+    fn update_target(&mut self, update: impl FnOnce(&mut http::request::Parts)) -> &mut Self {
+        let mut head = self.head.lock();
+        update(&mut head);
+        Self::normalize_websocket_scheme(&mut head);
+        drop(head);
+        self
     }
 
     pub fn set_method(&mut self, method: Method) -> &mut Self {
-        self.head.method = method;
-        self.normalize_websocket_scheme();
-        self
+        self.update_target(|head| head.method = method)
     }
 
     pub fn set_uri(&mut self, uri: Uri) -> &mut Self {
-        self.head.uri = uri;
-        self.normalize_websocket_scheme();
-        self
+        self.update_target(|head| head.uri = uri)
     }
 
     pub fn set_protocol(&mut self, protocol: &str) -> &mut Self {
-        self.head.extensions.insert(Arc::<str>::from(protocol));
-        self.normalize_websocket_scheme();
-        self
+        self.update_target(|head| {
+            head.extensions.insert(Arc::<str>::from(protocol));
+        })
     }
 
     pub fn set_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        self.head.headers.insert(name, value);
+        self.head.lock().headers.insert(name, value);
         self
     }
 
     pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        self.head.headers.append(name, value);
+        self.head.lock().headers.append(name, value);
         self
     }
 

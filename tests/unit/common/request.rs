@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::Method;
+use http::{HeaderValue, Method, StatusCode, header};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 
 use crate::{
@@ -86,7 +86,7 @@ fn accepts_flexible_connect_pseudo_headers() {
         (":protocol", "websocket"),
     ])
     .unwrap();
-    assert_eq!(extended.protocol(), Some("websocket"));
+    assert_eq!(extended.protocol().as_deref(), Some("websocket"));
 
     parse(&[
         (":method", "CONNECT"),
@@ -161,7 +161,7 @@ fn websocket_uri_schemes_are_normalized() {
         .unwrap();
     let mut request = Request::from_http(stream_id(), request);
     request.set_protocol("websocket");
-    assert_eq!(request.protocol(), Some("websocket"));
+    assert_eq!(request.protocol().as_deref(), Some("websocket"));
     assert_eq!(request.scheme(), "https");
 }
 
@@ -182,4 +182,63 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
     response.stop(ErrorCode::RequestCancelled.into());
     assert_eq!(request.clone().stream_id(), id);
     assert_eq!(response.stream_id(), id);
+}
+
+#[test]
+fn request_clone_encodes_changes_made_after_cloning() {
+    let mut request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
+    let writer = request.clone();
+    request
+        .set_method(Method::CONNECT)
+        .set_uri("wss://example.com/chat?room=1".parse().unwrap())
+        .set_protocol("websocket")
+        .set_header(header::ACCEPT, HeaderValue::from_static("text/plain"))
+        .append_header(header::ACCEPT, HeaderValue::from_static("application/json"));
+
+    assert_eq!(writer.method(), Method::CONNECT);
+    assert_eq!(writer.uri(), "https://example.com/chat?room=1");
+    assert_eq!(writer.path(), "/chat?room=1");
+    assert_eq!(writer.headers().get_all(header::ACCEPT).iter().count(), 2);
+    assert_eq!(
+        writer.fields(),
+        fields(&[
+            (":method", "CONNECT"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/chat?room=1"),
+            (":protocol", "websocket"),
+            ("accept", "text/plain"),
+            ("accept", "application/json"),
+        ])
+    );
+    let (head, _) = writer.into_parts();
+    request.set_method(Method::GET);
+    assert_eq!(head.method, Method::CONNECT);
+    assert_eq!(head.uri, "https://example.com/chat?room=1");
+}
+
+#[test]
+fn response_clone_observes_status_and_sensitive_headers() {
+    let mut response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
+    let writer = response.clone();
+    let mut cookie = HeaderValue::from_static("a=1");
+    cookie.set_sensitive(true);
+    response
+        .set_status(StatusCode::CREATED)
+        .set_header(header::SET_COOKIE, cookie)
+        .append_header(header::SET_COOKIE, HeaderValue::from_static("b=2"));
+
+    let mut expected = fields(&[
+        (":status", "201"),
+        ("set-cookie", "a=1"),
+        ("set-cookie", "b=2"),
+    ]);
+    expected[1].never_index = true;
+    assert_eq!(writer.status(), StatusCode::CREATED);
+    assert!(writer.headers()[header::SET_COOKIE].is_sensitive());
+    assert_eq!(writer.fields(), expected);
+    let (head, _) = writer.into_parts();
+    response.set_status(StatusCode::OK);
+    assert_eq!(head.status, StatusCode::CREATED);
+    assert!(head.headers[header::SET_COOKIE].is_sensitive());
 }

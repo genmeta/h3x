@@ -10,14 +10,14 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::{Read, Write, trailers::Trailers};
+use super::{Read, Write, head::ArcHead, trailers::Trailers};
 use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 
 /// An HTTP response and its shared streaming body.
 #[derive(Debug)]
 pub struct Response<IO> {
     stream_id: StreamId,
-    pub(crate) head: http::response::Parts,
+    pub(crate) head: ArcHead<http::response::Parts>,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -39,7 +39,7 @@ impl<IO> Response<IO> {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         Self {
             stream_id,
-            head,
+            head: ArcHead::new(head),
             body,
             trailers,
             _io: PhantomData,
@@ -48,26 +48,26 @@ impl<IO> Response<IO> {
 
     /// Split this response into its metadata and shared streaming body.
     pub fn into_parts(self) -> (http::response::Parts, ArcWndBuf) {
-        let mut head = self.head;
+        let mut head = self.head.into_inner();
         head.extensions.insert(self.trailers);
         (head, self.body)
     }
 
     pub fn status(&self) -> StatusCode {
-        self.head.status
+        self.head.lock().status
     }
 
-    pub fn headers(&self) -> &HeaderMap {
-        &self.head.headers
-    }
-
-    pub(crate) fn pseudo_headers(&self) -> [(&'static [u8], Option<&str>); 1] {
-        [(b":status", Some(self.head.status.as_str()))]
+    pub fn headers(&self) -> HeaderMap {
+        self.head.lock().headers.clone()
     }
 
     /// Convert response metadata to QPACK fields.
     pub(crate) fn fields(&self) -> Vec<Field> {
-        super::fields(self.pseudo_headers(), self.headers())
+        let head = self.head.lock();
+        super::fields(
+            [(b":status".as_slice(), Some(head.status.as_str()))],
+            &head.headers,
+        )
     }
 
     pub fn body(&self) -> &ArcWndBuf {
@@ -106,17 +106,17 @@ impl Response<Write> {
     }
 
     pub fn set_status(&mut self, status: StatusCode) -> &mut Self {
-        self.head.status = status;
+        self.head.lock().status = status;
         self
     }
 
     pub fn set_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        self.head.headers.insert(name, value);
+        self.head.lock().headers.insert(name, value);
         self
     }
 
     pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        self.head.headers.append(name, value);
+        self.head.lock().headers.append(name, value);
         self
     }
 

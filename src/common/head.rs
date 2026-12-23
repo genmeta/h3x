@@ -1,8 +1,33 @@
 use std::{
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll, Waker},
 };
+
+/// Clones share the same request or response parts.
+#[derive(Clone, Debug)]
+pub(crate) struct ArcHead<H>(Arc<Mutex<H>>);
+
+impl<H> ArcHead<H> {
+    pub(super) fn new(head: H) -> Self {
+        Self(Arc::new(Mutex::new(head)))
+    }
+
+    pub(super) fn lock(&self) -> MutexGuard<'_, H> {
+        self.0.lock().unwrap()
+    }
+
+    /// Move out uniquely owned parts, or snapshot them if another handle remains.
+    pub(crate) fn into_inner(self) -> H
+    where
+        H: Clone,
+    {
+        match Arc::try_unwrap(self.0) {
+            Ok(head) => head.into_inner().unwrap(),
+            Err(head) => head.lock().unwrap().clone(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 struct HeadReady {

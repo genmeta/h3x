@@ -385,7 +385,7 @@ where
             }
         });
         Ok(http::Request::from_parts(
-            request.head,
+            request.head.into_inner(),
             incoming_body(request.body, request.trailers, consumer_lifetime),
         ))
     }
@@ -430,9 +430,10 @@ where
             reader.qpack.error().unwrap_or(failure)
         })?;
 
+        let head = response.head.into_inner();
         let body_allowed = request_method != http::Method::HEAD
-            && response.status() != http::StatusCode::NO_CONTENT
-            && response.status() != http::StatusCode::NOT_MODIFIED;
+            && head.status != http::StatusCode::NO_CONTENT
+            && head.status != http::StatusCode::NOT_MODIFIED;
         let message_trailers = response.trailers.clone();
         let (consumer_lifetime, consumer_dropped) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -513,7 +514,7 @@ where
             }
         });
         Ok(http::Response::from_parts(
-            response.head,
+            head,
             incoming_body(response.body, response.trailers, consumer_lifetime),
         ))
     }
