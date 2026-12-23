@@ -115,17 +115,17 @@ impl AsyncWrite for Io {
 }
 
 impl StopSending for Io {
-    fn stop(&mut self, code: u64) {
+    fn stop(&mut self, code: VarInt) {
         if let Some(codes) = &self.stop_codes {
-            codes.lock().unwrap().push(code);
+            codes.lock().unwrap().push(code.inner());
         }
     }
 }
 
 impl CancelStream for Io {
-    fn cancel(&mut self, code: u64) {
+    fn cancel(&mut self, code: VarInt) {
         if let Some(codes) = &self.cancel_codes {
-            codes.lock().unwrap().push(code);
+            codes.lock().unwrap().push(code.inner());
         }
     }
 }

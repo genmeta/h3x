@@ -8,6 +8,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
+use qtransport::VarInt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::Error;
@@ -282,9 +283,9 @@ impl ArcWndBuf {
         }
     }
 
-    pub(crate) fn cancel(&self, code: u64) {
+    pub(crate) fn cancel(&self, code: VarInt) {
         self.error(
-            crate::ErrorCode::try_from(code)
+            crate::ErrorCode::try_from(code.inner())
                 .unwrap_or(crate::ErrorCode::InternalError)
                 .stream("body cancelled"),
         );
@@ -330,25 +331,25 @@ impl AsyncWrite for ArcWndBuf {
 }
 
 impl qtransport::StopSending for &ArcWndBuf {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
 impl qtransport::StopSending for ArcWndBuf {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
 impl qtransport::CancelStream for &ArcWndBuf {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
 impl qtransport::CancelStream for ArcWndBuf {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }

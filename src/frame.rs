@@ -150,7 +150,7 @@ pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
     }
     let ty = VarInt::read_from(&mut first.as_slice().chain(reader)).await?;
     ty.ok_or_else(|| ErrorCode::FrameError.connection("frame is missing a complete type"))?
-        .into_u64()
+        .inner()
         .try_into()
         .map(Some)
         .map_err(io::Error::other)
@@ -189,7 +189,7 @@ pub(crate) async fn be_frame_payload<T: AsyncRead + Unpin + ?Sized>(
     let frame = match ty {
         FrameType::Data => H3Frame::Data(Frame {
             length,
-            payload: Data(usize::try_from(length.into_u64()).map_err(|error| {
+            payload: Data(usize::try_from(length.inner()).map_err(|error| {
                 io::Error::other(
                     ErrorCode::FrameError
                         .connection(format!("DATA length does not fit in memory: {error}")),

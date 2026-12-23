@@ -178,7 +178,7 @@ impl<W> Control<W> {
                     return Err(ErrorCode::IdError.connection("invalid stream or push identifier"));
                 }
                 ControlFrame::Unknown { length, .. } => {
-                    let mut payload = (&mut *recv).take(length.into_u64());
+                    let mut payload = (&mut *recv).take(length.inner());
                     tokio::io::copy(&mut payload, &mut tokio::io::sink())
                         .await
                         .map_err(|error| {

@@ -5,10 +5,10 @@ use std::{
     task::{Context, Poll},
 };
 
-use qtransport::{CancelStream, VarInt};
+use qtransport::{CancelStream, GetStreamId, VarInt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::{GetStreamId, rejected};
+use super::rejected;
 use crate::{
     ArcQpack, Error, ErrorCode, Goaway, Transport,
     frame::{Data, Frame, Headers, Write as _},
@@ -30,7 +30,7 @@ impl<T: Transport> ArcH3WriteStream<T> {
 
     pub(crate) fn cancel(&self, code: VarInt) {
         if let Ok(writer) = &mut *self.0.lock().unwrap() {
-            writer.cancel(code.into());
+            writer.cancel(code);
         }
     }
 
@@ -39,7 +39,7 @@ impl<T: Transport> ArcH3WriteStream<T> {
         if slot.is_ok() {
             let mut writer = std::mem::replace(&mut *slot, Err(goaway)).unwrap();
             drop(slot);
-            writer.cancel(VarInt::from(ErrorCode::RequestRejected).into());
+            writer.cancel(ErrorCode::RequestRejected.into());
         }
     }
 

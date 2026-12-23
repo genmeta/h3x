@@ -6,10 +6,10 @@ use std::{
     task::{Context, Poll},
 };
 
-use qtransport::{StopSending, VarInt};
+use qtransport::{GetStreamId, StopSending, VarInt};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::{GetStreamId, rejected};
+use super::rejected;
 use crate::{
     ArcQpack, Error, ErrorCode, Goaway, Transport,
     frame::{self, H3Frame},
@@ -37,7 +37,7 @@ impl<T: Transport> ArcH3ReadStream<T> {
 
     pub(crate) fn stop(&self, code: VarInt) {
         if let Ok(reader) = &mut *self.0.lock().unwrap() {
-            reader.stop(code.into());
+            reader.stop(code);
         }
     }
 
@@ -46,7 +46,7 @@ impl<T: Transport> ArcH3ReadStream<T> {
         if guard.is_ok() {
             let mut reader = std::mem::replace(&mut *guard, Err(goaway)).unwrap();
             drop(guard);
-            reader.stop(VarInt::from(ErrorCode::RequestRejected).into());
+            reader.stop(ErrorCode::RequestRejected.into());
         }
     }
 }

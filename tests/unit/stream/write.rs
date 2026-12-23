@@ -10,9 +10,10 @@ use std::{
 
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use qtransport::CancelStream;
+use qtransport::{CancelStream, VarInt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::sid;
 use crate::{
     Error, ErrorCode, H3WriteStream, WriteRequest, WriteResponse, frame,
     stream::StreamEventHandler, unit::qpack::qpack,
@@ -51,8 +52,8 @@ impl AsyncWrite for Io {
 }
 
 impl CancelStream for Io {
-    fn cancel(&mut self, code: u64) {
-        self.cancels.lock().unwrap().push(code);
+    fn cancel(&mut self, code: VarInt) {
+        self.cancels.lock().unwrap().push(code.inner());
     }
 }
 
@@ -77,7 +78,7 @@ impl AsyncWrite for FailingIo {
 }
 
 impl CancelStream for FailingIo {
-    fn cancel(&mut self, _: u64) {}
+    fn cancel(&mut self, _: VarInt) {}
 }
 
 #[tokio::test]
@@ -89,7 +90,8 @@ async fn terminal_write_errors_report_their_scope() {
         for operation in 0..3 {
             let reported = Arc::new(Mutex::new(Vec::new()));
             let captured = reported.clone();
-            let mut stream = H3WriteStream::new(4, FailingIo(error.clone()), qpack(), events());
+            let mut stream =
+                H3WriteStream::new(sid(4), FailingIo(error.clone()), qpack(), events());
             let shared = stream.state.clone();
             stream.events = Arc::new(move |_, event| {
                 assert!(shared.0.try_lock().is_ok(), "notify outside the state lock");
@@ -118,7 +120,7 @@ async fn write_shutdown_notifies_finish_once() {
     let completed = Arc::new(AtomicUsize::new(0));
     let count = completed.clone();
     let mut stream = H3WriteStream::new(
-        4,
+        sid(4),
         io,
         qpack(),
         Arc::new(move |_, event| {
@@ -128,7 +130,7 @@ async fn write_shutdown_notifies_finish_once() {
         }),
     );
     let _registered = stream.state.clone();
-    assert_eq!(stream.stream_id(), 4);
+    assert_eq!(stream.stream_id(), sid(4));
     stream.write_all(b"hello").await.unwrap();
     stream.flush().await.unwrap();
     AsyncWriteExt::shutdown(&mut stream).await.unwrap();
@@ -141,7 +143,7 @@ async fn write_shutdown_notifies_finish_once() {
     assert_eq!(&*bytes.lock().unwrap(), b"hello");
     assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
     assert_eq!(completed.load(Ordering::SeqCst), 1);
-    (&stream).cancel(7);
+    (&stream).cancel(VarInt::from_u32(7));
     assert!(cancels.lock().unwrap().is_empty());
     assert_eq!(completed.load(Ordering::SeqCst), 1);
 }
@@ -152,12 +154,12 @@ async fn reject_and_explicit_cancel_report_expected_codes() {
         let error = ErrorCode::RequestRejected.stream("request rejected by GOAWAY");
         stream
             .state
-            .fail(error.clone(), |io| io.cancel(error.code.as_u64()))
+            .fail(error.clone(), |io| io.cancel(error.code.into()))
     }
 
     let io = Io::default();
     let cancels = io.cancels.clone();
-    let mut stream = H3WriteStream::new(8, io, qpack(), events());
+    let mut stream = H3WriteStream::new(sid(8), io, qpack(), events());
     assert!(reject(&stream));
     assert!(!reject(&stream));
     assert_eq!(
@@ -174,7 +176,7 @@ async fn reject_and_explicit_cancel_report_expected_codes() {
     let completed = Arc::new(AtomicUsize::new(0));
     let count = completed.clone();
     let stream = H3WriteStream::new(
-        12,
+        sid(12),
         io,
         qpack(),
         Arc::new(move |_, event| {
@@ -182,13 +184,13 @@ async fn reject_and_explicit_cancel_report_expected_codes() {
             count.fetch_add(1, Ordering::SeqCst);
         }),
     );
-    (&stream).cancel(9);
+    (&stream).cancel(VarInt::from_u32(9));
     assert_eq!(
         &*cancels.lock().unwrap(),
         &[ErrorCode::InternalError.as_u64()]
     );
     assert_eq!(completed.load(Ordering::SeqCst), 1);
-    (&stream).cancel(10);
+    (&stream).cancel(VarInt::from_u32(10));
     assert_eq!(
         &*cancels.lock().unwrap(),
         &[ErrorCode::InternalError.as_u64()]
@@ -202,7 +204,7 @@ async fn message_writers_pass_owned_payload_to_transport_without_copying() {
         let address = data.as_ptr() as usize;
         let io = Io::default();
         let writes = io.writes.clone();
-        let stream = H3WriteStream::new(0, io, qpack(), events());
+        let stream = H3WriteStream::new(sid(0), io, qpack(), events());
         if response {
             let mut body = crate::ArcWndBuf::new(data.len());
             body.write_bytes(data.clone()).await.unwrap();
@@ -242,7 +244,7 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
     let completed = request_completed.clone();
     let shutdowns = request_shutdowns.clone();
     let request_stream = H3WriteStream::new(
-        0,
+        sid(0),
         request_io,
         qpack(),
         Arc::new(move |_, event| {
@@ -267,7 +269,7 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
     let completed = response_completed.clone();
     let shutdowns = response_shutdowns.clone();
     let response_stream = H3WriteStream::new(
-        0,
+        sid(0),
         response_io,
         qpack(),
         Arc::new(move |_, event| {
@@ -297,10 +299,11 @@ async fn body_cancellation_aborts_request_and_response_writers() {
         .unwrap();
     let request_io = Io::default();
     let request_cancels = request_io.cancels.clone();
-    let request_writer =
-        tokio::spawn(H3WriteStream::new(0, request_io, qpack(), events()).write_request(request));
+    let request_writer = tokio::spawn(
+        H3WriteStream::new(sid(0), request_io, qpack(), events()).write_request(request),
+    );
     tokio::task::yield_now().await;
-    request_producer.cancel(ErrorCode::RequestCancelled.as_u64());
+    request_producer.cancel(ErrorCode::RequestCancelled.into());
     assert_eq!(
         request_writer.await.unwrap().unwrap_err().code,
         ErrorCode::RequestCancelled
@@ -316,11 +319,11 @@ async fn body_cancellation_aborts_request_and_response_writers() {
     let response_io = Io::default();
     let response_cancels = response_io.cancels.clone();
     let response_writer = tokio::spawn(
-        H3WriteStream::new(0, response_io, qpack(), events())
+        H3WriteStream::new(sid(0), response_io, qpack(), events())
             .write_response(response, http::Method::GET),
     );
     tokio::task::yield_now().await;
-    response_producer.cancel(ErrorCode::RequestCancelled.as_u64());
+    response_producer.cancel(ErrorCode::RequestCancelled.into());
     assert_eq!(
         response_writer.await.unwrap().unwrap_err().code,
         ErrorCode::RequestCancelled
@@ -347,7 +350,7 @@ async fn qpack_failure_releases_unpolled_request_and_response_sources() {
             >
         }))
         .boxed_unsync();
-        let stream = H3WriteStream::new(0, Io::default(), qpack, events());
+        let stream = H3WriteStream::new(sid(0), Io::default(), qpack, events());
         let result = if response {
             stream
                 .write_response(http::Response::new(source), http::Method::GET)
@@ -374,7 +377,7 @@ async fn dropping_pending_message_releases_source_and_cancels_transport_once() {
             Poll::Pending::<Option<std::result::Result<http_body::Frame<Bytes>, crate::BoxError>>>
         }))
         .boxed_unsync();
-        let stream = H3WriteStream::new(0, io, qpack(), events());
+        let stream = H3WriteStream::new(sid(0), io, qpack(), events());
         let mut sending: Pin<Box<dyn Future<Output = crate::Result<()>>>> = if response {
             Box::pin(stream.write_response(http::Response::new(source), http::Method::GET))
         } else {

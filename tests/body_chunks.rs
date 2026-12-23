@@ -124,8 +124,8 @@ async fn cancellation_wakes_blocked_chunk_io_and_preserves_first_error() {
         } else {
             assert!(window.poll_read_chunk(&mut cx, 1).is_pending());
         }
-        window.stop(ErrorCode::RequestCancelled.as_u64());
-        window.stop(ErrorCode::InternalError.as_u64());
+        window.stop(ErrorCode::RequestCancelled.into());
+        window.stop(ErrorCode::InternalError.into());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
         assert_eq!(
             Error::from(window.read_chunk(1).await.unwrap_err()).code,

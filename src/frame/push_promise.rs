@@ -18,12 +18,12 @@ pub(crate) async fn be_push_promise_frame<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     length: VarInt,
 ) -> std::io::Result<Frame<PushPromise>> {
-    if length.into_u64() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
+    if length.inner() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
         return Err(ErrorCode::ExcessiveLoad
             .connection("configured resource limit exceeded")
             .into());
     }
-    let mut payload = reader.take(length.into_u64());
+    let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
             ErrorCode::FrameError.connection("PUSH_PROMISE payload is missing a complete push ID"),

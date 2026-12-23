@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http::Method;
+use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 
 use crate::{
     ArcWndBuf, ErrorCode, Result,
-    common::{Read, Write, request::Request},
+    common::{Read, Write, request::Request, response::Response},
     qpack::Field,
 };
 
@@ -20,8 +21,12 @@ fn fields(values: &[(&'static str, &'static str)]) -> Vec<Field> {
         .collect()
 }
 
+fn stream_id() -> StreamId {
+    StreamId::from(VarInt::from_u32(5))
+}
+
 fn parse(values: &[(&'static str, &'static str)]) -> Result<Request<Read>> {
-    Request::from_fields(fields(values), ArcWndBuf::new(1))
+    Request::from_fields(stream_id(), fields(values), ArcWndBuf::new(1))
 }
 
 #[test]
@@ -101,13 +106,13 @@ fn accepts_flexible_connect_pseudo_headers() {
 #[test]
 fn websocket_uri_schemes_are_normalized() {
     fn request(uri: &str, protocol: &str) -> Request<Write> {
-        http::Request::builder()
+        let request = http::Request::builder()
             .method(Method::CONNECT)
             .uri(uri)
             .extension(Arc::<str>::from(protocol))
             .body(ArcWndBuf::new(1))
-            .unwrap()
-            .into()
+            .unwrap();
+        Request::from_http(stream_id(), request)
     }
 
     assert_eq!(
@@ -138,24 +143,43 @@ fn websocket_uri_schemes_are_normalized() {
     request.set_uri("ws://example.com/other".parse().unwrap());
     assert_eq!(request.scheme(), "http");
 
-    let mut request: Request<Write> = http::Request::builder()
+    let request = http::Request::builder()
         .method(Method::GET)
         .uri("wss://example.com/chat")
         .extension(Arc::<str>::from("websocket"))
         .body(ArcWndBuf::new(1))
-        .unwrap()
-        .into();
+        .unwrap();
+    let mut request = Request::from_http(stream_id(), request);
     assert_eq!(request.scheme(), "wss");
     request.set_method(Method::CONNECT);
     assert_eq!(request.scheme(), "https");
 
-    let mut request: Request<Write> = http::Request::builder()
+    let request = http::Request::builder()
         .method(Method::CONNECT)
         .uri("wss://example.com/chat")
         .body(ArcWndBuf::new(1))
-        .unwrap()
-        .into();
+        .unwrap();
+    let mut request = Request::from_http(stream_id(), request);
     request.set_protocol("websocket");
     assert_eq!(request.protocol(), Some("websocket"));
     assert_eq!(request.scheme(), "https");
+}
+
+#[test]
+fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
+    let id = stream_id();
+    let mut request = parse(&[(":method", "GET"), (":path", "/")]).unwrap();
+    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
+    request.stop(ErrorCode::RequestCancelled.into());
+    response.cancel(ErrorCode::RequestCancelled.into());
+    assert_eq!(request.stream_id(), id);
+    assert_eq!(response.clone().stream_id(), id);
+
+    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
+    let mut response =
+        Response::from_fields(id, fields(&[(":status", "200")]), ArcWndBuf::new(1)).unwrap();
+    request.cancel(ErrorCode::RequestCancelled.into());
+    response.stop(ErrorCode::RequestCancelled.into());
+    assert_eq!(request.clone().stream_id(), id);
+    assert_eq!(response.stream_id(), id);
 }

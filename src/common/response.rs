@@ -7,7 +7,7 @@ use std::{
 };
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use qtransport::{CancelStream, StopSending};
+use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Read, Write, trailers::Trailers};
@@ -16,17 +16,29 @@ use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 /// An HTTP response and its shared streaming body.
 #[derive(Debug)]
 pub struct Response<IO> {
+    stream_id: StreamId,
     pub(crate) head: http::response::Parts,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
 }
 
+impl<IO> GetStreamId for Response<IO> {
+    fn stream_id(&self) -> StreamId {
+        self.stream_id
+    }
+}
+
 impl<IO> Response<IO> {
     /// Build a response from its metadata and shared streaming body.
-    pub fn from_parts(mut head: http::response::Parts, body: ArcWndBuf) -> Self {
+    pub fn from_parts(
+        stream_id: StreamId,
+        mut head: http::response::Parts,
+        body: ArcWndBuf,
+    ) -> Self {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         Self {
+            stream_id,
             head,
             body,
             trailers,
@@ -77,6 +89,7 @@ impl<IO> Response<IO> {
 impl Clone for Response<Write> {
     fn clone(&self) -> Self {
         Self {
+            stream_id: self.stream_id,
             head: self.head.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
@@ -86,6 +99,12 @@ impl Clone for Response<Write> {
 }
 
 impl Response<Write> {
+    pub(crate) fn from_http(stream_id: StreamId, response: http::Response<ArcWndBuf>) -> Self {
+        let (mut head, body) = response.into_parts();
+        head.version = http::Version::HTTP_3;
+        Self::from_parts(stream_id, head, body)
+    }
+
     pub fn set_status(&mut self, status: StatusCode) -> &mut Self {
         self.head.status = status;
         self
@@ -119,7 +138,11 @@ impl Response<Write> {
 }
 
 impl Response<Read> {
-    pub(crate) fn from_fields(fields: Vec<Field>, body: ArcWndBuf) -> Result<Self> {
+    pub(crate) fn from_fields(
+        stream_id: StreamId,
+        fields: Vec<Field>,
+        body: ArcWndBuf,
+    ) -> Result<Self> {
         let mut status = None;
 
         let mut response = http::Response::new(());
@@ -158,21 +181,7 @@ impl Response<Read> {
         *response.status_mut() =
             status.ok_or_else(|| ErrorCode::MessageError.stream("missing or invalid :status"))?;
         *response.version_mut() = http::Version::HTTP_3;
-        Ok(Self::from_parts(response.into_parts().0, body))
-    }
-}
-
-impl From<http::Response<ArcWndBuf>> for Response<Write> {
-    fn from(response: http::Response<ArcWndBuf>) -> Self {
-        let (mut head, body) = response.into_parts();
-        head.version = http::Version::HTTP_3;
-        let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
-        Self {
-            head,
-            body,
-            trailers,
-            _io: PhantomData,
-        }
+        Ok(Self::from_parts(stream_id, response.into_parts().0, body))
     }
 }
 
@@ -212,13 +221,13 @@ impl AsyncWrite for Response<Write> {
 }
 
 impl StopSending for Response<Read> {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         self.body.stop(error_code);
     }
 }
 
 impl CancelStream for Response<Write> {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
         self.body.cancel(error_code);
     }
 }

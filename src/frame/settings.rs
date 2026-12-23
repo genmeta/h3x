@@ -23,7 +23,7 @@ impl Settings {
     pub(crate) fn get(&self, id: u32, default: u64) -> u64 {
         self.values
             .get(&VarInt::from_u32(id))
-            .map_or(default, |value| value.into_u64())
+            .map_or(default, |value| value.inner())
     }
 }
 
@@ -31,12 +31,12 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     length: VarInt,
 ) -> std::io::Result<Frame<Settings>> {
-    if length.into_u64() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
+    if length.inner() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
         return Err(ErrorCode::ExcessiveLoad
             .connection("configured resource limit exceeded")
             .into());
     }
-    let mut payload = reader.take(length.into_u64());
+    let mut payload = reader.take(length.inner());
     let mut values = HashMap::new();
     while payload.limit() != 0 {
         let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
@@ -49,7 +49,7 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
                 ErrorCode::FrameError.connection("SETTINGS identifier has no value"),
             )
         })?;
-        if matches!(id.into_u64(), 0x02..=0x05) || (id.into_u64() == 0x08 && value.into_u64() > 1) {
+        if matches!(id.inner(), 0x02..=0x05) || (id.inner() == 0x08 && value.inner() > 1) {
             return Err(ErrorCode::SettingsError
                 .connection("reserved SETTINGS identifier or invalid ENABLE_CONNECT_PROTOCOL value")
                 .into());

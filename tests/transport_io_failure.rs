@@ -32,7 +32,7 @@ impl Drop for Writer {
 }
 
 impl CancelStream for Writer {
-    fn cancel(&mut self, _: u64) {}
+    fn cancel(&mut self, _: VarInt) {}
 }
 
 impl AsyncWrite for Writer {
@@ -75,8 +75,8 @@ struct Reader {
 }
 
 impl StopSending for Reader {
-    fn stop(&mut self, code: u64) {
-        self.progress.stops.lock().unwrap().push(code);
+    fn stop(&mut self, code: VarInt) {
+        self.progress.stops.lock().unwrap().push(code.inner());
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use http_body_util::{BodyExt, StreamBody};
-use qtransport::StopSending;
+use qtransport::{GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
@@ -23,19 +23,19 @@ use crate::{
 pub struct H3ReadStream<R: StopSending> {
     pub(crate) state: ArcH3Stream<R>,
     pub(crate) handler: StreamEventHandler,
-    id: u64,
+    id: StreamId,
     qpack: ArcQpack,
 }
 
 impl<R: StopSending> H3ReadStream<R> {
     pub(crate) fn new(
-        stream_id: u64,
+        id: StreamId,
         stream: R,
         qpack: ArcQpack,
         handler: StreamEventHandler,
     ) -> Self {
         Self {
-            id: stream_id,
+            id,
             state: ArcH3Stream::new(stream),
             qpack,
             handler,
@@ -43,7 +43,7 @@ impl<R: StopSending> H3ReadStream<R> {
     }
 
     fn fail(&self, error: Error) {
-        let code = error.code.as_u64();
+        let code = error.code.into();
         if self.state.fail(error.clone(), |io| io.stop(code)) {
             (self.handler)(&self.qpack, Err(error));
         }
@@ -57,20 +57,27 @@ impl<R: StopSending> H3ReadStream<R> {
         let qpack = self.qpack.clone();
         let events = self.handler.clone();
         move |error| {
-            let code = error.code.as_u64();
+            let code = error.code.into();
             if state.fail(error.clone(), |io| io.stop(code)) {
                 events(&qpack, Err(error));
             }
         }
     }
 
-    pub fn stream_id(&self) -> u64 {
+    pub fn stream_id(&self) -> StreamId {
+        self.id
+    }
+}
+
+impl<R: StopSending> GetStreamId for H3ReadStream<R> {
+    fn stream_id(&self) -> StreamId {
         self.id
     }
 }
 
 impl<R: StopSending> StopSending for &H3ReadStream<R> {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
+        let error_code = error_code.inner();
         let error = ErrorCode::try_from(error_code)
             .unwrap_or(ErrorCode::InternalError)
             .stream(format!("read stream stopped with code 0x{error_code:x}"));
@@ -79,7 +86,7 @@ impl<R: StopSending> StopSending for &H3ReadStream<R> {
 }
 
 impl<R: StopSending> StopSending for H3ReadStream<R> {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         qtransport::StopSending::stop(&mut &*self, error_code);
     }
 }
@@ -109,7 +116,7 @@ impl<R: AsyncRead + StopSending + Unpin> AsyncRead for H3ReadStream<R> {
         match Pin::new(&mut io).poll_read(cx, buf) {
             Poll::Pending => {
                 if let Some(error) = closing_error {
-                    io.stop(error.code.as_u64());
+                    io.stop(error.code.into());
                     *state = Err(error.clone());
                     drop(io);
                     drop(state);
@@ -166,7 +173,7 @@ impl<R: StopSending> Drop for H3ReadStream<R> {
         );
         // Invoke cancellation after releasing the state lock; callbacks re-enter the registry.
         if unfinished {
-            self.stop(ErrorCode::RequestCancelled.as_u64());
+            self.stop(ErrorCode::RequestCancelled.into());
         }
     }
 }
@@ -181,7 +188,7 @@ impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
         &self,
         payload: bytes::Bytes,
     ) -> crate::Result<Vec<crate::qpack::Field>> {
-        let decoding = self.qpack.decode(self.stream_id(), payload);
+        let decoding = self.qpack.decode(self.stream_id().into(), payload);
         tokio::pin!(decoding);
 
         poll_fn(|cx| {
@@ -220,7 +227,7 @@ impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
             match self.read_frame().await? {
                 Some(H3Frame::Headers(frame)) => return Ok(Some(frame)),
                 Some(H3Frame::Unknown { length, .. }) => {
-                    frame::skip_payload(self, length.into_u64())
+                    frame::skip_payload(self, length.inner())
                         .await
                         .map_err(Error::from_stream_io)?;
                 }
@@ -247,7 +254,7 @@ impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
                         let length = frame::be_frame_length(self)
                             .await
                             .map_err(Error::from_stream_io)?;
-                        frame::skip_payload(self, length.into_u64())
+                        frame::skip_payload(self, length.inner())
                             .await
                             .map_err(Error::from_stream_io)?;
                     }
@@ -265,7 +272,7 @@ impl<R: AsyncRead + StopSending + Unpin> H3ReadStream<R> {
                 Some(H3Frame::Headers(frame)) => return Ok(Some(NextFrame::Trailer(frame))),
                 Some(H3Frame::Data(frame)) => return Ok(Some(NextFrame::Data(frame))),
                 Some(H3Frame::Unknown { length, .. }) => {
-                    frame::skip_payload(self, length.into_u64())
+                    frame::skip_payload(self, length.inner())
                         .await
                         .map_err(Error::from_stream_io)?;
                 }
@@ -293,7 +300,7 @@ where
                 ErrorCode::RequestIncomplete.stream("stream ended before request HEADERS")
             })?;
             let fields = reader.decode(frame.payload.field_section).await?;
-            Request::from_fields(fields, consumer).map_err(Error::stream)
+            Request::from_fields(reader.stream_id(), fields, consumer).map_err(Error::stream)
         }
         .await
         .map_err(|failure| {
@@ -314,7 +321,7 @@ where
                 while let Some(frame) = reader.read_next_frame(trailers).await? {
                     match frame {
                         NextFrame::Data(frame) => {
-                            let mut payload = (&mut reader).take(frame.length.into_u64());
+                            let mut payload = (&mut reader).take(frame.length.inner());
                             let mut chunk = bytes::BytesMut::new();
                             while payload.limit() > 0 {
                                 // Keep unused slab capacity across short transport reads.
@@ -363,7 +370,7 @@ where
                 biased;
                 _ = consumer_dropped => {
                     // Abandon only reception so an early response can still be sent.
-                    reader.stop(ErrorCode::NoError.as_u64());
+                    reader.stop(ErrorCode::NoError.into());
                     return;
                 }
                 result = receiving => result,
@@ -403,8 +410,8 @@ where
                         .stream("stream ended before final response HEADERS")
                 })?;
                 let fields = reader.decode(frame.payload.field_section).await?;
-                let response =
-                    Response::from_fields(fields, consumer.clone()).map_err(Error::stream)?;
+                let response = Response::from_fields(reader.stream_id(), fields, consumer.clone())
+                    .map_err(Error::stream)?;
                 if response.status().is_informational() {
                     tokio::task::yield_now().await;
                     continue;
@@ -438,7 +445,7 @@ where
                                 return Err(ErrorCode::MessageError
                                     .stream("DATA is not allowed for this response"));
                             }
-                            let mut payload = (&mut reader).take(frame.length.into_u64());
+                            let mut payload = (&mut reader).take(frame.length.inner());
                             let mut chunk = bytes::BytesMut::new();
                             while payload.limit() > 0 {
                                 // Keep unused slab capacity across short transport reads.
@@ -491,7 +498,7 @@ where
                 biased;
                 _ = consumer_dropped => {
                     // Abandon only reception so an early response can still be sent.
-                    reader.stop(ErrorCode::NoError.as_u64());
+                    reader.stop(ErrorCode::NoError.into());
                     return;
                 }
                 result = receiving => result,

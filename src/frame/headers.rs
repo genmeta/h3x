@@ -15,7 +15,7 @@ pub(crate) async fn be_headers_frame<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     length: VarInt,
 ) -> io::Result<Frame<Headers>> {
-    let payload = read_payload(reader, length.into_u64()).await?;
+    let payload = read_payload(reader, length.inner()).await?;
     Ok(Frame {
         length,
         payload: Headers {

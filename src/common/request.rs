@@ -8,7 +8,7 @@ use std::{
 };
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
-use qtransport::{CancelStream, StopSending};
+use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Read, Write, trailers::Trailers};
@@ -17,17 +17,29 @@ use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 /// An HTTP request and its shared streaming body.
 #[derive(Debug)]
 pub struct Request<IO> {
+    stream_id: StreamId,
     pub(crate) head: http::request::Parts,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
 }
 
+impl<IO> GetStreamId for Request<IO> {
+    fn stream_id(&self) -> StreamId {
+        self.stream_id
+    }
+}
+
 impl<IO> Request<IO> {
     /// Build a request from its metadata and shared streaming body.
-    pub fn from_parts(mut head: http::request::Parts, body: ArcWndBuf) -> Self {
+    pub fn from_parts(
+        stream_id: StreamId,
+        mut head: http::request::Parts,
+        body: ArcWndBuf,
+    ) -> Self {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         Self {
+            stream_id,
             head,
             body,
             trailers,
@@ -116,6 +128,7 @@ impl<IO> Request<IO> {
 impl Clone for Request<Write> {
     fn clone(&self) -> Self {
         Self {
+            stream_id: self.stream_id,
             head: self.head.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
@@ -125,6 +138,14 @@ impl Clone for Request<Write> {
 }
 
 impl Request<Write> {
+    pub(crate) fn from_http(stream_id: StreamId, request: http::Request<ArcWndBuf>) -> Self {
+        let (mut head, body) = request.into_parts();
+        head.version = http::Version::HTTP_3;
+        let mut request = Self::from_parts(stream_id, head, body);
+        request.normalize_websocket_scheme();
+        request
+    }
+
     fn normalize_websocket_scheme(&mut self) {
         if self.head.method != Method::CONNECT || self.protocol() != Some("websocket") {
             return;
@@ -193,7 +214,11 @@ impl Request<Write> {
 }
 
 impl Request<Read> {
-    pub(crate) fn from_fields(fields: Vec<Field>, body: ArcWndBuf) -> Result<Self> {
+    pub(crate) fn from_fields(
+        stream_id: StreamId,
+        fields: Vec<Field>,
+        body: ArcWndBuf,
+    ) -> Result<Self> {
         let mut method = None;
         let mut scheme = None;
         let mut authority = None;
@@ -282,23 +307,7 @@ impl Request<Read> {
         if let Some(protocol) = protocol {
             request.extensions_mut().insert(Arc::<str>::from(protocol));
         }
-        Ok(Self::from_parts(request.into_parts().0, body))
-    }
-}
-
-impl From<http::Request<ArcWndBuf>> for Request<Write> {
-    fn from(request: http::Request<ArcWndBuf>) -> Self {
-        let (mut head, body) = request.into_parts();
-        head.version = http::Version::HTTP_3;
-        let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
-        let mut request = Self {
-            head,
-            body,
-            trailers,
-            _io: PhantomData,
-        };
-        request.normalize_websocket_scheme();
-        request
+        Ok(Self::from_parts(stream_id, request.into_parts().0, body))
     }
 }
 
@@ -338,13 +347,13 @@ impl AsyncWrite for Request<Write> {
 }
 
 impl StopSending for Request<Read> {
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         self.body.stop(error_code);
     }
 }
 
 impl CancelStream for Request<Write> {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
         self.body.cancel(error_code);
     }
 }

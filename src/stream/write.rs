@@ -5,7 +5,7 @@ use std::{
 };
 
 use http_body_util::BodyExt;
-use qtransport::CancelStream;
+use qtransport::{CancelStream, GetStreamId, StreamId, VarInt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::{ArcH3Stream, H3Stream, StreamEventHandler};
@@ -32,27 +32,27 @@ const SEND_WINDOW_BYTES: usize = 64 * 1024;
 pub struct H3WriteStream<W: CancelStream> {
     pub(crate) state: ArcH3Stream<W>,
     pub(crate) events: StreamEventHandler,
-    id: u64,
+    id: StreamId,
     qpack: ArcQpack,
 }
 
 impl<W: CancelStream> H3WriteStream<W> {
     pub(crate) fn new(
-        stream_id: u64,
+        id: StreamId,
         stream: W,
         qpack: ArcQpack,
         events: StreamEventHandler,
     ) -> Self {
         Self {
             state: ArcH3Stream::new(stream),
-            id: stream_id,
+            id,
             qpack,
             events,
         }
     }
 
     fn fail(&self, error: Error) {
-        let code = error.code.as_u64();
+        let code = error.code.into();
         if self.state.fail(error.clone(), |io| io.cancel(code)) {
             (self.events)(&self.qpack, Err(error));
         }
@@ -66,20 +66,27 @@ impl<W: CancelStream> H3WriteStream<W> {
         let qpack = self.qpack.clone();
         let events = self.events.clone();
         move |error| {
-            let code = error.code.as_u64();
+            let code = error.code.into();
             if state.fail(error.clone(), |io| io.cancel(code)) {
                 events(&qpack, Err(error));
             }
         }
     }
 
-    pub fn stream_id(&self) -> u64 {
+    pub fn stream_id(&self) -> StreamId {
+        self.id
+    }
+}
+
+impl<W: CancelStream> GetStreamId for H3WriteStream<W> {
+    fn stream_id(&self) -> StreamId {
         self.id
     }
 }
 
 impl<W: CancelStream> CancelStream for &H3WriteStream<W> {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
+        let error_code = error_code.inner();
         let error = ErrorCode::try_from(error_code)
             .unwrap_or(ErrorCode::InternalError)
             .stream(format!("write stream cancelled with code 0x{error_code:x}"));
@@ -88,7 +95,7 @@ impl<W: CancelStream> CancelStream for &H3WriteStream<W> {
 }
 
 impl<W: CancelStream> CancelStream for H3WriteStream<W> {
-    fn cancel(&mut self, error_code: u64) {
+    fn cancel(&mut self, error_code: VarInt) {
         qtransport::CancelStream::cancel(&mut &*self, error_code);
     }
 }
@@ -230,7 +237,7 @@ impl<W: CancelStream> Drop for H3WriteStream<W> {
         );
         // Invoke cancellation after releasing the state lock; callbacks re-enter the registry.
         if unfinished {
-            self.cancel(ErrorCode::RequestCancelled.as_u64());
+            self.cancel(ErrorCode::RequestCancelled.into());
         }
     }
 }
@@ -243,10 +250,10 @@ where
 {
     async fn write_request(mut self, request: http::Request<B>) -> Result<()> {
         let (head, source) = request.into_parts();
-        let request = Request::<Write>::from(http::Request::from_parts(
-            head,
-            ArcWndBuf::new(SEND_WINDOW_BYTES),
-        ));
+        let request = Request::<Write>::from_http(
+            self.stream_id(),
+            http::Request::from_parts(head, ArcWndBuf::new(SEND_WINDOW_BYTES)),
+        );
         let fields = request.fields();
         let window = request.body;
         let trailers = request.trailers;
@@ -279,7 +286,7 @@ where
         mut self,
         request: http::Request<ArcWndBuf>,
     ) -> impl Future<Output = Result<()>> + Send {
-        let request = Request::<Write>::from(request);
+        let request = Request::<Write>::from_http(self.stream_id(), request);
         let fields = request.fields();
         let window = request.body;
         let trailers = request.trailers;
@@ -324,10 +331,10 @@ where
             drop(source);
             Body::default()
         };
-        let response = Response::<Write>::from(http::Response::from_parts(
-            head,
-            ArcWndBuf::new(SEND_WINDOW_BYTES),
-        ));
+        let response = Response::<Write>::from_http(
+            self.stream_id(),
+            http::Response::from_parts(head, ArcWndBuf::new(SEND_WINDOW_BYTES)),
+        );
         let fields = response.fields();
         let window = response.body;
         let trailers = response.trailers;
@@ -362,7 +369,7 @@ where
         window: &ArcWndBuf,
         trailers: &Trailers,
     ) -> Result<()> {
-        let field_section = self.qpack.encode(self.stream_id(), fields)?;
+        let field_section = self.qpack.encode(self.stream_id().into(), fields)?;
         let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
         let mut encoded = Vec::new();
         encoded.put_frame(&headers);
@@ -391,7 +398,7 @@ where
         // The producer installs trailers before publishing window EOF.
         let fields = trailers.fields();
         if !fields.is_empty() {
-            let field_section = self.qpack.encode(self.stream_id(), fields)?;
+            let field_section = self.qpack.encode(self.stream_id().into(), fields)?;
             let headers = Frame::new(frame::Headers { field_section }).map_err(Error::stream)?;
             encoded.clear();
             encoded.put_frame(&headers);

@@ -14,12 +14,12 @@ pub(crate) async fn be_goaway_frame<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     length: VarInt,
 ) -> std::io::Result<Frame<Goaway>> {
-    if length.into_u64() > VarInt::MAX_SIZE as u64 {
+    if length.inner() > VarInt::MAX_SIZE as u64 {
         return Err(ErrorCode::FrameError
             .connection("GOAWAY payload exceeds the maximum identifier size")
             .into());
     }
-    let mut payload = reader.take(length.into_u64());
+    let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
             ErrorCode::FrameError.connection("GOAWAY payload is missing a complete identifier"),

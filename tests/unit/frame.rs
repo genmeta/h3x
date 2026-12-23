@@ -244,8 +244,8 @@ impl AsyncRead for StoppableReader {
 }
 
 impl StopSending for StoppableReader {
-    fn stop(&mut self, code: u64) {
-        self.stopped = Some(code);
+    fn stop(&mut self, code: VarInt) {
+        self.stopped = Some(code.inner());
     }
 }
 
@@ -348,7 +348,7 @@ impl AsyncRead for FailingReader {
 }
 
 impl StopSending for FailingReader {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, _: VarInt) {}
 }
 
 #[tokio::test]

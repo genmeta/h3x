@@ -51,11 +51,11 @@ impl AsyncWrite for DummyIo {
 }
 
 impl StopSending for DummyIo {
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, _: VarInt) {}
 }
 
 impl CancelStream for DummyIo {
-    fn cancel(&mut self, _: u64) {}
+    fn cancel(&mut self, _: VarInt) {}
 }
 
 #[derive(Clone)]

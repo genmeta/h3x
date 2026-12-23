@@ -13,14 +13,10 @@ use qbase::{
     sid::{Dir, StreamId},
     varint::VarInt,
 };
-#[cfg(not(test))]
-use qtransport::GetStreamId;
 use qtransport::{CancelStream, StopSending};
 pub(crate) use reader::ArcH3ReadStream;
 pub(crate) use writer::ArcH3WriteStream;
 
-#[cfg(test)]
-use super::GetStreamId;
 use crate::{ArcQpack, Error, ErrorCode, Goaway, Result, Transport};
 
 pub(crate) type BiStream<T> = (StreamId, (ArcH3WriteStream<T>, ArcH3ReadStream<T>));
@@ -122,8 +118,8 @@ impl<T: Transport> ArcH3Streams<T, Client> {
         };
         // Even an ID below the boundary cannot start a new request after GOAWAY.
         let code = VarInt::from(ErrorCode::RequestRejected);
-        reader.stop(code.into());
-        writer.cancel(code.into());
+        reader.stop(code);
+        writer.cancel(code);
         Err(rejected(boundary))
     }
 
@@ -183,8 +179,8 @@ impl<T: Transport> ArcH3Streams<T, Server> {
                 streams.qpack.clone()
             };
             let code = VarInt::from(ErrorCode::RequestRejected);
-            reader.stop(code.into());
-            writer.cancel(code.into());
+            reader.stop(code);
+            writer.cancel(code);
             qpack.cancel_decode(vec![id.into()])?;
         }
     }
