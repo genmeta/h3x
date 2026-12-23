@@ -1,8 +1,10 @@
 #![doc = include_str!("../README.md")]
 
-pub(crate) mod connection;
+pub(crate) mod conn;
+pub(crate) mod control;
 pub(crate) mod core;
 mod error;
+mod exec;
 pub(crate) mod frame;
 pub mod polyfill;
 pub mod pool;
@@ -11,7 +13,7 @@ pub(crate) mod stream;
 
 pub use core::{Read, Write, head::ArcHeadReady, request::Request, response::Response};
 
-pub use connection::{H3Connection, Settings, UnreusableCallback};
+pub use conn::{H3Connection, Settings, UnreusableCallback};
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
@@ -32,5 +34,5 @@ pub const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = frame::SETTINGS_ENABLE_CONNECT
 pub const ALPN: &[u8] = b"h3";
 
 /// Shared body storage, also available under its original ArcWndBuf name.
-pub use core::wnd_buf::ArcWndBuf;
-pub use core::{trailers::Trailers, wnd_buf::ArcWndBuf as WndBuf};
+pub use core::body::ArcWndBuf;
+pub use core::{trailers::Trailers, body::ArcWndBuf as WndBuf};

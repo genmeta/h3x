@@ -121,7 +121,7 @@ impl ArcQpack {
     }
 
     /// Construct compression state. Register instruction callbacks before use.
-    pub(crate) fn new(settings: &super::connection::Settings) -> Result<Self> {
+    pub(crate) fn new(settings: &super::conn::Settings) -> Result<Self> {
         let (local, max_fields) = limits(&settings.0);
         Ok(Qpack {
             encoder: Encoder::new(Settings::default())?,

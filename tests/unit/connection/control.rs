@@ -4,7 +4,7 @@ use qbase::{sid::StreamId, varint::VarInt};
 
 use crate::{
     Error, ErrorCode, Settings,
-    connection::control::Control,
+    control::Control,
     frame::{self, Control as ControlFrame, Frame, WriteControl as _},
 };
 

@@ -8,17 +8,17 @@ use tokio::{
 };
 
 use crate::{
-    Error, ErrorCode, Result,
+    Error, ErrorCode, Result, Settings,
     frame::{self, Control as ControlFrame, Frame, StreamType, WriteControl as _, be_control},
 };
 
 /// Local and peer connection settings.
 pub(crate) struct Control<W = tokio::io::Sink> {
     // The next peer request ordinal includes requests already removed from both maps.
-    pub(super) next_request: std::sync::Mutex<u64>,
-    pub(super) peer_goaway: watch::Sender<Option<StreamId>>,
-    local_settings: Arc<super::Settings>,
-    peer_settings: OnceLock<super::Settings>,
+    pub(crate) next_request: std::sync::Mutex<u64>,
+    pub(crate) peer_goaway: watch::Sender<Option<StreamId>>,
+    local_settings: Arc<Settings>,
+    peer_settings: OnceLock<Settings>,
     settings_received: tokio::sync::Notify,
     pub(crate) stream: watch::Sender<Option<Arc<Mutex<W>>>>,
 }
@@ -51,7 +51,7 @@ impl<W> Control<W> {
         })
     }
 
-    pub(crate) fn new(local_settings: Arc<super::Settings>) -> Self {
+    pub(crate) fn new(local_settings: Arc<Settings>) -> Self {
         Self {
             next_request: std::sync::Mutex::new(0),
             peer_goaway: watch::channel(None).0,
@@ -98,7 +98,7 @@ impl<W> Control<W> {
         Ok(())
     }
 
-    pub(super) async fn peer_settings(&self) -> &super::Settings {
+    pub(crate) async fn peer_settings(&self) -> &Settings {
         loop {
             // Construct before checking so notify_waiters cannot race with registration.
             let notified = self.settings_received.notified();
@@ -109,7 +109,7 @@ impl<W> Control<W> {
         }
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.stream.send_replace(None);
     }
 
@@ -150,7 +150,7 @@ impl<W> Control<W> {
         };
         on_settings(&settings)?;
         self.peer_settings
-            .set(super::Settings(settings))
+            .set(Settings(settings))
             .map_err(|_| ErrorCode::SettingsError.connection("peer settings already received"))?;
 
         self.settings_received.notify_waiters();

@@ -3,9 +3,9 @@ use http::{Method, Uri};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
-use super::H3Connection;
 use crate::{
-    ArcHeadReady, ArcWndBuf, Error, ErrorCode, Read, Request, Response, Result, Transport, Write,
+    ArcHeadReady, ArcWndBuf, Error, ErrorCode, H3Connection, Read, Request, Response, Result,
+    Transport, Write,
     frame::MAX_DATA_CHUNK,
     stream::{
         ArcH3ReadStream, ArcH3Streams, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
