@@ -12,12 +12,12 @@ use std::{
 pub(crate) use read::H3ReadStream;
 pub(crate) use write::H3WriteStream;
 
-use crate::Error;
+use crate::{ArcQpack, Error};
 
 /// Completion of one transport direction: `Ok` for a normal finish and
 /// `Err` for an H3 failure that still needs to be propagated.
 pub(crate) type StreamEvent = crate::Result<()>;
-pub(crate) type StreamEventHandler = Arc<dyn Fn(StreamEvent) + Send + Sync>;
+pub(crate) type StreamEventHandler = Arc<dyn Fn(&ArcQpack, StreamEvent) + Send + Sync>;
 
 /// Normal state of one transport half. Failures live in the surrounding
 /// `Result<H3Stream<T>, Error>` so every abnormal terminal state retains its

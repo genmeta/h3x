@@ -583,7 +583,7 @@ async fn reset_during_headers_emits_qpack_stream_cancellation() {
         qpack.clone(),
     );
 
-    let result: crate::Result<http::Request<crate::Body>> = read.read_request(qpack.clone()).await;
+    let result: crate::Result<http::Request<crate::Body>> = read.read_request().await;
     let Err(error) = result else {
         panic!("RESET during HEADERS must fail the request")
     };
@@ -619,7 +619,7 @@ async fn eof_before_request_headers_cancels_the_response_direction() {
         qpack.clone(),
     );
 
-    let result: crate::Result<http::Request<crate::Body>> = read.read_request(qpack.clone()).await;
+    let result: crate::Result<http::Request<crate::Body>> = read.read_request().await;
     let Err(error) = result else {
         panic!("EOF before request HEADERS must fail the request")
     };
@@ -657,7 +657,7 @@ async fn eof_after_informational_headers_cancels_the_request_direction() {
     );
 
     let result: crate::Result<http::Response<crate::Body>> =
-        read.read_response(http::Method::GET, qpack.clone()).await;
+        read.read_response(http::Method::GET).await;
     let Err(error) = result else {
         panic!("EOF before final response HEADERS must fail the request")
     };

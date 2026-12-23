@@ -37,8 +37,7 @@ async fn receive(wire: Vec<u8>) -> h3x::Result<http::Response<Body>> {
     ws.write_all(&wire).await.unwrap();
     ws.shutdown().await.unwrap();
     _unused_direction_1.shutdown().await.unwrap();
-    rs.read_response(http::Method::GET, client.qpack().clone())
-        .await
+    rs.read_response(http::Method::GET).await
 }
 
 #[tokio::test]
@@ -73,13 +72,10 @@ async fn content_length_does_not_change_body_storage_or_current_validation() {
                     .boxed_unsync(),
             )
             .unwrap();
-        ws.write_response(response, http::Method::GET, server.qpack().clone())
+        ws.write_response(response, http::Method::GET)
             .await
             .unwrap();
-        let response = rs
-            .read_response(http::Method::GET, client.qpack().clone())
-            .await
-            .unwrap();
+        let response = rs.read_response(http::Method::GET).await.unwrap();
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
             "abc"
@@ -159,7 +155,7 @@ async fn content_length_returns_body_before_data_arrives() {
         .unwrap();
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        rs.read_response(http::Method::GET, client.qpack().clone()),
+        rs.read_response(http::Method::GET),
     )
     .await
     .unwrap()
@@ -181,10 +177,7 @@ async fn dropping_a_backpressured_body_unblocks_sender_without_failing_connectio
     wire.extend([0, 0x80, 0x02, 0x00, 0x00]);
     wire.resize(wire.len() + 128 * 1024, b'x');
     let mut sending = tokio::spawn(async move { ws.write_all(&wire).await });
-    let response = rs
-        .read_response(http::Method::GET, client.qpack().clone())
-        .await
-        .unwrap();
+    let response = rs.read_response(http::Method::GET).await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), &mut sending)
             .await
@@ -202,10 +195,7 @@ async fn dropping_a_backpressured_body_unblocks_sender_without_failing_connectio
     ws.write_all(&headers(&[(":status", "204")])).await.unwrap();
     ws.shutdown().await.unwrap();
     assert_eq!(
-        rs.read_response(http::Method::GET, client.qpack().clone())
-            .await
-            .unwrap()
-            .status(),
+        rs.read_response(http::Method::GET).await.unwrap().status(),
         204
     );
 }

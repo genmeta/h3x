@@ -136,12 +136,12 @@ impl Session {
         crate::report_heap("DDNS connected");
         let (writer, reader) = self.0.open_bi().await?;
         let upload = async {
-            match writer.write_request(request, self.0.qpack().clone()).await {
+            match writer.write_request(request).await {
                 Err(error) if error.code == ErrorCode::NoError => Ok(()),
                 result => result,
             }
         };
-        let (_, response) = tokio::try_join!(upload, reader.read_response(Method::POST, self.0.qpack().clone()))?;
+        let (_, response) = tokio::try_join!(upload, reader.read_response(Method::POST))?;
         if response.status() != StatusCode::OK {
             return Err(format!("DDNS returned {}", response.status()).into());
         }
@@ -158,6 +158,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.0.close("DDNS session ended", ErrorCode::NoError.as_u64());
+        drop(self.0.close(ErrorCode::NoError.into(), "DDNS session ended"));
     }
 }

@@ -22,7 +22,10 @@ type BiStream = (StreamId, (Stream, Stream));
 type UniStream = (StreamId, Stream);
 
 /// Minimal in-memory QUIC connection used by the request/response examples.
-pub struct Connection {
+#[derive(Clone)]
+pub struct Connection(Arc<ConnectionState>);
+
+struct ConnectionState {
     role: Role,
     next_bi: AtomicU64,
     next_uni: AtomicU64,
@@ -145,24 +148,26 @@ impl Transport for Connection {
     type StreamWriter = Stream;
 
     fn role(&self) -> Role {
-        self.role
+        self.0.role
     }
 
     async fn open_bi(&self) -> Result<Option<BiStream>, qtransport::Error> {
         let id = StreamId::new(
-            self.role,
+            self.role(),
             Dir::Bi,
-            self.next_bi.fetch_add(1, Ordering::Relaxed),
+            self.0.next_bi.fetch_add(1, Ordering::Relaxed),
         );
         let (local, peer) = bi_stream();
-        self.outgoing_bi
+        self.0
+            .outgoing_bi
             .send((id, peer))
             .map_err(|_| closed("peer stopped accepting bidirectional streams"))?;
         Ok(Some((id, local)))
     }
 
     async fn accept_bi(&self) -> Result<BiStream, qtransport::Error> {
-        self.incoming_bi
+        self.0
+            .incoming_bi
             .lock()
             .await
             .recv()
@@ -172,20 +177,22 @@ impl Transport for Connection {
 
     async fn open_uni(&self) -> Result<Option<UniStream>, qtransport::Error> {
         let id = StreamId::new(
-            self.role,
+            self.role(),
             Dir::Uni,
-            self.next_uni.fetch_add(1, Ordering::Relaxed),
+            self.0.next_uni.fetch_add(1, Ordering::Relaxed),
         );
         let (writer, reader) = duplex(STREAM_CAPACITY);
         let direction = Arc::new(DirectionFailure::default());
-        self.outgoing_uni
+        self.0
+            .outgoing_uni
             .send((id, Stream::reader(reader, direction.clone())))
             .map_err(|_| closed("peer stopped accepting unidirectional streams"))?;
         Ok(Some((id, Stream::writer(writer, direction))))
     }
 
     async fn accept_uni(&self) -> Result<UniStream, qtransport::Error> {
-        self.incoming_uni
+        self.0
+            .incoming_uni
             .lock()
             .await
             .recv()
@@ -216,7 +223,7 @@ pub fn connection_pair_with_callbacks(
     let (client_uni, server_uni) = mpsc::unbounded_channel();
     let (server_uni_reply, client_uni_reply) = mpsc::unbounded_channel();
 
-    let client = Connection {
+    let client = Connection(Arc::new(ConnectionState {
         role: Role::Client,
         next_bi: AtomicU64::new(0),
         next_uni: AtomicU64::new(0),
@@ -224,8 +231,8 @@ pub fn connection_pair_with_callbacks(
         incoming_bi: Mutex::new(client_bi_reply),
         outgoing_uni: client_uni,
         incoming_uni: Mutex::new(client_uni_reply),
-    };
-    let server = Connection {
+    }));
+    let server = Connection(Arc::new(ConnectionState {
         role: Role::Server,
         next_bi: AtomicU64::new(0),
         next_uni: AtomicU64::new(0),
@@ -233,7 +240,7 @@ pub fn connection_pair_with_callbacks(
         incoming_bi: Mutex::new(server_bi),
         outgoing_uni: server_uni_reply,
         incoming_uni: Mutex::new(server_uni),
-    };
+    }));
 
     (
         H3Connection::new(client, Settings::default(), client_callback).unwrap(),

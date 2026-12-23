@@ -165,8 +165,7 @@ async fn cancelling_response_headers_after_no_error_upload_stop_still_stops_peer
         let error = request_writer.write_all(b"upload").await.unwrap_err();
         assert_eq!(h3x::Error::from(error).code, ErrorCode::NoError);
 
-        let mut reading =
-            Box::pin(response_reader.read_response(http::Method::POST, client.qpack().clone()));
+        let mut reading = Box::pin(response_reader.read_response(http::Method::POST));
         if poll_before_drop {
             std::future::poll_fn(|cx| {
                 assert!(reading.as_mut().poll(cx).is_pending());

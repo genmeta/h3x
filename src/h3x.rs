@@ -16,7 +16,7 @@ pub use connection::{H3Connection, Settings, UnreusableCallback};
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
 pub use pool::Pool;
-pub use qpack::{ArcQpack, Qpack};
+pub(crate) use qpack::ArcQpack;
 pub use qtransport::{Role, Transport};
 pub use stream::{read::H3ReadStream, write::H3WriteStream};
 

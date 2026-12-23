@@ -73,13 +73,11 @@ impl WasiHttpHooks for H3Hooks {
                     })
                     .boxed_unsync()
             });
-            uploads.lock().unwrap().push(tokio::spawn(
-                writer.write_request(request, connection.qpack().clone()),
-            ));
-            let response = reader
-                .read_response(method, connection.qpack().clone())
-                .await
-                .map_err(body_error)?;
+            uploads
+                .lock()
+                .unwrap()
+                .push(tokio::spawn(writer.write_request(request)));
+            let response = reader.read_response(method).await.map_err(body_error)?;
             Ok((
                 response.map(|source| source.map_err(body_error).boxed_unsync()),
                 response_done,
@@ -181,7 +179,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         modes[2].to_owned(),
     );
     let (writer, reader) = server.accept_bi().await.unwrap();
-    let request = reader.read_request(server.qpack().clone()).await.unwrap();
+    let request = reader.read_request().await.unwrap();
     assert_eq!(
         request.method(),
         if download == "head" {
@@ -318,11 +316,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         };
         let source: h3x::Body = http_body_util::StreamBody::new(frames).boxed_unsync();
         let result = writer
-            .write_response(
-                response.body(source).unwrap(),
-                method,
-                server.qpack().clone(),
-            )
+            .write_response(response.body(source).unwrap(), method)
             .await;
         if fails {
             assert!(result.is_err());

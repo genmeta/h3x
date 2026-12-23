@@ -23,11 +23,11 @@ const MAX_CONNECTIONS: usize = 2;
 // Pool admission must check protocol state as well as the asynchronous eviction
 // callback: the driver may not have delivered that callback yet.
 fn connection_error<T: Transport>(connection: &H3Connection<T>) -> Option<crate::Error> {
-    if let Some(error) = connection.qpack().error() {
+    if let Some(error) = connection.qpack.error() {
         return Some(error);
     }
     let streams = connection.bi_streams.lock().unwrap();
-    if streams.local_not_goway().is_err() || streams.remote_no_goway().is_err() {
+    if streams.local_not_goaway().is_err() || streams.remote_not_goaway().is_err() {
         Some(ErrorCode::RequestRejected.connection("connection is draining"))
     } else {
         None
@@ -57,7 +57,7 @@ impl<K: Eq + Hash, T: Transport, E> Default for Entry<K, T, E> {
     }
 }
 
-impl<K: Eq + Hash, T: Transport, E> Entry<K, T, E> {
+impl<K: Eq + Hash, T: Transport + Clone, E> Entry<K, T, E> {
     fn connecting(&self) -> Option<Arc<Connecting<K, T, E>>> {
         self.connecting.as_ref()?.upgrade()
     }
@@ -76,7 +76,7 @@ impl<K: Eq + Hash, T: Transport, E> Entry<K, T, E> {
             || self
                 .ready
                 .iter()
-                .any(|current| Arc::ptr_eq(&current.transport, &connection.transport))
+                .any(|current| Arc::ptr_eq(&current.control, &connection.control))
         {
             return Err(connection);
         }
@@ -123,7 +123,7 @@ impl<K: Eq + Hash, T: Transport, E> Clone for Pool<K, T, E> {
 impl<K, T, E> Pool<K, T, E>
 where
     K: Clone + Eq + Hash + Send + Sync + 'static,
-    T: Transport,
+    T: Transport + Clone,
     E: Send + Sync + 'static,
 {
     pub fn new<F, Fut>(factory: F) -> Self
@@ -277,7 +277,7 @@ where
         let before = state.ready.len();
         state
             .ready
-            .retain(|current| !Arc::ptr_eq(&current.transport, &connection.transport));
+            .retain(|current| !Arc::ptr_eq(&current.control, &connection.control));
         let removed = state.ready.len() != before;
         if state.ready.is_empty() && state.connecting().is_none() {
             entry.remove();

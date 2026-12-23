@@ -109,7 +109,7 @@ impl StreamView {
         }
     }
 
-    pub(crate) fn recv_goway(&self) -> ArcReceiving<()> {
+    pub(crate) fn recv_goaway(&self) -> ArcReceiving<()> {
         self.remote_goaway.clone()
     }
 }

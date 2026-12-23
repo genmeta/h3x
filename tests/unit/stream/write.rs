@@ -57,7 +57,7 @@ impl CancelStream for Io {
 }
 
 fn events() -> StreamEventHandler {
-    Arc::new(|_| {})
+    Arc::new(|_, _| {})
 }
 
 struct FailingIo(Error);
@@ -89,9 +89,9 @@ async fn terminal_write_errors_report_their_scope() {
         for operation in 0..3 {
             let reported = Arc::new(Mutex::new(Vec::new()));
             let captured = reported.clone();
-            let mut stream = H3WriteStream::new(4, FailingIo(error.clone()), events());
+            let mut stream = H3WriteStream::new(4, FailingIo(error.clone()), qpack(), events());
             let shared = stream.state.clone();
-            stream.events = Arc::new(move |event| {
+            stream.events = Arc::new(move |_, event| {
                 assert!(shared.0.try_lock().is_ok(), "notify outside the state lock");
                 captured.lock().unwrap().push(event);
             });
@@ -120,7 +120,8 @@ async fn write_shutdown_notifies_finish_once() {
     let mut stream = H3WriteStream::new(
         4,
         io,
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 count.fetch_add(1, Ordering::SeqCst);
             }
@@ -156,7 +157,7 @@ async fn reject_and_explicit_cancel_report_expected_codes() {
 
     let io = Io::default();
     let cancels = io.cancels.clone();
-    let mut stream = H3WriteStream::new(8, io, events());
+    let mut stream = H3WriteStream::new(8, io, qpack(), events());
     assert!(reject(&stream));
     assert!(!reject(&stream));
     assert_eq!(
@@ -175,7 +176,8 @@ async fn reject_and_explicit_cancel_report_expected_codes() {
     let stream = H3WriteStream::new(
         12,
         io,
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             let _ = event;
             count.fetch_add(1, Ordering::SeqCst);
         }),
@@ -200,18 +202,13 @@ async fn message_writers_pass_owned_payload_to_transport_without_copying() {
         let address = data.as_ptr() as usize;
         let io = Io::default();
         let writes = io.writes.clone();
-        let stream = H3WriteStream::new(0, io, events());
-        let qpack = qpack();
+        let stream = H3WriteStream::new(0, io, qpack(), events());
         if response {
             let mut body = crate::ArcWndBuf::new(data.len());
             body.write_bytes(data.clone()).await.unwrap();
             body.shutdown().await.unwrap();
             stream
-                .write_response(
-                    http::Response::new(window_body(body)),
-                    http::Method::GET,
-                    qpack,
-                )
+                .write_response(http::Response::new(window_body(body)), http::Method::GET)
                 .await
                 .unwrap();
         } else {
@@ -221,7 +218,6 @@ async fn message_writers_pass_owned_payload_to_transport_without_copying() {
                         .uri("https://example.com/")
                         .body(http_body_util::Full::new(data))
                         .unwrap(),
-                    qpack,
                 )
                 .await
                 .unwrap();
@@ -248,17 +244,15 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
     let request_stream = H3WriteStream::new(
         0,
         request_io,
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
                 completed.fetch_add(1, Ordering::SeqCst);
             }
         }),
     );
-    request_stream
-        .write_request(request, qpack())
-        .await
-        .unwrap();
+    request_stream.write_request(request).await.unwrap();
     assert_eq!(request_shutdowns.load(Ordering::SeqCst), 1);
     assert_eq!(request_completed.load(Ordering::SeqCst), 1);
     assert!(request_cancels.lock().unwrap().is_empty());
@@ -275,7 +269,8 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
     let response_stream = H3WriteStream::new(
         0,
         response_io,
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
                 completed.fetch_add(1, Ordering::SeqCst);
@@ -283,7 +278,7 @@ async fn message_writers_shutdown_the_underlying_send_stream() {
         }),
     );
     response_stream
-        .write_response(response, http::Method::GET, qpack())
+        .write_response(response, http::Method::GET)
         .await
         .unwrap();
     assert_eq!(response_shutdowns.load(Ordering::SeqCst), 1);
@@ -303,7 +298,7 @@ async fn body_cancellation_aborts_request_and_response_writers() {
     let request_io = Io::default();
     let request_cancels = request_io.cancels.clone();
     let request_writer =
-        tokio::spawn(H3WriteStream::new(0, request_io, events()).write_request(request, qpack()));
+        tokio::spawn(H3WriteStream::new(0, request_io, qpack(), events()).write_request(request));
     tokio::task::yield_now().await;
     request_producer.cancel(ErrorCode::RequestCancelled.as_u64());
     assert_eq!(
@@ -320,12 +315,10 @@ async fn body_cancellation_aborts_request_and_response_writers() {
     let response: http::Response<crate::Body> = http::Response::new(window_body(response_body));
     let response_io = Io::default();
     let response_cancels = response_io.cancels.clone();
-    let response_writer =
-        tokio::spawn(H3WriteStream::new(0, response_io, events()).write_response(
-            response,
-            http::Method::GET,
-            qpack(),
-        ));
+    let response_writer = tokio::spawn(
+        H3WriteStream::new(0, response_io, qpack(), events())
+            .write_response(response, http::Method::GET),
+    );
     tokio::task::yield_now().await;
     response_producer.cancel(ErrorCode::RequestCancelled.as_u64());
     assert_eq!(
@@ -354,15 +347,13 @@ async fn qpack_failure_releases_unpolled_request_and_response_sources() {
             >
         }))
         .boxed_unsync();
-        let stream = H3WriteStream::new(0, Io::default(), events());
+        let stream = H3WriteStream::new(0, Io::default(), qpack, events());
         let result = if response {
             stream
-                .write_response(http::Response::new(source), http::Method::GET, qpack)
+                .write_response(http::Response::new(source), http::Method::GET)
                 .await
         } else {
-            stream
-                .write_request(http::Request::new(source), qpack)
-                .await
+            stream.write_request(http::Request::new(source)).await
         };
         assert_eq!(result.unwrap_err().code, ErrorCode::InternalError);
         rx.await.unwrap();
@@ -383,12 +374,11 @@ async fn dropping_pending_message_releases_source_and_cancels_transport_once() {
             Poll::Pending::<Option<std::result::Result<http_body::Frame<Bytes>, crate::BoxError>>>
         }))
         .boxed_unsync();
-        let stream = H3WriteStream::new(0, io, events());
-        let qpack = qpack();
+        let stream = H3WriteStream::new(0, io, qpack(), events());
         let mut sending: Pin<Box<dyn Future<Output = crate::Result<()>>>> = if response {
-            Box::pin(stream.write_response(http::Response::new(source), http::Method::GET, qpack))
+            Box::pin(stream.write_response(http::Response::new(source), http::Method::GET))
         } else {
-            Box::pin(stream.write_request(http::Request::new(source), qpack))
+            Box::pin(stream.write_request(http::Request::new(source)))
         };
         std::future::poll_fn(|cx| {
             assert!(sending.as_mut().poll(cx).is_pending());

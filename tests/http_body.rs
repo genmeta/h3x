@@ -34,7 +34,7 @@ async fn empty_requests_preserve_headers_and_finish_before_the_response() {
         let (client, server) = support::connection_pair();
         let serving = tokio::spawn(async move {
             let (writer, reader) = server.accept_bi().await.unwrap();
-            let request = reader.read_request(server.qpack().clone()).await.unwrap();
+            let request = reader.read_request().await.unwrap();
             assert_eq!(request.method(), http::Method::POST);
             assert_eq!(request.uri(), "https://example.com/empty");
             assert_eq!(request.headers().get_all("x-tag").iter().count(), 2);
@@ -54,7 +54,6 @@ async fn empty_requests_preserve_headers_and_finish_before_the_response() {
                         .body(Body::default())
                         .unwrap(),
                     http::Method::POST,
-                    server.qpack().clone(),
                 )
                 .await
                 .unwrap();
@@ -68,8 +67,8 @@ async fn empty_requests_preserve_headers_and_finish_before_the_response() {
             .body(Empty::<Bytes>::new())
             .unwrap();
         let ((), response) = tokio::try_join!(
-            writer.write_request(request, client.qpack().clone()),
-            reader.read_response(http::Method::POST, client.qpack().clone()),
+            writer.write_request(request),
+            reader.read_response(http::Method::POST),
         )
         .unwrap();
         assert_eq!(response.status(), 204);
@@ -90,7 +89,7 @@ async fn axum_echo_streams_both_directions_with_trailers() {
                 }),
             );
             let (writer, reader) = server.accept_bi().await.unwrap();
-            let request = reader.read_request(server.qpack().clone()).await.unwrap();
+            let request = reader.read_request().await.unwrap();
             assert!(request.extensions().get::<Arc<str>>().is_none());
             let method = request.method().clone();
             let response = router
@@ -101,7 +100,6 @@ async fn axum_echo_streams_both_directions_with_trailers() {
                 .write_response(
                     response.map(|body| body.map_err(Into::into).boxed_unsync()),
                     method,
-                    server.qpack().clone(),
                 )
                 .await
                 .unwrap();
@@ -112,12 +110,9 @@ async fn axum_echo_streams_both_directions_with_trailers() {
             .uri("https://example.com/")
             .body(payload())
             .unwrap();
-        let uploading = writer.write_request(request, client.qpack().clone());
+        let uploading = writer.write_request(request);
         let receiving = async {
-            let response = reader
-                .read_response(http::Method::POST, client.qpack().clone())
-                .await
-                .unwrap();
+            let response = reader.read_response(http::Method::POST).await.unwrap();
             assert_eq!(response.version(), http::Version::HTTP_3);
             let received = response.into_body().collect().await.unwrap();
             let trailers = received.trailers().unwrap();
@@ -143,7 +138,7 @@ async fn response_headers_do_not_wait_for_source_eof() {
         });
         let serving = tokio::spawn(async move {
             let (writer, reader) = server.accept_bi().await.unwrap();
-            let request = reader.read_request(server.qpack().clone()).await.unwrap();
+            let request = reader.read_request().await.unwrap();
             writer
                 .write_response(
                     http::Response::new(
@@ -152,7 +147,6 @@ async fn response_headers_do_not_wait_for_source_eof() {
                             .boxed_unsync(),
                     ),
                     http::Method::POST,
-                    server.qpack().clone(),
                 )
                 .await
                 .unwrap();
@@ -167,11 +161,8 @@ async fn response_headers_do_not_wait_for_source_eof() {
             .uri("https://example.com/")
             .body(upload)
             .unwrap();
-        let uploading = tokio::spawn(writer.write_request(request, client.qpack().clone()));
-        let response = reader
-            .read_response(http::Method::POST, client.qpack().clone())
-            .await
-            .unwrap();
+        let uploading = tokio::spawn(writer.write_request(request));
+        let response = reader.read_response(http::Method::POST).await.unwrap();
         release.send(()).unwrap();
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
@@ -191,25 +182,15 @@ async fn dropping_unpolled_write_futures_cancels_transport() {
             let (writer, reader) = client.open_bi().await.unwrap();
             let (peer_writer, peer_reader) = server.accept_bi().await.unwrap();
             if response {
-                drop(peer_writer.write_response(
-                    http::Response::new(Body::default()),
-                    http::Method::GET,
-                    server.qpack().clone(),
-                ));
-                let error = reader
-                    .read_response(http::Method::GET, client.qpack().clone())
-                    .await
-                    .unwrap_err();
+                drop(
+                    peer_writer
+                        .write_response(http::Response::new(Body::default()), http::Method::GET),
+                );
+                let error = reader.read_response(http::Method::GET).await.unwrap_err();
                 assert_eq!(error.code, ErrorCode::RequestCancelled);
             } else {
-                drop(
-                    writer
-                        .write_request(http::Request::new(Body::default()), client.qpack().clone()),
-                );
-                let error = peer_reader
-                    .read_request(server.qpack().clone())
-                    .await
-                    .unwrap_err();
+                drop(writer.write_request(http::Request::new(Body::default())));
+                let error = peer_reader.read_request().await.unwrap_err();
                 assert_eq!(error.code, ErrorCode::RequestCancelled);
             }
         }
@@ -226,12 +207,9 @@ async fn unpolled_incoming_drop_stops_large_upload_and_allows_response() {
             .uri("https://example.com/")
             .body(payload())
             .unwrap();
-        let uploading = tokio::spawn(writer.write_request(request, client.qpack().clone()));
+        let uploading = tokio::spawn(writer.write_request(request));
         let (writer, request_reader) = server.accept_bi().await.unwrap();
-        let request = request_reader
-            .read_request(server.qpack().clone())
-            .await
-            .unwrap();
+        let request = request_reader.read_request().await.unwrap();
         drop(request);
         writer
             .write_response(
@@ -241,14 +219,10 @@ async fn unpolled_incoming_drop_stops_large_upload_and_allows_response() {
                         .boxed_unsync(),
                 ),
                 http::Method::GET,
-                server.qpack().clone(),
             )
             .await
             .unwrap();
-        let response = reader
-            .read_response(http::Method::GET, client.qpack().clone())
-            .await
-            .unwrap();
+        let response = reader.read_response(http::Method::GET).await.unwrap();
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
             "declined"
@@ -269,7 +243,7 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             std::io::Error::other("producer failed"),
         )]));
         let error = writer
-            .write_request(http::Request::new(failed), client.qpack().clone())
+            .write_request(http::Request::new(failed))
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::RequestCancelled);
@@ -277,12 +251,7 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             std::error::Error::source(&error).unwrap().to_string(),
             "producer failed"
         );
-        assert!(
-            peer_reader
-                .read_request(server.qpack().clone())
-                .await
-                .is_err()
-        );
+        assert!(peer_reader.read_request().await.is_err());
         drop(reader);
 
         let (writer, _unused_direction_1) = client.open_bi().await.unwrap();
@@ -291,11 +260,8 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             .uri("https://example.com/")
             .body(Full::new(Bytes::from_static(b"healthy")))
             .unwrap();
-        writer
-            .write_request(request, client.qpack().clone())
-            .await
-            .unwrap();
-        let request = reader.read_request(server.qpack().clone()).await.unwrap();
+        writer.write_request(request).await.unwrap();
+        let request = reader.read_request().await.unwrap();
         assert_eq!(
             request.into_body().collect().await.unwrap().to_bytes(),
             "healthy"
@@ -331,14 +297,11 @@ async fn no_content_responses_never_poll_source() {
                 .body(StreamBody::new(source).boxed_unsync())
                 .unwrap();
             writer
-                .write_response(response, method.clone(), server.qpack().clone())
+                .write_response(response, method.clone())
                 .await
                 .unwrap();
             observed.await.unwrap();
-            let response = reader
-                .read_response(method, client.qpack().clone())
-                .await
-                .unwrap();
+            let response = reader.read_response(method).await.unwrap();
             assert_eq!(response.headers()["x-test"], "kept");
             assert!(
                 response
@@ -364,10 +327,7 @@ async fn data_after_trailers_fails_locally() {
             Ok(Frame::data(Bytes::from_static(b"invalid"))),
         ]);
         let error = writer
-            .write_request(
-                http::Request::new(StreamBody::new(frames)),
-                client.qpack().clone(),
-            )
+            .write_request(http::Request::new(StreamBody::new(frames)))
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::MessageError);

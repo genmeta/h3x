@@ -71,13 +71,13 @@ pub(crate) fn limits(settings: &frame::Settings) -> (Settings, u64) {
 }
 
 /// Encoder and decoder share one lock and one terminal error.
-pub struct Qpack {
+pub(crate) struct Qpack {
     pub(crate) encoder: Encoder,
     pub(crate) decoder: Decoder,
 }
 
 #[derive(Clone)]
-pub struct ArcQpack(Arc<Mutex<Result<Qpack>>>, tokio::sync::watch::Sender<()>);
+pub(crate) struct ArcQpack(Arc<Mutex<Result<Qpack>>>, tokio::sync::watch::Sender<()>);
 
 impl From<Qpack> for ArcQpack {
     fn from(qpack: Qpack) -> Self {
@@ -152,7 +152,7 @@ impl ArcQpack {
     ///
     /// Error scope is selected by the caller from the context in which the
     /// error occurred; an HTTP/3 error code alone does not determine it.
-    pub fn on_stream_error(&self, id: u64, error: Error) -> Error {
+    pub(crate) fn on_stream_error(&self, id: u64, error: Error) -> Error {
         if let Err(cancel_error) = self.cancel_decode(vec![id]) {
             return self.on_connection_error(cancel_error);
         }
@@ -229,7 +229,7 @@ impl ArcQpack {
         .await
     }
 
-    pub fn cancel_decode(&self, ids: Vec<u64>) -> Result<()> {
+    pub(crate) fn cancel_decode(&self, ids: Vec<u64>) -> Result<()> {
         let wakes = self.with_state(|state| state.decoder.cancel(ids))?;
         self.1.send_replace(());
         for wake in wakes {
@@ -242,7 +242,7 @@ impl ArcQpack {
 impl ArcQpack {
     pub(crate) async fn sync_encoder_with<T: crate::Transport>(
         &self,
-        transport: Arc<T>,
+        transport: T,
         instructions: encoder::Instructions,
     ) -> Result<()> {
         tokio::select! {
@@ -262,10 +262,7 @@ impl ArcQpack {
         })
     }
 
-    pub(crate) async fn sync_decoder_with<T: crate::Transport>(
-        &self,
-        transport: Arc<T>,
-    ) -> Result<()> {
+    pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, transport: T) -> Result<()> {
         tokio::select! {
             biased;
             error = self.failed() => Err(error),

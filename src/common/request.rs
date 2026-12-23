@@ -12,7 +12,7 @@ use qtransport::{CancelStream, StopSending};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Read, Write, trailers::Trailers};
-use crate::{ArcQpack, ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, Body, ErrorCode, Result, qpack::Field};
 
 /// An HTTP request and its shared streaming body.
 #[derive(Debug)]
@@ -350,19 +350,12 @@ impl CancelStream for Request<Write> {
 }
 
 pub trait ReadRequest: Sized + Send {
-    fn read_request(
-        self,
-        qpack: ArcQpack,
-    ) -> impl Future<Output = Result<http::Request<Body>>> + Send;
+    fn read_request(self) -> impl Future<Output = Result<http::Request<Body>>> + Send;
 }
 
 /// Send a request with any `http_body::Body<Data = Bytes>` or a shared body window.
 /// `http_body_util::Empty<Bytes>` sends headers and finishes the write direction.
 /// Standard bodies are consumed directly, including bodies that are not `Unpin`.
 pub trait WriteRequest<B = Body>: Sized + Send {
-    fn write_request(
-        self,
-        request: http::Request<B>,
-        qpack: ArcQpack,
-    ) -> impl Future<Output = Result<()>> + Send;
+    fn write_request(self, request: http::Request<B>) -> impl Future<Output = Result<()>> + Send;
 }

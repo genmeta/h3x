@@ -83,7 +83,7 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             assert_eq!(peer.unwrap().name(), lamp.name());
             let connection = H3Connection::new(native, Default::default(), |_| {})?;
             let (writer, reader) = timeout(Duration::from_secs(3), connection.accept_bi()).await??;
-            let request = reader.read_request(connection.qpack().clone()).await?;
+            let request = reader.read_request().await?;
             assert_eq!(request.method(), http::Method::POST);
             assert_eq!(request.uri().path_and_query().unwrap(), "/api/v2/publish?host=walle.lamp.dhttp.net");
             let (parts, body) = request.into_parts();
@@ -105,7 +105,7 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             let response = http::Response::builder().header("dhttp-dns-lease-millis", "30000").body(body)?;
             // A successful publisher reads the lease from the headers and drops the response body.
             lease_sent = Instant::now();
-            if let Err(error) = writer.write_response(response, parts.method, connection.qpack().clone()).await {
+            if let Err(error) = writer.write_response(response, parts.method).await {
                 assert_eq!(error.code, h3x::ErrorCode::NoError);
             }
             assert!(timeout(Duration::from_secs(3), connection.accept_bi()).await?.is_err());

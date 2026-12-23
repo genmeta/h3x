@@ -51,17 +51,19 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     let connection = http3_connection(native.clone())?;
     let started = std::time::Instant::now();
     let result = async {
-        connection.peer_settings().await?;
-        eprintln!("HTTP3 timing: peer settings {:?}", started.elapsed());
+        let extended_connect = connection.supports_extended_connect().await?;
+        eprintln!("HTTP3 timing: peer settings {:?}, Extended CONNECT={extended_connect}", started.elapsed());
         request(&connection, peer.name(), method, path, body).await
     }.await;
     eprintln!("HTTP3 timing: response complete {:?}", started.elapsed());
     let closed = if result.is_ok() {
-        connection.goaway().await
+        let closed = connection.goaway().await;
+        native.close(ErrorCode::NoError.into(), "HTTP/3 request finished").await;
+        closed
     } else {
-        connection.close("HTTP/3 request failed", ErrorCode::NoError.as_u64())
+        connection.close(ErrorCode::NoError.into(), "HTTP/3 request failed").await;
+        Ok(())
     };
-    native.close(ErrorCode::NoError.into(), "HTTP/3 request finished").await;
     eprintln!("HTTP3 timing: connection closed {:?}", started.elapsed());
     closed?;
     result
@@ -75,12 +77,12 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
         Request::builder().method(method.clone()).uri(format!("https://{authority}{path}"))
             .header(header::CONTENT_TYPE, "application/json").body(Full::new(Bytes::copy_from_slice(body)))?;
     let writing = async {
-        let result = writer.write_request(request, connection.qpack().clone()).await;
+        let result = writer.write_request(request).await;
         eprintln!("HTTP3 timing: request acknowledged {:?}", started.elapsed());
         result
     };
     let reading = async {
-        let result = reader.read_response(method, connection.qpack().clone()).await;
+        let result = reader.read_response(method).await;
         eprintln!("HTTP3 timing: response headers {:?}", started.elapsed());
         result
     };
@@ -143,11 +145,11 @@ where
         while let Ok(stream) = timeout(HTTP3_IDLE_TIMEOUT, connection.accept_bi()).await {
             let (writer, reader) = stream?;
             let finished = timeout(Duration::from_secs(12), async {
-                let request = reader.read_request(connection.qpack().clone()).await?;
+                let request = reader.read_request().await?;
                 let method = request.method().clone();
                 let response = handler(request).await?;
                 let finished = response.extensions().get::<CloseAfterResponse>().is_some();
-                writer.write_response(response, method, connection.qpack().clone()).await?;
+                writer.write_response(response, method).await?;
                 if finished {
                     connection.clone().goaway().await?;
                 }
@@ -159,7 +161,7 @@ where
         }
         Ok::<(), Error>(())
     }.await;
-    connection.close("HTTP/3 connection finished", ErrorCode::NoError.as_u64())?;
+    drop(connection.close(ErrorCode::NoError.into(), "HTTP/3 connection finished"));
     println!("HTTP3: connection finished {result:?}");
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 connection finished");

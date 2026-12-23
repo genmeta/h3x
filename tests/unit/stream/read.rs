@@ -103,18 +103,18 @@ async fn dropping_header_futures_stops_unpolled_and_pending_native_reads() {
                     offset: 0,
                     stops: stops.clone(),
                 },
+                qpack(),
                 events(),
             );
             let state = stream.state.clone();
-            let qpack = qpack();
             let mut reading = if response {
                 stream
-                    .read_response(http::Method::GET, qpack)
+                    .read_response(http::Method::GET)
                     .map(|result| result.map(|_| ()))
                     .boxed()
             } else {
                 stream
-                    .read_request(qpack)
+                    .read_request()
                     .map(|result| result.map(|_| ()))
                     .boxed()
             };
@@ -151,18 +151,14 @@ async fn header_failure_preserves_original_error_and_native_stop_code() {
                 offset: 0,
                 stops: stops.clone(),
             },
+            qpack(),
             events(),
         );
         let state = stream.state.clone();
-        let qpack = qpack();
         let error = if response {
-            stream
-                .read_response(http::Method::GET, qpack)
-                .await
-                .err()
-                .unwrap()
+            stream.read_response(http::Method::GET).await.err().unwrap()
         } else {
-            stream.read_request(qpack).await.err().unwrap()
+            stream.read_request().await.err().unwrap()
         };
         assert_eq!(error.code, ErrorCode::FrameUnexpected);
         assert!(error.is_connection());
@@ -205,9 +201,9 @@ fn read_poll_preserves_transient_errors_and_reports_terminal_error_once() {
 
     let reported = Arc::new(Mutex::new(Vec::new()));
     let captured = reported.clone();
-    let mut stream = H3ReadStream::new(4, ScriptedIo(0), events());
+    let mut stream = H3ReadStream::new(4, ScriptedIo(0), qpack(), events());
     let shared = stream.state.clone();
-    stream.handler = Arc::new(move |event| {
+    stream.handler = Arc::new(move |_, event| {
         assert!(shared.0.try_lock().is_ok(), "notify outside the state lock");
         captured.lock().unwrap().push(event);
     });
@@ -247,20 +243,18 @@ fn read_poll_preserves_transient_errors_and_reports_terminal_error_once() {
 }
 
 fn events() -> StreamEventHandler {
-    Arc::new(|_| {})
+    Arc::new(|_, _| {})
 }
 
 #[test]
 fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
-    let qpack = qpack();
-
-    let event_qpack = qpack.clone();
     let stream = Arc::new(H3ReadStream::new(
         4,
         Io::default(),
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(|qpack, event| {
             if event.is_err() {
-                event_qpack.cancel_decode(vec![4]).unwrap();
+                qpack.cancel_decode(vec![4]).unwrap();
             }
         }),
     ));
@@ -269,13 +263,12 @@ fn stop_before_decode_registration_prevents_a_new_qpack_wait() {
 
     std::thread::scope(|scope| {
         let receiving = stream.clone();
-        let receiving_qpack = qpack.clone();
         let receiving_headers_read = headers_read.clone();
         let receiving_resume_decode = resume_decode.clone();
         let receive = scope.spawn(move || {
             // RIC=1, Base=0, post-Base index 0: this would wait for an insert.
             let payload = Bytes::from_static(&[0x02, 0x80, 0x10]);
-            let mut decoding = std::pin::pin!(receiving.decode(&receiving_qpack, payload));
+            let mut decoding = std::pin::pin!(receiving.decode(payload));
             receiving_headers_read.wait();
             receiving_resume_decode.wait();
             let mut cx = Context::from_waker(futures::task::noop_waker_ref());
@@ -312,7 +305,7 @@ async fn header_and_next_frame_readers_skip_extensions_and_enforce_placement() {
     wire.put_varint(&VarInt::from_u32(2));
     wire.extend_from_slice(b"xx");
     wire.extend_from_slice(&headers(b"head"));
-    let mut stream = H3ReadStream::new(4, Io::new(wire), events());
+    let mut stream = H3ReadStream::new(4, Io::new(wire), qpack(), events());
     assert_eq!(stream.stream_id(), 4);
     assert_eq!(
         stream
@@ -326,7 +319,7 @@ async fn header_and_next_frame_readers_skip_extensions_and_enforce_placement() {
     );
     assert!(stream.read_headers_frame().await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(8, Io::new(vec![0, 1, b'x']), events());
+    let mut stream = H3ReadStream::new(8, Io::new(vec![0, 1, b'x']), qpack(), events());
     let Some(NextFrame::Data(frame)) = stream.read_next_frame(false).await.unwrap() else {
         panic!("expected DATA")
     };
@@ -336,33 +329,33 @@ async fn header_and_next_frame_readers_skip_extensions_and_enforce_placement() {
     assert_eq!(payload, [b'x']);
     assert!(stream.read_next_frame(false).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(12, Io::new(headers(b"trailers")), events());
+    let mut stream = H3ReadStream::new(12, Io::new(headers(b"trailers")), qpack(), events());
     assert!(matches!(
         stream.read_next_frame(false).await.unwrap(),
         Some(NextFrame::Trailer(_))
     ));
     assert!(stream.read_next_frame(true).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(14, Io::new(vec![0x21, 2, b'x', b'y']), events());
+    let mut stream = H3ReadStream::new(14, Io::new(vec![0x21, 2, b'x', b'y']), qpack(), events());
     assert!(stream.read_next_frame(true).await.unwrap().is_none());
 
-    let mut stream = H3ReadStream::new(16, Io::new(vec![0, 0]), events());
+    let mut stream = H3ReadStream::new(16, Io::new(vec![0, 0]), qpack(), events());
     assert_eq!(
         stream.read_headers_frame().await.unwrap_err().code,
         ErrorCode::FrameUnexpected
     );
-    let mut stream = H3ReadStream::new(20, Io::new(vec![7, 1, 0]), events());
+    let mut stream = H3ReadStream::new(20, Io::new(vec![7, 1, 0]), qpack(), events());
     assert_eq!(
         stream.read_next_frame(false).await.err().unwrap().code,
         ErrorCode::FrameUnexpected
     );
-    let mut stream = H3ReadStream::new(24, Io::new(vec![0]), events());
+    let mut stream = H3ReadStream::new(24, Io::new(vec![0]), qpack(), events());
     assert_eq!(
         stream.read_next_frame(true).await.err().unwrap().code,
         ErrorCode::FrameUnexpected
     );
 
-    let mut stream = H3ReadStream::new(28, Io::new(vec![0x21, 2, b'x']), events());
+    let mut stream = H3ReadStream::new(28, Io::new(vec![0x21, 2, b'x']), qpack(), events());
     assert_eq!(
         stream.read_next_frame(true).await.err().unwrap().code,
         ErrorCode::FrameError
@@ -383,7 +376,8 @@ async fn read_completion_notifies_finish_once() {
     let mut stream = H3ReadStream::new(
         0,
         Io::new(b"abc".to_vec()),
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 count.fetch_add(1, Ordering::SeqCst);
             }
@@ -405,7 +399,8 @@ async fn read_completion_notifies_finish_once() {
     let mut rejected = H3ReadStream::new(
         4,
         Io::default(),
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 count.fetch_add(1, Ordering::SeqCst);
             }
@@ -425,13 +420,14 @@ async fn read_request_rejects_a_stream_without_initial_headers() {
     let stream = H3ReadStream::new(
         0,
         Io::default(),
-        Arc::new(move |event| {
+        qpack(),
+        Arc::new(move |_, event| {
             if event.is_ok() {
                 count.fetch_add(1, Ordering::SeqCst);
             }
         }),
     );
-    let result: crate::Result<http::Request<crate::Body>> = stream.read_request(qpack()).await;
+    let result: crate::Result<http::Request<crate::Body>> = stream.read_request().await;
     let Err(error) = result else {
         panic!("a message without HEADERS must fail")
     };
@@ -506,16 +502,17 @@ async fn short_data_reads_share_a_slab_without_window_copies() {
                 payload_start,
                 addresses: addresses.clone(),
             },
+            qpack,
             events(),
         );
         let mut body = if response {
             stream
-                .read_response(http::Method::GET, qpack)
+                .read_response(http::Method::GET)
                 .await
                 .unwrap()
                 .into_body()
         } else {
-            stream.read_request(qpack).await.unwrap().into_body()
+            stream.read_request().await.unwrap().into_body()
         };
         // Retain all chunks so the allocator cannot reuse a freed address.
         let mut chunks = Vec::new();
@@ -566,10 +563,11 @@ async fn cancelling_request_body_stops_the_pending_transport_read() {
             offset: 0,
             stops: stops.clone(),
         },
+        qpack,
         events(),
     );
     let state = stream.state.clone();
-    let request = stream.read_request(qpack).await.unwrap();
+    let request = stream.read_request().await.unwrap();
     drop(request);
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while stops.lock().unwrap().is_empty() {

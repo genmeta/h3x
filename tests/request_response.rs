@@ -24,7 +24,7 @@ async fn content_length_request_and_response() {
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
         let (ws, rs) = server.accept_bi().await.unwrap();
-        let request = rs.read_request(server.qpack().clone()).await.unwrap();
+        let request = rs.read_request().await.unwrap();
         assert_eq!(request.method(), Method::POST);
         assert_eq!(request.uri().path(), "/echo");
         assert_eq!(collect(request.into_body()).await, "hello");
@@ -32,9 +32,7 @@ async fn content_length_request_and_response() {
             .header("content-length", "5")
             .body(full(b"world"))
             .unwrap();
-        ws.write_response(response, Method::POST, server.qpack().clone())
-            .await
-            .unwrap();
+        ws.write_response(response, Method::POST).await.unwrap();
     });
     let (ws, rs) = client.open_bi().await.unwrap();
     let request = http::Request::builder()
@@ -43,11 +41,8 @@ async fn content_length_request_and_response() {
         .header("content-length", "5")
         .body(full(b"hello"))
         .unwrap();
-    let ((), response) = tokio::try_join!(
-        ws.write_request(request, client.qpack().clone()),
-        rs.read_response(Method::POST, client.qpack().clone())
-    )
-    .unwrap();
+    let ((), response) =
+        tokio::try_join!(ws.write_request(request), rs.read_response(Method::POST)).unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(collect(response.into_body()).await, "world");
     serving.await.unwrap();
@@ -62,23 +57,17 @@ async fn completed_request_write_keeps_response_read_open() {
         .uri("https://example.com/")
         .body(full(b"request complete"))
         .unwrap();
-    ws.write_request(request, client.qpack().clone())
-        .await
-        .unwrap();
-    let request = peer_rs.read_request(server.qpack().clone()).await.unwrap();
+    ws.write_request(request).await.unwrap();
+    let request = peer_rs.read_request().await.unwrap();
     assert_eq!(collect(request.into_body()).await, "request complete");
-    let mut receiving = Box::pin(rs.read_response(Method::GET, client.qpack().clone()));
+    let mut receiving = Box::pin(rs.read_response(Method::GET));
     assert!(
         tokio::time::timeout(Duration::from_millis(20), &mut receiving)
             .await
             .is_err()
     );
     peer_ws
-        .write_response(
-            http::Response::new(full(b"response complete")),
-            Method::GET,
-            server.qpack().clone(),
-        )
+        .write_response(http::Response::new(full(b"response complete")), Method::GET)
         .await
         .unwrap();
     assert_eq!(
@@ -102,7 +91,7 @@ async fn request_and_response_trailers_follow_streamed_data() {
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
         let (ws, rs) = server.accept_bi().await.unwrap();
-        let request = rs.read_request(server.qpack().clone()).await.unwrap();
+        let request = rs.read_request().await.unwrap();
         let received = request.into_body().collect().await.unwrap();
         assert_eq!(
             received
@@ -114,13 +103,9 @@ async fn request_and_response_trailers_follow_streamed_data() {
             2
         );
         assert_eq!(received.to_bytes(), "hello");
-        ws.write_response(
-            http::Response::new(source(b"world")),
-            Method::POST,
-            server.qpack().clone(),
-        )
-        .await
-        .unwrap();
+        ws.write_response(http::Response::new(source(b"world")), Method::POST)
+            .await
+            .unwrap();
     });
     let (ws, rs) = client.open_bi().await.unwrap();
     let request = http::Request::builder()
@@ -128,11 +113,8 @@ async fn request_and_response_trailers_follow_streamed_data() {
         .uri("https://example.com/")
         .body(source(b"hello"))
         .unwrap();
-    let ((), response) = tokio::try_join!(
-        ws.write_request(request, client.qpack().clone()),
-        rs.read_response(Method::POST, client.qpack().clone())
-    )
-    .unwrap();
+    let ((), response) =
+        tokio::try_join!(ws.write_request(request), rs.read_response(Method::POST)).unwrap();
     let received = response.into_body().collect().await.unwrap();
     assert_eq!(
         received
@@ -154,7 +136,7 @@ async fn websocket_over_extended_connect() {
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {
         let (ws, rs) = server.accept_bi().await.unwrap();
-        let request = rs.read_request(server.qpack().clone()).await.unwrap();
+        let request = rs.read_request().await.unwrap();
         assert_eq!(request.method(), Method::CONNECT);
         assert_eq!(
             request.extensions().get::<Arc<str>>().unwrap().as_ref(),
@@ -166,9 +148,7 @@ async fn websocket_over_extended_connect() {
             .header("sec-websocket-protocol", "chat")
             .body(full(SERVER))
             .unwrap();
-        ws.write_response(response, Method::CONNECT, server.qpack().clone())
-            .await
-            .unwrap();
+        ws.write_response(response, Method::CONNECT).await.unwrap();
         assert_eq!(collect(request.into_body()).await, CLIENT);
     });
     let (ws, rs) = client.open_bi().await.unwrap();
@@ -184,11 +164,8 @@ async fn websocket_over_extended_connect() {
         .extension(Arc::<str>::from("websocket"))
         .body(source)
         .unwrap();
-    let sending = tokio::spawn(ws.write_request(request, client.qpack().clone()));
-    let response = rs
-        .read_response(Method::CONNECT, client.qpack().clone())
-        .await
-        .unwrap();
+    let sending = tokio::spawn(ws.write_request(request));
+    let response = rs.read_response(Method::CONNECT).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     release.send(()).unwrap();
     assert_eq!(collect(response.into_body()).await, SERVER);
@@ -207,10 +184,7 @@ async fn known_frame_after_trailers_is_rejected() {
             .unwrap();
         ws.write_all(suffix).await.unwrap();
         ws.shutdown().await.unwrap();
-        let response = rs
-            .read_response(Method::GET, client.qpack().clone())
-            .await
-            .unwrap();
+        let response = rs.read_response(Method::GET).await.unwrap();
         let error = response.into_body().collect().await.unwrap_err();
         assert!(
             error.to_string().contains("frame received after trailers"),
@@ -228,9 +202,6 @@ async fn trailers_followed_by_fin_are_accepted() {
         .await
         .unwrap();
     ws.shutdown().await.unwrap();
-    let response = rs
-        .read_response(Method::GET, client.qpack().clone())
-        .await
-        .unwrap();
+    let response = rs.read_response(Method::GET).await.unwrap();
     assert!(collect(response.into_body()).await.is_empty());
 }
