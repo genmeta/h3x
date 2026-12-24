@@ -28,6 +28,8 @@ let connection = h3x::H3Connection::new(native, h3x::Settings::default())?;
 
 The connection drives the control and QPACK streams in the background.
 Each endpoint can initiate requests and listen for peer requests concurrently.
+Clone the connection to run `listen` in a spawned task. Calling `close(&self, ...)`
+on any handle starts closing the shared QUIC connection for every clone.
 Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
 Transport shutdown must wake pending stream opens, accepts and I/O.
@@ -49,13 +51,12 @@ let connection = h3x::H3Connection::reusable(
 # }
 ```
 
-The first connection failure or explicit `close` invokes the error callback
-once, including a normal close with `NoError`. A connection-level HTTP/3 error
-starts QUIC close with its code and reason, waking pending opens and accepts.
-Subsequent `get`, `post` and `listen` calls return the recorded error.
-Call `connection.close(error.code.into(), &error.reason).await` to release
-HTTP/3 resources and wait for QUIC to finish draining. Like dquic, custom
-transports should preserve the first close reason on repeated calls.
+The unidirectional accept loop invokes the error callback once when it observes
+QUIC termination, including a normal close with `NoError`. A connection-level
+HTTP/3 protocol error starts QUIC close with its code and reason, waking pending
+opens and accepts. Calls to `get`, `post` and `listen` return their stream or
+transport errors directly. Like dquic, custom transports should preserve the
+first close reason and return a future for the same termination on repeated calls.
 
 Stream-local failures stay with the request. The GOAWAY callback runs when
 the local admission boundary takes effect or a valid peer boundary changes.

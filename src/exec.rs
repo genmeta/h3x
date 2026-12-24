@@ -83,14 +83,7 @@ where
         let uri = path
             .try_into()
             .map_err(|_| ErrorCode::MessageError.stream("invalid request URI"))?;
-        if let Some(error) = self.error() {
-            return Err(error);
-        }
-        let (id, (writer, reader)) = self
-            .client_streams
-            .open_bi()
-            .await
-            .inspect_err(|error| self.on_error(error.clone()))?;
+        let (id, (writer, reader)) = self.client_streams.open_bi().await?;
         let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
         *message.uri_mut() = uri;
@@ -127,14 +120,9 @@ where
         let mut handlers = FuturesUnordered::new();
         let handler = &handler;
         loop {
-            if let Some(error) = self.error() {
-                return Err(error);
-            }
             let (id, (writer, reader)) = tokio::select! {
                 Some(()) = handlers.next(), if !handlers.is_empty() => continue,
-                stream = self.server_streams.accept_bi() => {
-                    stream.inspect_err(|error| self.on_error(error.clone()))?
-                }
+                stream = self.server_streams.accept_bi() => stream?,
             };
             let request = Request::from_parts(
                 id,
@@ -206,10 +194,10 @@ where
         let reads = streams.clone();
         let conn = self.clone();
         tokio::spawn(async move {
-            let error = tokio::select! {
+            let (error, forwarded) = tokio::select! {
                 biased;
-                Ok(error) = from_write => error,
-                Ok(error) = stopped => error,
+                Ok(error) = from_write => (error, true),
+                Ok(error) = stopped => (error, false),
                 result = reading => {
                     let registered = reads.remove_read(id).is_some();
                     if let Err(error) = result {
@@ -223,6 +211,8 @@ where
                     return;
                 }
             };
+            // Cancelling a stream-local decode can itself fail the connection.
+            let already_reported = forwarded && error.is_connection();
             let error = if reads.remove_read(id).is_some() && !error.is_connection() {
                 conn.qpack.on_stream_error(id.into(), error)
             } else {
@@ -231,16 +221,18 @@ where
             reader.stop(error.code.into());
             read_head.error(error.clone());
             read_body.error(error.clone());
-            conn.report(error, read_error);
+            if !already_reported {
+                conn.report(error, read_error);
+            }
         });
 
         let writes = streams.clone();
         let conn = self.clone();
         tokio::spawn(async move {
-            let error = tokio::select! {
+            let (error, forwarded) = tokio::select! {
                 biased;
-                Ok(error) = from_read => error,
-                Ok(error) = cancelled => error,
+                Ok(error) = from_read => (error, true),
+                Ok(error) = cancelled => (error, false),
                 result = writing => {
                     writes.remove_write(id);
                     if let Err(error) = result {
@@ -254,7 +246,9 @@ where
             }
             write_head.error(error.clone());
             write_body.error(error.clone());
-            conn.report(error, write_error);
+            if !forwarded {
+                conn.report(error, write_error);
+            }
         });
     }
 
@@ -262,7 +256,7 @@ where
         if error.is_connection() {
             // accept_uni observes QUIC termination even when no requests are active.
             if !error.is_transport() {
-                self.on_error(error.clone());
+                drop(self.quic_conn.close(error.code.into(), &error.reason));
             }
         } else if error.code == ErrorCode::NoError {
             return;

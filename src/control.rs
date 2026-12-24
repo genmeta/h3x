@@ -37,7 +37,7 @@ impl Control {
         settings: Settings,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
-        error_cb: Arc<dyn Fn(Error) + Send + Sync>,
+        error_cb: impl FnOnce(Error) + Send + 'static,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Self {
         let (tx, mut rx) = mpsc::channel(1);
@@ -46,29 +46,33 @@ impl Control {
             .expect("new control queue is empty and connected");
         let sender = tokio::spawn({
             let quic_conn = quic_conn.clone();
-            let error_cb = error_cb.clone();
             async move {
                 let mut writer = match quic_conn.open_uni().await {
                     Ok(Some((_, writer))) => writer,
                     Ok(None) => {
-                        return error_cb(
-                            ErrorCode::StreamCreationError
-                                .connection("unable to open control stream"),
-                        );
+                        drop(quic_conn.close(
+                            ErrorCode::StreamCreationError.into(),
+                            "unable to open control stream",
+                        ));
+                        return;
                     }
-                    Err(error) => return error_cb(error.into()),
+                    Err(_) => return,
                 };
                 if let Err(error) = Self::send_control(&mut writer, &mut rx).await {
-                    return error_cb(error);
+                    if !error.is_transport() {
+                        drop(quic_conn.close(error.code.into(), &error.reason));
+                    }
+                    return;
                 }
                 // A critical writer lives until the connection ends.
                 std::future::pending::<()>().await;
             }
         });
         tokio::spawn(async move {
-            Self::always_accept_uni(quic_conn, qpack, client_streams, error_cb, goaway_cb).await;
+            let error = Self::always_accept_uni(quic_conn, qpack, client_streams, goaway_cb).await;
             // The sender may be idle waiting for commands.
             sender.abort();
+            error_cb(error);
         });
         Self(tx)
     }
@@ -105,38 +109,42 @@ impl Control {
         Ok(())
     }
 
-    async fn always_accept_uni<T: Transport>(
+    async fn always_accept_uni<T: Transport + Clone>(
         quic_conn: T,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
-        error_cb: Arc<dyn Fn(Error) + Send + Sync>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
-    ) {
+    ) -> Error {
         let critical = Arc::new(AtomicU8::new(0));
         loop {
             let recv = match quic_conn.accept_uni().await {
                 Ok((_, recv)) => recv,
                 Err(error) => {
                     let error = Error::from(error);
-                    error_cb(error.clone());
-                    // QUIC has already terminated. Idle QPACK writers are waiting on queues.
-                    qpack.on_connection_error(error);
-                    return;
+                    // Idle QPACK writers are waiting on queues.
+                    qpack.on_connection_error(error.clone());
+                    return error;
                 }
             };
             // A stalled stream type must not delay other critical streams.
-            let role = quic_conn.role();
+            let quic_conn = quic_conn.clone();
             let qpack = qpack.clone();
             let client_streams = client_streams.clone();
             let critical = critical.clone();
-            let error_cb = error_cb.clone();
             let goaway_cb = goaway_cb.clone();
             tokio::spawn(async move {
-                if let Err(error) =
-                    Self::receive_uni(recv, role, &qpack, &client_streams, &critical, &*goaway_cb)
-                        .await
+                if let Err(error) = Self::receive_uni(
+                    recv,
+                    quic_conn.role(),
+                    &qpack,
+                    &client_streams,
+                    &critical,
+                    &*goaway_cb,
+                )
+                .await
+                    && !error.is_transport()
                 {
-                    error_cb(error);
+                    drop(quic_conn.close(error.code.into(), &error.reason));
                 }
             });
         }

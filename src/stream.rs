@@ -155,6 +155,10 @@ impl<T: Transport> ArcH3Streams<T, Client> {
 }
 
 impl<T: Transport> ArcH3Streams<T, Server> {
+    pub(crate) fn error(&self) -> Option<Error> {
+        self.0.lock().unwrap().as_ref().err().cloned()
+    }
+
     pub(crate) async fn accept_bi(&self) -> Result<BiStream<T>>
     where
         T: Clone,
