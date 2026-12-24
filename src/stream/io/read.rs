@@ -1,3 +1,5 @@
+use std::{future::poll_fn, pin::pin, task::Poll};
+
 use qtransport::{GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -20,14 +22,21 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         qpack: &ArcQpack,
         read: impl AsyncFnOnce(&mut Self) -> Result<R>,
     ) -> Result<R> {
-        tokio::select! {
-            biased;
-            result = read(self) => result,
-            error = qpack.failed() => {
-                self.stop(error.code.into());
-                Err(error)
-            }
-        }
+        let result = {
+            let mut read = pin!(read(self));
+            poll_fn(|cx| match read.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(Ok(result)),
+                Poll::Pending => match qpack.error() {
+                    Some(error) => Poll::Ready(Err(error)),
+                    None => Poll::Pending,
+                },
+            })
+            .await
+        };
+        result.unwrap_or_else(|error| {
+            self.stop(error.code.into());
+            Err(error)
+        })
     }
 
     async fn read_head(&mut self, qpack: &ArcQpack) -> Result<Vec<Field>> {

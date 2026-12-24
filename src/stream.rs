@@ -189,12 +189,17 @@ impl<T: Transport> ArcH3Streams<T, Server> {
         }
     }
 
-    pub(crate) fn goaway(&self) -> Result<StreamId> {
+    pub(crate) fn goaway(&self, notify: &dyn Fn(Goaway)) -> Result<StreamId> {
         let mut state = self.0.lock().unwrap();
         let streams = state.as_mut().map_err(|e| e.clone())?;
-        Ok(*streams.goaway.get_or_insert_with(|| {
-            StreamId::new(!streams.quic_conn.role(), Dir::Bi, streams.next_request)
-        }))
+        if let Some(id) = streams.goaway {
+            return Ok(id);
+        }
+        let id = StreamId::new(!streams.quic_conn.role(), Dir::Bi, streams.next_request);
+        streams.goaway = Some(id);
+        drop(state);
+        notify(Goaway { id: id.into() });
+        Ok(id)
     }
 }
 

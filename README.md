@@ -30,6 +30,31 @@ The connection drives the control and QPACK streams in the background.
 Each endpoint can initiate requests and listen for peer requests concurrently.
 Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
+Transport shutdown must wake pending stream opens, accepts and I/O.
+
+Use `with_callbacks` to observe connection termination and changes to either
+GOAWAY boundary. The callbacks are installed before the background tasks start.
+
+```rust,no_run
+# fn observe(native: qtransport::ArcConnection) -> h3x::Result<()> {
+use std::sync::Arc;
+
+let connection = h3x::H3Connection::with_callbacks(
+    native,
+    h3x::Settings::default(),
+    Arc::new(|error| eprintln!("Connection closing: {error}")),
+    Arc::new(|goaway| eprintln!("First rejected stream ID: {}", goaway.id.inner())),
+)?;
+# Ok(())
+# }
+```
+
+The first connection failure or explicit `close` invokes the error callback
+once, including a normal close with `NoError`. Stream-local failures stay with
+the request. The GOAWAY callback runs when the local admission boundary takes
+effect or a valid peer boundary changes. Repeated IDs are ignored. Callbacks
+run serially outside internal locks. A callback can initiate GOAWAY or close.
+Any resulting notification waits until the current callback returns.
 
 `get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
 a path or a full URI. Use a full URI when the peer needs the scheme and authority.
@@ -98,8 +123,8 @@ Decoder feedback owns bounded instruction storage. Insert-count progress is
 coalesced before queueing and stays ordered before dependent acknowledgments.
 When ACK storage fills, field decoding waits for the writer outside the QPACK
 lock; reserved space handles synchronous resets, Drop, and GOAWAY cancellation.
-The existing QPACK change signal wakes both feedback writes and connection
-failure waiters. Encoder queue pressure continues to fall back to literal fields.
+New feedback wakes only the decoder writer. Encoder queue pressure continues
+to fall back to literal fields.
 
 `connection.goaway()` sets the incoming request boundary immediately.
 Awaiting the future only queues GOAWAY. Closing the connection immediately

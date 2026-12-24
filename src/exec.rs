@@ -86,7 +86,11 @@ where
         if let Some(error) = self.qpack.error() {
             return Err(error);
         }
-        let (id, (writer, reader)) = self.client_streams.open_bi().await?;
+        let (id, (writer, reader)) = self
+            .client_streams
+            .open_bi()
+            .await
+            .inspect_err(|error| self.report_connection_error(error))?;
         let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
         *message.uri_mut() = uri;
@@ -124,9 +128,10 @@ where
         let handler = &handler;
         loop {
             let (id, (writer, reader)) = tokio::select! {
-                error = self.qpack.failed() => return Err(error),
                 Some(()) = handlers.next(), if !handlers.is_empty() => continue,
-                stream = self.server_streams.accept_bi() => stream?,
+                stream = self.server_streams.accept_bi() => {
+                    stream.inspect_err(|error| self.report_connection_error(error))?
+                }
             };
             let request = Request::from_parts(
                 id,
@@ -205,17 +210,21 @@ where
                 result = reading => {
                     let registered = reads.remove_read(id).is_some();
                     if let Err(error) = result {
-                        if registered && !error.is_connection() {
-                            conn.qpack.on_stream_error(id.into(), error.clone());
-                        }
+                        let error = if registered && !error.is_connection() {
+                            conn.qpack.on_stream_error(id.into(), error)
+                        } else {
+                            error
+                        };
                         conn.report(error, read_error);
                     }
                     return;
                 }
             };
-            if reads.remove_read(id).is_some() && !error.is_connection() {
-                conn.qpack.on_stream_error(id.into(), error.clone());
-            }
+            let error = if reads.remove_read(id).is_some() && !error.is_connection() {
+                conn.qpack.on_stream_error(id.into(), error)
+            } else {
+                error
+            };
             reader.stop(error.code.into());
             read_head.error(error.clone());
             read_body.error(error.clone());
@@ -229,7 +238,6 @@ where
                 biased;
                 Ok(error) = from_read => error,
                 Ok(error) = cancelled => error,
-                error = conn.qpack.failed() => error,
                 result = writing => {
                     writes.remove_write(id);
                     if let Err(error) = result {
@@ -247,9 +255,15 @@ where
         });
     }
 
+    fn report_connection_error(&self, error: &Error) {
+        if error.is_connection() {
+            self.on_connection_error(error.clone());
+        }
+    }
+
     fn report(&self, error: Error, other: oneshot::Sender<Error>) {
         if error.is_connection() {
-            self.qpack.on_connection_error(error);
+            self.on_connection_error(error);
         } else if error.code != ErrorCode::NoError {
             let _ = other.send(error);
         }

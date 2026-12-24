@@ -55,6 +55,7 @@ async fn peer_settings_limit_subsequent_encoding_only() {
         Role::Client,
         &qpack,
         &streams(&qpack),
+        &|_| {},
     )
     .await
     .unwrap_err();
@@ -70,6 +71,7 @@ async fn peer_settings_limit_subsequent_encoding_only() {
 async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
     let qpack = ArcQpack::new(&Settings::default()).unwrap();
     let client = streams(&qpack);
+    let observed = std::sync::Mutex::new(Vec::new());
     let mut wire = vec![4, 0];
     wire.put_control(&ControlFrame::Unknown {
         ty: vi(42),
@@ -86,10 +88,12 @@ async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
         Role::Client,
         &qpack,
         &client,
+        &|frame| observed.lock().unwrap().push(frame.id.inner()),
     )
     .await
     .unwrap_err();
     assert_eq!(error.code, ErrorCode::ClosedCriticalStream);
+    assert_eq!(*observed.lock().unwrap(), [8, 4]);
     let error = client.open_bi().await.err().unwrap();
     assert_eq!(error.code, ErrorCode::RequestRejected);
     assert!(
@@ -119,6 +123,7 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
             Role::Client,
             &qpack,
             &streams(&qpack),
+            &|_| {},
         )
         .await
         .unwrap_err();

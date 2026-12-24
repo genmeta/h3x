@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    ArcQpack, Error, ErrorCode, Result, Role, Settings, Transport,
+    ArcQpack, Error, ErrorCode, Goaway, Result, Role, Settings, Transport,
     frame::{self, Control as ControlFrame, Frame, StreamType, WriteControl as _, be_control},
     qpack::{
         MAX_PENDING_INSTRUCTION,
@@ -37,40 +37,34 @@ impl Control {
         settings: Settings,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
+        on_error: Arc<dyn Fn(Error) + Send + Sync>,
+        goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Self {
         let (tx, mut rx) = mpsc::channel(1);
         // Queue SETTINGS before publishing the handle, even if open_uni stalls.
         tx.try_send(Command::Settings(settings))
             .expect("new control queue is empty and connected");
-        tokio::spawn(Self::always_accept_uni(
-            quic_conn.clone(),
-            qpack.clone(),
-            client_streams,
-        ));
-        tokio::spawn(async move {
-            let opened = tokio::select! {
-                biased;
-                _ = qpack.failed() => return,
-                result = quic_conn.open_uni() => result,
-            };
-            let mut writer = match opened {
-                Ok(Some((_, writer))) => writer,
-                Ok(None) => {
-                    return fail(
-                        &quic_conn,
-                        &qpack,
-                        ErrorCode::StreamCreationError.connection("unable to open control stream"),
-                    );
+        let sender = tokio::spawn({
+            let quic_conn = quic_conn.clone();
+            let on_error = on_error.clone();
+            async move {
+                let mut writer = match quic_conn.open_uni().await {
+                    Ok(Some((_, writer))) => writer,
+                    Ok(None) => return on_error(ErrorCode::StreamCreationError
+                        .connection("unable to open control stream")),
+                    Err(error) => return on_error(error.into()),
+                };
+                if let Err(error) = Self::send_control(&mut writer, &mut rx).await {
+                    return on_error(error);
                 }
-                Err(error) => return fail(&quic_conn, &qpack, error.into()),
-            };
-            // If all handles are dropped, send_control returns Ok and this
-            // task keeps the critical writer alive until the transport ends.
-            tokio::select! {
-                biased;
-                _ = qpack.failed() => {}
-                Err(error) = Self::send_control(&mut writer, &mut rx) => fail(&quic_conn, &qpack, error),
+                // A critical writer lives until the connection ends.
+                std::future::pending::<()>().await;
             }
+        });
+        tokio::spawn(async move {
+            Self::always_accept_uni(quic_conn, qpack, client_streams, on_error, goaway_cb).await;
+            // The sender may be idle waiting for commands.
+            sender.abort();
         });
         Self(tx)
     }
@@ -107,82 +101,72 @@ impl Control {
         Ok(())
     }
 
-    async fn always_accept_uni<T: Transport + Clone>(
+    async fn always_accept_uni<T: Transport>(
         quic_conn: T,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
+        on_error: Arc<dyn Fn(Error) + Send + Sync>,
+        goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) {
         let critical = Arc::new(AtomicU8::new(0));
         loop {
-            let accepted = tokio::select! {
-                biased;
-                _ = qpack.failed() => return,
-                accepted = quic_conn.accept_uni() => accepted,
+            let recv = match quic_conn.accept_uni().await {
+                Ok((_, recv)) => recv,
+                Err(error) => return on_error(error.into()),
             };
-            match accepted {
-                Ok((_, recv)) => {
-                    // A stalled stream type must not delay other critical streams.
-                    tokio::spawn(Self::receive_uni(
-                        recv,
-                        quic_conn.clone(),
-                        qpack.clone(),
-                        client_streams.clone(),
-                        critical.clone(),
-                    ));
+            // A stalled stream type must not delay other critical streams.
+            let role = quic_conn.role();
+            let qpack = qpack.clone();
+            let client_streams = client_streams.clone();
+            let critical = critical.clone();
+            let on_error = on_error.clone();
+            let goaway_cb = goaway_cb.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    Self::receive_uni(recv, role, &qpack, &client_streams, &critical, &*goaway_cb)
+                        .await
+                {
+                    on_error(error);
                 }
-                Err(error) => {
-                    fail(&quic_conn, &qpack, error.into());
-                    return;
-                }
-            }
+            });
         }
     }
 
     async fn receive_uni<T: Transport>(
         mut recv: T::StreamReader,
-        quic_conn: T,
-        qpack: ArcQpack,
-        client_streams: ArcH3Streams<T, Client>,
-        critical: Arc<AtomicU8>,
-    ) {
-        let receiving = async {
-            let Some(stream_type) = frame::be_stream_type(&mut recv).await? else {
-                return Ok(());
-            };
-            // Claim each critical stream once, before reading its payload.
-            let bit = 1 << (stream_type as u8);
-            if stream_type != StreamType::Push
-                && critical.fetch_or(bit, Ordering::Relaxed) & bit != 0
-            {
-                return Err(ErrorCode::StreamCreationError
-                    .connection(format!("duplicate peer {stream_type:?} stream")));
-            }
-            match stream_type {
-                StreamType::Control => {
-                    Self::recv_and_deliver_control_stream(
-                        &mut recv,
-                        quic_conn.role(),
-                        &qpack,
-                        &client_streams,
-                    )
-                    .await
-                }
-                StreamType::QpackEncoder => {
-                    Self::recv_and_deliver_encoder_stream(&mut recv, &qpack).await
-                }
-                StreamType::QpackDecoder => {
-                    Self::recv_and_deliver_decoder_stream(&mut recv, &qpack).await
-                }
-                StreamType::Push => Err(reject_push_stream(quic_conn.role())),
-            }
+        role: Role,
+        qpack: &ArcQpack,
+        client_streams: &ArcH3Streams<T, Client>,
+        critical: &AtomicU8,
+        goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
+    ) -> Result<()> {
+        let Some(stream_type) = frame::be_stream_type(&mut recv).await? else {
+            return Ok(());
         };
-        let result = tokio::select! {
-            biased;
-            _ = qpack.failed() => return,
-            result = receiving => result,
-        };
-        if let Err(error) = result {
-            fail(&quic_conn, &qpack, error);
+        // Claim each critical stream once, before reading its payload.
+        let bit = 1 << (stream_type as u8);
+        if stream_type != StreamType::Push && critical.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+            return Err(ErrorCode::StreamCreationError
+                .connection(format!("duplicate peer {stream_type:?} stream")));
+        }
+        match stream_type {
+            StreamType::Control => {
+                Self::recv_and_deliver_control_stream(
+                    &mut recv,
+                    role,
+                    qpack,
+                    client_streams,
+                    goaway_cb,
+                )
+                .await
+            }
+            StreamType::QpackEncoder => {
+                Self::recv_and_deliver_encoder_stream(&mut recv, qpack).await
+            }
+            StreamType::QpackDecoder => {
+                Self::recv_and_deliver_decoder_stream(&mut recv, qpack).await
+            }
+            StreamType::Push => Err(reject_push_stream(role)),
         }
     }
 
@@ -191,6 +175,7 @@ impl Control {
         role: Role,
         qpack: &ArcQpack,
         client_streams: &ArcH3Streams<T, Client>,
+        goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
     ) -> Result<()> {
         match be_control(recv).await {
             Ok(ControlFrame::Settings(frame)) => qpack.on_settings(&frame.payload)?,
@@ -219,8 +204,11 @@ impl Control {
                             ErrorCode::IdError.connection("invalid stream or push identifier")
                         );
                     }
-                    last_goaway_id = Some(id);
-                    client_streams.on_goaway(id)?;
+                    if last_goaway_id != Some(id) {
+                        client_streams.on_goaway(id)?;
+                        last_goaway_id = Some(id);
+                        goaway_cb(frame.payload);
+                    }
                 }
                 // Server push is not supported.
                 ControlFrame::MaxPushId(_) | ControlFrame::CancelPush(_) => {
@@ -264,11 +252,6 @@ impl Control {
             qpack.recv_decoder_instruction(be_decoder_instruction(recv).await?)?;
         }
     }
-}
-
-fn fail(quic_conn: &impl Transport, qpack: &ArcQpack, error: Error) {
-    let error = qpack.on_connection_error(error);
-    drop(quic_conn.close(error.code.into(), &error.reason));
 }
 
 fn write_error(error: std::io::Error) -> Error {

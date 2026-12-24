@@ -40,10 +40,6 @@ use crate::{
     },
 };
 
-pub(crate) fn qpack() -> ArcQpack {
-    ArcQpack::new(&crate::Settings::default()).unwrap()
-}
-
 #[derive(Default)]
 pub(crate) struct TestIo;
 
@@ -232,20 +228,18 @@ async fn static_and_literal_fields_round_trip_without_dynamic_state() {
 }
 
 #[tokio::test]
-async fn connection_failure_is_sticky_and_wakes_existing_and_late_waiters() {
+async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    let waiting = {
-        let qpack = qpack.clone();
-        tokio::spawn(async move { qpack.failed().await })
-    };
-    tokio::task::yield_now().await;
+    let mut waiting = Box::pin(qpack.decode(0, Bytes::from_static(&[2, 0, 0x80])));
+    assert!(futures::poll!(&mut waiting).is_pending());
 
     let first = ErrorCode::QpackDecompressionFailed.connection("first");
     let second = ErrorCode::InternalError.connection("second");
-    assert_eq!(qpack.on_connection_error(first.clone()).reason, "first");
-    assert_eq!(qpack.on_connection_error(second).reason, "first");
-    assert_eq!(waiting.await.unwrap().reason, "first");
-    assert_eq!(qpack.failed().await.reason, "first");
+    assert!(qpack.on_connection_error(first.clone()));
+    assert!(!qpack.on_connection_error(second));
+    assert_eq!(qpack.error(), Some(first.clone()));
+    assert_eq!(waiting.await.unwrap_err(), first);
+    assert_eq!(qpack.encode(4, vec![]).unwrap_err(), first);
 }
 
 #[test]
@@ -272,9 +266,75 @@ fn caller_selects_error_scope_independently_of_the_code() {
     assert!(qpack.error().is_none());
 
     let connection_error = ErrorCode::InternalError.connection("connection");
-    let connection_error = qpack.on_connection_error(connection_error);
-    assert!(matches!(connection_error, Error::Connection(_)));
+    assert!(qpack.on_connection_error(connection_error.clone()));
     assert_eq!(qpack.error(), Some(connection_error));
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
+    use tokio::io::AsyncReadExt;
+
+    use crate::qpack::codec::instruction::be_decoder_instruction;
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
+        let (mut writer, mut reader) = tokio::io::duplex(128);
+        let writing = {
+            let qpack = qpack.clone();
+            tokio::spawn(async move { qpack.write_decoder(&mut writer).await })
+        };
+        assert_eq!(
+            reader.read_u8().await.unwrap(),
+            StreamType::QpackDecoder as u8
+        );
+
+        qpack
+            .recv_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128))
+            .unwrap();
+        qpack
+            .recv_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
+                name: Bytes::from_static(b"x"),
+                value: Bytes::from_static(b"value"),
+            })
+            .unwrap();
+        assert_eq!(
+            be_decoder_instruction(&mut reader).await.unwrap(),
+            DecoderInstruction::InsertCountIncrement(1)
+        );
+
+        tokio::task::yield_now().await;
+        qpack
+            .decode(0, Bytes::from_static(&[2, 0, 0x80]))
+            .await
+            .unwrap();
+        assert_eq!(
+            be_decoder_instruction(&mut reader).await.unwrap(),
+            DecoderInstruction::SectionAcknowledgment(0)
+        );
+
+        tokio::task::yield_now().await;
+        qpack.cancel_decode(vec![4]).unwrap();
+        assert_eq!(
+            be_decoder_instruction(&mut reader).await.unwrap(),
+            DecoderInstruction::StreamCancellation(4)
+        );
+
+        tokio::task::yield_now().await;
+        let mut blocked = Box::pin(qpack.decode(8, Bytes::from_static(&[3, 0, 0x80])));
+        assert!(futures::poll!(&mut blocked).is_pending());
+        drop(blocked);
+        assert_eq!(
+            be_decoder_instruction(&mut reader).await.unwrap(),
+            DecoderInstruction::StreamCancellation(8)
+        );
+
+        tokio::task::yield_now().await;
+        let error = ErrorCode::NoError.connection("finished");
+        qpack.on_connection_error(error.clone());
+        assert_eq!(writing.await.unwrap().unwrap_err(), error);
+    })
+    .await
+    .expect("idle decoder writer was not woken");
 }
 
 #[tokio::test]
@@ -462,7 +522,7 @@ async fn malformed_field_section_fails_qpack_connection() {
 }
 
 #[tokio::test]
-async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
+async fn qpack_stream_sync_returns_failures_to_the_connection() {
     let smoke = TestTransport::new(0);
     assert_eq!(smoke.role(), crate::Role::Client);
     assert!(smoke.open_bi().await.unwrap().is_none());
@@ -494,7 +554,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
                 .await
                 .is_err()
         );
-        assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     }
     for mode in [0, 1, 2] {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
@@ -505,7 +565,7 @@ async fn qpack_stream_sync_maps_open_failures_and_closes_transport() {
             );
         }
         assert!(qpack.sync_decoder_with(transport.clone()).await.is_err());
-        assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     }
 }
 
