@@ -45,6 +45,12 @@ impl Error {
     pub(crate) fn is_connection(&self) -> bool {
         matches!(self, Self::Connection(_))
     }
+
+    pub(crate) fn is_transport(&self) -> bool {
+        self.source
+            .as_deref()
+            .is_some_and(|source| source.is::<qtransport::Error>())
+    }
 }
 
 // Equality identifies the protocol failure; local diagnostic sources are not compared.
@@ -81,7 +87,7 @@ impl std::ops::DerefMut for Error {
 
 impl From<qtransport::Error> for Error {
     fn from(error: qtransport::Error) -> Self {
-        match error {
+        match &error {
             qtransport::Error::App(error) => ErrorCode::try_from(error.error_code())
                 .unwrap_or(ErrorCode::InternalError)
                 .connection(error.reason()),
@@ -89,6 +95,7 @@ impl From<qtransport::Error> for Error {
                 ErrorCode::InternalError.connection(error.to_string())
             }
         }
+        .with_source(Box::new(error))
     }
 }
 
