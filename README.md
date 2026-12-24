@@ -32,14 +32,14 @@ Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
 Transport shutdown must wake pending stream opens, accepts and I/O.
 
-Use `with_callbacks` to observe connection termination and changes to either
+Use `reusable` to observe connection termination and changes to either
 GOAWAY boundary. The callbacks are installed before the background tasks start.
 
 ```rust,no_run
 # fn observe(native: qtransport::ArcConnection) -> h3x::Result<()> {
 use std::sync::Arc;
 
-let connection = h3x::H3Connection::with_callbacks(
+let connection = h3x::H3Connection::reusable(
     native,
     h3x::Settings::default(),
     Arc::new(|error| eprintln!("Connection closing: {error}")),
@@ -50,11 +50,16 @@ let connection = h3x::H3Connection::with_callbacks(
 ```
 
 The first connection failure or explicit `close` invokes the error callback
-once, including a normal close with `NoError`. Stream-local failures stay with
-the request. The GOAWAY callback runs when the local admission boundary takes
-effect or a valid peer boundary changes. Repeated IDs are ignored. Callbacks
-run serially outside internal locks. A callback can initiate GOAWAY or close.
-Any resulting notification waits until the current callback returns.
+once, including a normal close with `NoError`. A connection-level HTTP/3 error
+starts QUIC close with its code and reason, waking pending opens and accepts.
+Subsequent `get`, `post` and `listen` calls return the recorded error.
+Call `connection.close(error.code.into(), &error.reason).await` to release
+HTTP/3 resources and wait for QUIC to finish draining. Like dquic, custom
+transports should preserve the first close reason on repeated calls.
+
+Stream-local failures stay with the request. The GOAWAY callback runs when
+the local admission boundary takes effect or a valid peer boundary changes.
+Repeated IDs are ignored. Callbacks run outside internal locks.
 
 `get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
 a path or a full URI. Use a full URI when the peer needs the scheme and authority.

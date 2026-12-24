@@ -83,14 +83,14 @@ where
         let uri = path
             .try_into()
             .map_err(|_| ErrorCode::MessageError.stream("invalid request URI"))?;
-        if let Some(error) = self.qpack.error() {
+        if let Some(error) = self.error() {
             return Err(error);
         }
         let (id, (writer, reader)) = self
             .client_streams
             .open_bi()
             .await
-            .inspect_err(|error| self.report_connection_error(error))?;
+            .inspect_err(|error| self.on_error(error.clone()))?;
         let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
         *message.uri_mut() = uri;
@@ -127,10 +127,13 @@ where
         let mut handlers = FuturesUnordered::new();
         let handler = &handler;
         loop {
+            if let Some(error) = self.error() {
+                return Err(error);
+            }
             let (id, (writer, reader)) = tokio::select! {
                 Some(()) = handlers.next(), if !handlers.is_empty() => continue,
                 stream = self.server_streams.accept_bi() => {
-                    stream.inspect_err(|error| self.report_connection_error(error))?
+                    stream.inspect_err(|error| self.on_error(error.clone()))?
                 }
             };
             let request = Request::from_parts(
@@ -255,17 +258,15 @@ where
         });
     }
 
-    fn report_connection_error(&self, error: &Error) {
-        if error.is_connection() {
-            self.on_connection_error(error.clone());
-        }
-    }
-
     fn report(&self, error: Error, other: oneshot::Sender<Error>) {
         if error.is_connection() {
-            self.on_connection_error(error);
-        } else if error.code != ErrorCode::NoError {
-            let _ = other.send(error);
+            // accept_uni observes QUIC termination even when no requests are active.
+            if !error.is_transport() {
+                self.on_error(error.clone());
+            }
+        } else if error.code == ErrorCode::NoError {
+            return;
         }
+        let _ = other.send(error);
     }
 }
