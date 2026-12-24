@@ -1,7 +1,7 @@
 use bytes::Bytes;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     frame::MAX_BUFFERED_FRAME_PAYLOAD,
     qpack::codec::{instruction::*, integer::WritePrefixedInteger},
 };
@@ -57,7 +57,7 @@ async fn decoder_instructions_round_trip_and_reject_zero_increment() {
             .put_decoder_instruction(&DecoderInstruction::InsertCountIncrement(0))
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
     assert!(invalid.is_empty());
 }
@@ -72,7 +72,7 @@ fn encoder_instruction_rejects_unknown_static_name_without_writing() {
             value: Bytes::new(),
         })
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::QpackEncoderStreamError);
+    assert_eq!(error.code, H3ErrorCode::QpackEncoderStreamError);
     assert_eq!(wire, [0xaa]);
 }
 
@@ -111,13 +111,13 @@ async fn instruction_limits_and_invalid_wire_values_are_rejected() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
     assert_eq!(
         be_decoder_instruction(&mut &[0][..])
             .await
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
 }

@@ -2,7 +2,7 @@ use support::connection_pair;
 mod support;
 
 use bytes::Bytes;
-use h3x::{Body, ErrorCode, ReadResponse, WriteResponse};
+use h3x::{Body, H3ErrorCode, ReadResponse, WriteResponse};
 use http_body_util::{BodyExt, Full};
 use qtransport::StopSending;
 use tokio::io::AsyncWriteExt;
@@ -95,8 +95,8 @@ async fn truncated_streaming_data_error_reaches_body_consumer() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.downcast_ref::<h3x::Error>().unwrap().code,
-        ErrorCode::FrameError
+        error.downcast_ref::<h3x::H3Error>().unwrap().code,
+        H3ErrorCode::FrameError
     );
 }
 
@@ -109,7 +109,7 @@ async fn malformed_response_pseudo_headers_are_rejected() {
     ] {
         assert_eq!(
             receive(headers(&fields)).await.unwrap_err().code,
-            ErrorCode::MessageError
+            H3ErrorCode::MessageError
         );
     }
 }
@@ -139,8 +139,8 @@ async fn responses_without_content_reject_incoming_trailers() {
             .await
             .unwrap_err();
         assert_eq!(
-            error.downcast_ref::<h3x::Error>().unwrap().code,
-            ErrorCode::MessageError
+            error.downcast_ref::<h3x::H3Error>().unwrap().code,
+            H3ErrorCode::MessageError
         );
     }
 }
@@ -181,14 +181,14 @@ async fn stopping_a_backpressured_body_unblocks_sender_without_failing_connectio
             .await
             .is_err()
     );
-    rs.stop(ErrorCode::NoError.into());
+    rs.stop(H3ErrorCode::NoError.into());
     drop(response);
     let error = tokio::time::timeout(std::time::Duration::from_secs(1), sending)
         .await
         .unwrap()
         .unwrap()
         .unwrap_err();
-    assert_eq!(h3x::Error::from(error).code, ErrorCode::NoError);
+    assert_eq!(h3x::H3Error::from(error).code, H3ErrorCode::NoError);
     let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(&headers(&[(":status", "204")])).await.unwrap();
     ws.shutdown().await.unwrap();

@@ -11,7 +11,7 @@ use bytes::{Buf, Bytes};
 use qtransport::VarInt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::Error;
+use crate::H3Error;
 
 /// A bounded FIFO with one pending reader and one pending writer.
 #[derive(Debug)]
@@ -155,7 +155,7 @@ impl AsyncWrite for WndBuf {
     }
 }
 
-type ErrorCb = Arc<Mutex<Option<Box<dyn FnOnce(Error) + Send>>>>;
+type ErrorCb = Arc<Mutex<Option<Box<dyn FnOnce(H3Error) + Send>>>>;
 /// Shared window; the first error terminates both reading and writing.
 #[derive(Clone)]
 pub struct ArcWndBuf {
@@ -254,7 +254,7 @@ impl ArcWndBuf {
         Ok(())
     }
 
-    pub(crate) fn error(&self, error: Error) {
+    pub(crate) fn error(&self, error: H3Error) {
         let mut state = self.window.lock().unwrap();
         if let Ok(window) = &mut *state {
             if let Some(waker) = window.read_waker.take() {
@@ -272,7 +272,7 @@ impl ArcWndBuf {
         }
     }
 
-    pub(crate) fn on_error(&self, callback: impl FnOnce(Error) + Send + 'static) {
+    pub(crate) fn on_error(&self, callback: impl FnOnce(H3Error) + Send + 'static) {
         let state = self.window.lock().unwrap();
         if let Err(error) = &*state {
             let error = error.clone();
@@ -283,9 +283,9 @@ impl ArcWndBuf {
         }
     }
 
-    pub(crate) fn cancel(&self, code: VarInt) -> Error {
-        let error = crate::ErrorCode::try_from(code.inner())
-            .unwrap_or(crate::ErrorCode::InternalError)
+    pub(crate) fn cancel(&self, code: VarInt) -> H3Error {
+        let error = crate::H3ErrorCode::try_from(code.inner())
+            .unwrap_or(crate::H3ErrorCode::InternalError)
             .stream("body cancelled");
         self.error(error.clone());
         error

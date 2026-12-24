@@ -5,7 +5,7 @@ use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
-    Error, ErrorCode, Result,
+    H3Error, H3ErrorCode, Result,
     frame::{self, Frame, FrameType, H3Frame, Write as _},
 };
 
@@ -57,14 +57,14 @@ pub(crate) async fn be_stream_type<R: AsyncRead + StopSending + Unpin + ?Sized>(
         Ok(Some(ty)) => match StreamType::try_from(ty) {
             Ok(ty) => Ok(Some(ty)),
             Err(_) => {
-                recv.stop(ErrorCode::StreamCreationError.into());
+                recv.stop(H3ErrorCode::StreamCreationError.into());
                 Ok(None)
             }
         },
         Ok(None) => Ok(None),
-        Err(error) => match Error::from_stream_io(error) {
-            Error::Stream(_) => Ok(None),
-            error @ Error::Connection(_) => Err(error),
+        Err(error) => match H3Error::from_stream_io(error) {
+            H3Error::Stream(_) => Ok(None),
+            error @ H3Error::Connection(_) => Err(error),
         },
     }
 }
@@ -94,9 +94,9 @@ impl<B: BufMut> WriteControl for B {
 pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Control> {
     let ty = VarInt::read_from(recv)
         .await
-        .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?
+        .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?
         .ok_or_else(|| {
-            ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
+            H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
         })?;
     let known = match ty.inner() {
         4 => Some(FrameType::Settings),
@@ -105,31 +105,31 @@ pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Con
         13 => Some(FrameType::MaxPushId),
         0..=9 => {
             return Err(
-                ErrorCode::FrameUnexpected.connection("frame is not allowed in this context")
+                H3ErrorCode::FrameUnexpected.connection("frame is not allowed in this context")
             );
         }
         _ => None,
     };
     let length = VarInt::read_from(recv)
         .await
-        .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?
+        .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?
         .ok_or_else(|| {
-            ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
+            H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
         })?;
     let Some(known) = known else {
         return Ok(Control::Unknown { ty, length });
     };
     if length.inner() > frame::MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded"));
+        return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded"));
     }
     let mut payload = vec![0; length.inner() as usize];
     recv.read_exact(&mut payload)
         .await
-        .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?;
+        .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?;
     Ok(
         match frame::be_frame_payload(&mut payload.as_slice(), known, length)
             .await
-            .map_err(|error| Error::from_io(error, ErrorCode::InternalError).connection())?
+            .map_err(|error| H3Error::from_io(error, H3ErrorCode::InternalError).connection())?
         {
             H3Frame::Settings(frame) => Control::Settings(frame),
             H3Frame::Goaway(frame) => Control::Goaway(frame),

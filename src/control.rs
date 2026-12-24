@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    ArcQpack, Error, ErrorCode, Goaway, Result, Role, Settings, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Result, Role, Settings, Transport,
     frame::{self, Control as ControlFrame, Frame, StreamType, WriteControl as _, be_control},
     qpack::{
         MAX_PENDING_INSTRUCTION,
@@ -37,7 +37,7 @@ impl Control {
         settings: Settings,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
-        error_cb: impl FnOnce(Error) + Send + 'static,
+        error_cb: impl FnOnce(H3Error) + Send + 'static,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Self {
         let (tx, mut rx) = mpsc::channel(1);
@@ -51,7 +51,7 @@ impl Control {
                     Ok(Some((_, writer))) => writer,
                     Ok(None) => {
                         drop(quic_conn.close(
-                            ErrorCode::StreamCreationError.into(),
+                            H3ErrorCode::StreamCreationError.into(),
                             "unable to open control stream",
                         ));
                         return;
@@ -81,7 +81,7 @@ impl Control {
         self.0
             .send(Command::Goaway(max_sid))
             .await
-            .map_err(|_| ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
+            .map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
     }
 
     async fn send_control(
@@ -89,7 +89,7 @@ impl Control {
         rx: &mut mpsc::Receiver<Command>,
     ) -> Result<()> {
         let Some(Command::Settings(settings)) = rx.recv().await else {
-            return Err(ErrorCode::InternalError.connection("missing local SETTINGS"));
+            return Err(H3ErrorCode::InternalError.connection("missing local SETTINGS"));
         };
         let mut bytes = vec![StreamType::Control as u8];
         bytes.put_control(&ControlFrame::Settings(Frame::new(settings.0)?));
@@ -97,7 +97,7 @@ impl Control {
         writer.write_all(&bytes).await.map_err(write_error)?;
         while let Some(command) = rx.recv().await {
             let Command::Goaway(id) = command else {
-                return Err(ErrorCode::InternalError.connection("duplicate local SETTINGS"));
+                return Err(H3ErrorCode::InternalError.connection("duplicate local SETTINGS"));
             };
             bytes.clear();
             bytes.put_control(&ControlFrame::Goaway(Frame::new(frame::Goaway {
@@ -114,13 +114,13 @@ impl Control {
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
-    ) -> Error {
+    ) -> H3Error {
         let critical = Arc::new(AtomicU8::new(0));
         loop {
             let recv = match quic_conn.accept_uni().await {
                 Ok((_, recv)) => recv,
                 Err(error) => {
-                    let error = Error::from(error);
+                    let error = H3Error::from(error);
                     // Idle QPACK writers are waiting on queues.
                     qpack.on_connection_error(error.clone());
                     return error;
@@ -164,7 +164,7 @@ impl Control {
         // Claim each critical stream once, before reading its payload.
         let bit = 1 << (stream_type as u8);
         if stream_type != StreamType::Push && critical.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
-            return Err(ErrorCode::StreamCreationError
+            return Err(H3ErrorCode::StreamCreationError
                 .connection(format!("duplicate peer {stream_type:?} stream")));
         }
         match stream_type {
@@ -197,14 +197,14 @@ impl Control {
     ) -> Result<()> {
         match be_control(recv).await {
             Ok(ControlFrame::Settings(frame)) => qpack.on_settings(&frame.payload)?,
-            Err(error) if error.code != ErrorCode::FrameUnexpected => return Err(error),
+            Err(error) if error.code != H3ErrorCode::FrameUnexpected => return Err(error),
             Err(error) => {
-                return Err(ErrorCode::MissingSettings.connection(format!(
+                return Err(H3ErrorCode::MissingSettings.connection(format!(
                     "control stream did not start with SETTINGS: {error}"
                 )));
             }
             _ => {
-                return Err(ErrorCode::MissingSettings
+                return Err(H3ErrorCode::MissingSettings
                     .connection("control stream did not start with SETTINGS"));
             }
         }
@@ -219,7 +219,7 @@ impl Control {
                         || last_goaway_id.is_some_and(|previous| id > previous)
                     {
                         return Err(
-                            ErrorCode::IdError.connection("invalid stream or push identifier")
+                            H3ErrorCode::IdError.connection("invalid stream or push identifier")
                         );
                     }
                     if last_goaway_id != Some(id) {
@@ -230,20 +230,24 @@ impl Control {
                 }
                 // Server push is not supported.
                 ControlFrame::MaxPushId(_) | ControlFrame::CancelPush(_) => {
-                    return Err(ErrorCode::IdError.connection("invalid stream or push identifier"));
+                    return Err(
+                        H3ErrorCode::IdError.connection("invalid stream or push identifier")
+                    );
                 }
                 ControlFrame::Unknown { length, .. } => {
                     let mut payload = (&mut *recv).take(length.inner());
                     tokio::io::copy(&mut payload, &mut tokio::io::sink())
                         .await
-                        .map_err(|error| Error::from_io(error, ErrorCode::ClosedCriticalStream))?;
+                        .map_err(|error| {
+                            H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream)
+                        })?;
                     if payload.limit() != 0 {
-                        return Err(ErrorCode::ClosedCriticalStream
+                        return Err(H3ErrorCode::ClosedCriticalStream
                             .connection("control stream ended while skipping an unknown frame"));
                     }
                 }
                 _ => {
-                    return Err(ErrorCode::FrameUnexpected
+                    return Err(H3ErrorCode::FrameUnexpected
                         .connection("frame is not allowed in this context"));
                 }
             }
@@ -272,13 +276,13 @@ impl Control {
     }
 }
 
-fn write_error(error: std::io::Error) -> Error {
-    Error::from_io(error, ErrorCode::ClosedCriticalStream).connection()
+fn write_error(error: std::io::Error) -> H3Error {
+    H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream).connection()
 }
 
-pub(crate) fn reject_push_stream(role: Role) -> Error {
+pub(crate) fn reject_push_stream(role: Role) -> H3Error {
     match role {
-        Role::Client => ErrorCode::IdError.connection("push received without MAX_PUSH_ID"),
-        Role::Server => ErrorCode::StreamCreationError.connection("client created a push stream"),
+        Role::Client => H3ErrorCode::IdError.connection("push received without MAX_PUSH_ID"),
+        Role::Server => H3ErrorCode::StreamCreationError.connection("client created a push stream"),
     }
 }

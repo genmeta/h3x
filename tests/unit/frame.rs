@@ -9,29 +9,29 @@ use qbase::varint::{VarInt, WriteVarInt};
 use qtransport::StopSending;
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::{ErrorCode, frame::*};
+use crate::{H3ErrorCode, frame::*};
 
 fn vi(value: u64) -> VarInt {
     VarInt::try_from(value).unwrap()
 }
 
 trait IntoTestError {
-    fn into_test_error(self) -> crate::Error;
+    fn into_test_error(self) -> crate::H3Error;
 }
 
-impl IntoTestError for crate::Error {
-    fn into_test_error(self) -> crate::Error {
+impl IntoTestError for crate::H3Error {
+    fn into_test_error(self) -> crate::H3Error {
         self
     }
 }
 
 impl IntoTestError for io::Error {
-    fn into_test_error(self) -> crate::Error {
-        crate::Error::from_io(self, ErrorCode::InternalError)
+    fn into_test_error(self) -> crate::H3Error {
+        crate::H3Error::from_io(self, H3ErrorCode::InternalError)
     }
 }
 
-fn assert_code(error: impl IntoTestError, code: ErrorCode) {
+fn assert_code(error: impl IntoTestError, code: H3ErrorCode) {
     let error = error.into_test_error();
     assert_eq!(error.code, code, "{}", error.reason);
 }
@@ -106,20 +106,20 @@ async fn frame_envelopes_reject_invalid_types_lengths_and_payloads() {
     for ty in [2, 6, 8, 9] {
         assert_code(
             FrameType::try_from(ty).unwrap_err(),
-            ErrorCode::FrameUnexpected,
+            H3ErrorCode::FrameUnexpected,
         );
     }
     assert_code(
         FrameType::try_from(1 << 62).unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
     assert_code(
         be_frame_type(&mut &[0x40][..]).await.unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
     assert_code(
         be_frame_length(&mut &[0x40][..]).await.unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
 
     let too_large = vi(MAX_BUFFERED_FRAME_PAYLOAD as u64 + 1);
@@ -132,12 +132,12 @@ async fn frame_envelopes_reject_invalid_types_lengths_and_payloads() {
             be_frame_payload(&mut &[][..], ty, too_large)
                 .await
                 .unwrap_err(),
-            ErrorCode::ExcessiveLoad,
+            H3ErrorCode::ExcessiveLoad,
         );
     }
     assert_code(
         skip_payload(&mut &[1, 2][..], 3).await.unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
     let mut input = &[1, 2, 3, 4][..];
     skip_payload(&mut input, 3).await.unwrap();
@@ -170,19 +170,19 @@ async fn identifier_frames_reject_missing_trailing_and_oversized_payloads() {
                 be_frame_payload(&mut input, ty, vi(length))
                     .await
                     .unwrap_err(),
-                ErrorCode::FrameError,
+                H3ErrorCode::FrameError,
             );
         }
         assert_code(
             be_frame_payload(&mut &[][..], ty, vi(9)).await.unwrap_err(),
-            ErrorCode::FrameError,
+            H3ErrorCode::FrameError,
         );
     }
     assert_code(
         be_frame_payload(&mut &[0x40][..], FrameType::PushPromise, vi(1))
             .await
             .unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
 }
 
@@ -192,7 +192,7 @@ async fn settings_validate_ids_values_duplicates_and_truncation() {
         be_frame_payload(&mut &[][..], FrameType::Settings, vi(1))
             .await
             .unwrap_err(),
-        ErrorCode::FrameError,
+        H3ErrorCode::FrameError,
     );
     for payload in [
         &[2, 0][..],
@@ -271,7 +271,7 @@ async fn stream_types_and_controls_cover_known_unknown_and_forbidden_values() {
     assert_eq!(be_stream_type(&mut unknown).await.unwrap(), None);
     assert_eq!(
         unknown.stopped,
-        Some(ErrorCode::StreamCreationError.as_u64())
+        Some(H3ErrorCode::StreamCreationError.as_u64())
     );
     assert_eq!(
         be_stream_type(&mut StoppableReader::default())
@@ -331,7 +331,7 @@ async fn stream_types_and_controls_cover_known_unknown_and_forbidden_values() {
     oversized.put_varint(&vi(MAX_BUFFERED_FRAME_PAYLOAD as u64 + 1));
     assert_code(
         be_control(&mut oversized.as_slice()).await.unwrap_err(),
-        ErrorCode::ExcessiveLoad,
+        H3ErrorCode::ExcessiveLoad,
     );
 }
 
@@ -357,28 +357,28 @@ async fn io_failures_are_mapped_by_decoder_context() {
     use qtransport::StreamError;
 
     let mut reset = FailingReader(StreamError::Reset(ResetStreamError::new(
-        ErrorCode::RequestCancelled.into(),
+        H3ErrorCode::RequestCancelled.into(),
         VarInt::default(),
     )));
     assert_code(
         be_frame_type(&mut reset).await.unwrap_err(),
-        ErrorCode::InternalError,
+        H3ErrorCode::InternalError,
     );
     assert_eq!(be_stream_type(&mut reset).await.unwrap(), None);
     assert_code(
         be_control(&mut reset).await.unwrap_err(),
-        ErrorCode::ClosedCriticalStream,
+        H3ErrorCode::ClosedCriticalStream,
     );
 
     let mut closed = FailingReader(StreamError::Connection(
-        AppError::new(ErrorCode::IdError.into(), "closed").into(),
+        AppError::new(H3ErrorCode::IdError.into(), "closed").into(),
     ));
     assert_code(
         be_stream_type(&mut closed).await.unwrap_err(),
-        ErrorCode::IdError,
+        H3ErrorCode::IdError,
     );
     assert_code(
         be_control(&mut closed).await.unwrap_err(),
-        ErrorCode::IdError,
+        H3ErrorCode::IdError,
     );
 }

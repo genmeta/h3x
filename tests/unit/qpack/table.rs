@@ -2,7 +2,7 @@ use bytes::Bytes;
 use qbase::varint::VARINT_MAX;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     qpack::{
         codec::instruction::EncoderInstruction,
         table::{DynamicTable, find_index, find_name, get},
@@ -50,14 +50,14 @@ fn duplicate_uses_relative_index_and_capacity_limits_are_enforced() {
             .apply(EncoderInstruction::Duplicate(2))
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
     assert_eq!(
         table
             .apply(EncoderInstruction::SetDynamicTableCapacity(129))
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
     assert_eq!(table.capacity(), 128);
 }
@@ -75,7 +75,7 @@ fn rejects_invalid_capacities_and_references() {
     let Err(error) = DynamicTable::new(VARINT_MAX + 1) else {
         panic!("capacity beyond the variable-integer range must fail")
     };
-    assert_eq!(error.code, ErrorCode::SettingsError);
+    assert_eq!(error.code, H3ErrorCode::SettingsError);
 
     let mut table = DynamicTable::new(64).unwrap();
     table
@@ -83,11 +83,11 @@ fn rejects_invalid_capacities_and_references() {
         .unwrap();
     assert_eq!(
         table.set_max_capacity(39).unwrap_err().code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
     assert_eq!(
         table.set_max_capacity(VARINT_MAX + 1).unwrap_err().code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
     table.set_max_capacity(80).unwrap();
     assert_eq!(table.max_capacity(), 80);
@@ -97,7 +97,7 @@ fn rejects_invalid_capacities_and_references() {
             .apply(insert(b"too-large", b"value"))
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
     assert_eq!(
         table
@@ -108,7 +108,7 @@ fn rejects_invalid_capacities_and_references() {
             })
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
     assert_eq!(get(u64::MAX), None);
 }

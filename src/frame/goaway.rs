@@ -3,7 +3,7 @@ use qbase::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, Write, WriteFrameType};
-use crate::ErrorCode;
+use crate::H3ErrorCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Goaway {
@@ -15,18 +15,18 @@ pub(crate) async fn be_goaway_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<Goaway>> {
     if length.inner() > VarInt::MAX_SIZE as u64 {
-        return Err(ErrorCode::FrameError
+        return Err(H3ErrorCode::FrameError
             .connection("GOAWAY payload exceeds the maximum identifier size")
             .into());
     }
     let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
-            ErrorCode::FrameError.connection("GOAWAY payload is missing a complete identifier"),
+            H3ErrorCode::FrameError.connection("GOAWAY payload is missing a complete identifier"),
         )
     })?;
     if payload.limit() != 0 {
-        return Err(ErrorCode::FrameError
+        return Err(H3ErrorCode::FrameError
             .connection("GOAWAY payload has trailing bytes")
             .into());
     }

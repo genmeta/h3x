@@ -1,6 +1,6 @@
 use qbase::varint::{VARINT_MAX, VarInt};
 
-use crate::{ErrorCode, Settings, frame};
+use crate::{H3ErrorCode, Settings, frame};
 
 #[test]
 fn settings_validate_each_wire_value_and_default() {
@@ -25,7 +25,7 @@ fn settings_validate_each_wire_value_and_default() {
             Settings::new(values.0, values.1, values.2)
                 .unwrap_err()
                 .code,
-            ErrorCode::SettingsError
+            H3ErrorCode::SettingsError
         );
     }
 }

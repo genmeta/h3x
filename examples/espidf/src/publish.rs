@@ -6,7 +6,7 @@ use dquic::{
     ArcAddrBook, ArcConnection, Endpoint, QuicEndpoint, Scope,
     qdns::{EndpointAddr, Publish, PublishFuture},
 };
-use h3x::{ErrorCode, H3Connection, ReadResponse, StopSending, WriteRequest};
+use h3x::{H3ErrorCode, H3Connection, ReadResponse, StopSending, WriteRequest};
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
 use qtls::SignatureScheme;
@@ -125,7 +125,7 @@ impl Session {
         serve::configure(&mut endpoint, h3x::Role::Client)?;
         let (_, _, native) = endpoint.connect(authority.to_owned()).await?;
         if native.alpn() != h3x::ALPN {
-            drop(native.close(ErrorCode::GeneralProtocolError.into(), "DDNS requires h3"));
+            drop(native.close(H3ErrorCode::GeneralProtocolError.into(), "DDNS requires h3"));
             return Err("DDNS did not negotiate h3".into());
         }
         Ok(Self(serve::http3_connection(native)?))
@@ -137,12 +137,12 @@ impl Session {
         let (writer, mut reader) = self.0.post(request.uri().clone()).await?;
         let upload = async {
             match writer.write_request(request).await {
-                Err(error) if error.code == ErrorCode::NoError => Ok(()),
+                Err(error) if error.code == H3ErrorCode::NoError => Ok(()),
                 result => result,
             }
         };
         let (_, response) = tokio::try_join!(upload, reader.clone().read_response(Method::POST))?;
-        reader.stop(ErrorCode::NoError.into());
+        reader.stop(H3ErrorCode::NoError.into());
         if response.status() != StatusCode::OK {
             return Err(format!("DDNS returned {}", response.status()).into());
         }
@@ -159,6 +159,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        drop(self.0.close(ErrorCode::NoError.into(), "DDNS session ended"));
+        drop(self.0.close(H3ErrorCode::NoError.into(), "DDNS session ended"));
     }
 }

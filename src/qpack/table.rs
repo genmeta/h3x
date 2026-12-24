@@ -7,7 +7,7 @@ use bytes::Bytes;
 use qbase::varint::VARINT_MAX;
 
 use super::{Field, codec::instruction::EncoderInstruction};
-use crate::{ErrorCode, Result};
+use crate::{H3ErrorCode, Result};
 
 #[derive(Clone, Default)]
 pub(crate) struct DynamicTable {
@@ -29,7 +29,7 @@ pub(crate) struct DynamicTable {
 impl DynamicTable {
     pub(crate) fn new(max_capacity: u64) -> Result<Self> {
         if max_capacity > VARINT_MAX {
-            return Err(ErrorCode::SettingsError
+            return Err(H3ErrorCode::SettingsError
                 .connection("QPACK table capacity exceeds the QUIC variable-integer range"));
         }
         Ok(Self {
@@ -54,7 +54,7 @@ impl DynamicTable {
     /// Reject values outside 62 bits or below the current capacity.
     pub(crate) fn set_max_capacity(&mut self, max_capacity: u64) -> Result<()> {
         if max_capacity > VARINT_MAX || max_capacity < self.capacity {
-            return Err(ErrorCode::SettingsError.connection(
+            return Err(H3ErrorCode::SettingsError.connection(
                 "QPACK maximum capacity is out of range or below the current capacity",
             ));
         }
@@ -103,7 +103,7 @@ impl DynamicTable {
             .and_then(|id| self.get(id))
             .cloned()
             .ok_or_else(|| {
-                ErrorCode::QpackEncoderStreamError
+                H3ErrorCode::QpackEncoderStreamError
                     .connection("dynamic table index is missing or has been evicted")
             })
     }
@@ -112,7 +112,7 @@ impl DynamicTable {
         let entry = match instruction {
             EncoderInstruction::SetDynamicTableCapacity(capacity) => {
                 if capacity > self.max_capacity {
-                    return Err(ErrorCode::QpackEncoderStreamError
+                    return Err(H3ErrorCode::QpackEncoderStreamError
                         .connection("dynamic table capacity exceeds the advertised maximum"));
                 }
                 self.evict_to(capacity);
@@ -133,7 +133,7 @@ impl DynamicTable {
                     Bytes::from_static(
                         get(index)
                             .ok_or_else(|| {
-                                ErrorCode::QpackEncoderStreamError
+                                H3ErrorCode::QpackEncoderStreamError
                                     .connection("static name index is out of range")
                             })?
                             .0
@@ -152,7 +152,7 @@ impl DynamicTable {
         };
         let size = entry.name.len() as u64 + entry.value.len() as u64 + 32;
         if size > self.capacity || self.insert_count == VARINT_MAX {
-            return Err(ErrorCode::QpackEncoderStreamError
+            return Err(H3ErrorCode::QpackEncoderStreamError
                 .connection("entry exceeds table capacity or insert count is exhausted"));
         }
         self.evict_to(self.capacity - size);

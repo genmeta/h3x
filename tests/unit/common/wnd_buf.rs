@@ -10,7 +10,7 @@ use std::{
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{ArcWndBuf, Error, ErrorCode};
+use crate::{ArcWndBuf, H3Error, H3ErrorCode};
 
 #[test]
 fn error_callback_observes_the_first_error_once() {
@@ -19,19 +19,19 @@ fn error_callback_observes_the_first_error_once() {
     window.on_error({
         let calls = calls.clone();
         move |error| {
-            assert_eq!(error.code, ErrorCode::RequestCancelled);
+            assert_eq!(error.code, H3ErrorCode::RequestCancelled);
             calls.fetch_add(1, Ordering::SeqCst);
         }
     });
-    window.cancel(ErrorCode::RequestCancelled.into());
-    window.cancel(ErrorCode::InternalError.into());
+    window.cancel(H3ErrorCode::RequestCancelled.into());
+    window.cancel(H3ErrorCode::InternalError.into());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn callback_registered_after_failure_runs_immediately() {
     let window = ArcWndBuf::new(1);
-    window.cancel(ErrorCode::RequestCancelled.into());
+    window.cancel(H3ErrorCode::RequestCancelled.into());
     let calls = Arc::new(AtomicUsize::new(0));
     window.on_error({
         let calls = calls.clone();
@@ -54,11 +54,11 @@ async fn dropping_window_clones_does_not_change_io_or_terminal_state() {
     assert!(window.read_chunk(1).await.unwrap().is_empty());
 
     let failed = ArcWndBuf::new(1);
-    failed.error(ErrorCode::MessageError.stream("invalid message"));
+    failed.error(H3ErrorCode::MessageError.stream("invalid message"));
     drop(failed.clone());
     assert_eq!(
-        Error::from_stream_io(failed.read_chunk(1).await.unwrap_err()).code,
-        ErrorCode::MessageError
+        H3Error::from_stream_io(failed.read_chunk(1).await.unwrap_err()).code,
+        H3ErrorCode::MessageError
     );
 }
 

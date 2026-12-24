@@ -3,20 +3,20 @@ use bytes::BufMut;
 use qbase::varint::VARINT_MAX;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{ErrorCode, Result};
+use crate::{H3ErrorCode, Result};
 
 pub(super) async fn be_byte<T: AsyncRead + Unpin + ?Sized>(reader: &mut T) -> Result<u8> {
     reader
         .read_u8()
         .await
-        .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))
+        .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))
 }
 
 pub(super) async fn be_prefixed_integer_with_first<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
     first: u8,
     bits: u8,
-    error: ErrorCode,
+    error: H3ErrorCode,
 ) -> Result<u64> {
     let mut wire = [0u8; 10];
     wire[0] = first;
@@ -43,7 +43,8 @@ pub(super) async fn be_prefixed_integer_with_first<T: AsyncRead + Unpin + ?Sized
 /// RFC 9204 section 4.1.1: decode a prefixed integer, limited to 62 bits.
 pub(crate) fn be_prefixed_integer(mut input: &[u8], prefix_bits: u8) -> Result<(&[u8], u64)> {
     let (&first, rest) = input.split_first().ok_or_else(|| {
-        ErrorCode::QpackDecompressionFailed.connection("prefixed integer is missing its first byte")
+        H3ErrorCode::QpackDecompressionFailed
+            .connection("prefixed integer is missing its first byte")
     })?;
     input = rest;
     let limit = (1u64 << prefix_bits) - 1;
@@ -53,21 +54,21 @@ pub(crate) fn be_prefixed_integer(mut input: &[u8], prefix_bits: u8) -> Result<(
     }
     for shift in (0..63).step_by(7) {
         let (&byte, rest) = input.split_first().ok_or_else(|| {
-            ErrorCode::QpackDecompressionFailed.connection("prefixed integer is truncated")
+            H3ErrorCode::QpackDecompressionFailed.connection("prefixed integer is truncated")
         })?;
         input = rest;
         value = value
             .checked_add(u64::from(byte & 0x7f) << shift)
             .filter(|&value| value <= VARINT_MAX)
             .ok_or_else(|| {
-                ErrorCode::QpackDecompressionFailed
+                H3ErrorCode::QpackDecompressionFailed
                     .stream("prefixed integer exceeds the implementation limit")
             })?;
         if byte & 0x80 == 0 {
             return Ok((input, value));
         }
     }
-    Err(ErrorCode::QpackDecompressionFailed
+    Err(H3ErrorCode::QpackDecompressionFailed
         .stream("prefixed integer exceeds the implementation limit"))
 }
 
@@ -84,7 +85,7 @@ impl<B: BufMut> WritePrefixedInteger for B {
         high_bits: u8,
     ) -> Result<()> {
         if value > VARINT_MAX {
-            return Err(ErrorCode::QpackDecompressionFailed
+            return Err(H3ErrorCode::QpackDecompressionFailed
                 .connection("invalid prefixed-integer width, value, or high bits"));
         }
         let limit = (1u64 << prefix_bits) - 1;

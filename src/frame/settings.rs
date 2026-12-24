@@ -7,7 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use super::{
     EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType,
 };
-use crate::ErrorCode;
+use crate::H3ErrorCode;
 
 pub(crate) const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u32 = 0x01;
 pub(crate) const SETTINGS_MAX_FIELD_SECTION_SIZE: u32 = 0x06;
@@ -32,7 +32,7 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<Settings>> {
     if length.inner() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(ErrorCode::ExcessiveLoad
+        return Err(H3ErrorCode::ExcessiveLoad
             .connection("configured resource limit exceeded")
             .into());
     }
@@ -41,16 +41,16 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
     while payload.limit() != 0 {
         let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
-                ErrorCode::FrameError.connection("SETTINGS payload is missing an identifier"),
+                H3ErrorCode::FrameError.connection("SETTINGS payload is missing an identifier"),
             )
         })?;
         let value = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
-                ErrorCode::FrameError.connection("SETTINGS identifier has no value"),
+                H3ErrorCode::FrameError.connection("SETTINGS identifier has no value"),
             )
         })?;
         if matches!(id.inner(), 0x02..=0x05) || (id.inner() == 0x08 && value.inner() > 1) {
-            return Err(ErrorCode::SettingsError
+            return Err(H3ErrorCode::SettingsError
                 .connection("reserved SETTINGS identifier or invalid ENABLE_CONNECT_PROTOCOL value")
                 .into());
         }
@@ -59,7 +59,7 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
                 entry.insert(value);
             }
             Entry::Occupied(_) => {
-                return Err(ErrorCode::SettingsError
+                return Err(H3ErrorCode::SettingsError
                     .connection("duplicate SETTINGS identifier")
                     .into());
             }

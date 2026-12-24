@@ -5,7 +5,7 @@ use bytes::{BufMut, Bytes};
 use qbase::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{Error, ErrorCode, Result};
+use crate::{H3Error, H3ErrorCode, Result};
 
 mod cancel_push;
 mod control;
@@ -54,7 +54,7 @@ pub(crate) enum FrameType {
 }
 
 impl TryFrom<u64> for FrameType {
-    type Error = Error;
+    type Error = H3Error;
 
     /// Unknown extension types are skippable; HTTP/2-only types are forbidden
     /// (RFC 9114 sections 7.2.8 and 9).
@@ -67,10 +67,10 @@ impl TryFrom<u64> for FrameType {
             0x05 => Ok(Self::PushPromise),
             0x07 => Ok(Self::Goaway),
             0x0d => Ok(Self::MaxPushId),
-            0x02 | 0x06 | 0x08 | 0x09 => Err(ErrorCode::FrameUnexpected
+            0x02 | 0x06 | 0x08 | 0x09 => Err(H3ErrorCode::FrameUnexpected
                 .connection("HTTP/2-reserved frame type is forbidden in HTTP/3")),
             _ => VarInt::try_from(value).map(Self::Unknown).map_err(|error| {
-                ErrorCode::FrameError.connection(format!(
+                H3ErrorCode::FrameError.connection(format!(
                     "frame type exceeds the QUIC variable-integer range: {error}"
                 ))
             }),
@@ -88,7 +88,7 @@ pub(crate) struct Frame<P: GetFrameType + EncodeSize> {
 impl<P: GetFrameType + EncodeSize> Frame<P> {
     pub(crate) fn new(payload: P) -> Result<Self> {
         let length = VarInt::try_from(payload.encoding_size()).map_err(|error| {
-            ErrorCode::FrameError.connection(format!(
+            H3ErrorCode::FrameError.connection(format!(
                 "encoded frame length exceeds the QUIC variable-integer range: {error}"
             ))
         })?;
@@ -149,7 +149,7 @@ pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
         return Ok(None);
     }
     let ty = VarInt::read_from(&mut first.as_slice().chain(reader)).await?;
-    ty.ok_or_else(|| ErrorCode::FrameError.connection("frame is missing a complete type"))?
+    ty.ok_or_else(|| H3ErrorCode::FrameError.connection("frame is missing a complete type"))?
         .inner()
         .try_into()
         .map(Some)
@@ -160,7 +160,7 @@ pub(crate) async fn be_frame_length<T: AsyncRead + Unpin + ?Sized>(
     reader: &mut T,
 ) -> io::Result<VarInt> {
     VarInt::read_from(reader).await?.ok_or_else(|| {
-        io::Error::other(ErrorCode::FrameError.connection("frame is missing a complete length"))
+        io::Error::other(H3ErrorCode::FrameError.connection("frame is missing a complete length"))
     })
 }
 
@@ -172,7 +172,7 @@ pub(crate) async fn skip_payload<T: AsyncRead + Unpin + ?Sized>(
     let mut payload = reader.take(length);
     tokio::io::copy(&mut payload, &mut tokio::io::sink()).await?;
     if payload.limit() != 0 {
-        return Err(ErrorCode::FrameError
+        return Err(H3ErrorCode::FrameError
             .connection("frame payload ended before its declared length")
             .into());
     }
@@ -191,7 +191,7 @@ pub(crate) async fn be_frame_payload<T: AsyncRead + Unpin + ?Sized>(
             length,
             payload: Data(usize::try_from(length.inner()).map_err(|error| {
                 io::Error::other(
-                    ErrorCode::FrameError
+                    H3ErrorCode::FrameError
                         .connection(format!("DATA length does not fit in memory: {error}")),
                 )
             })?),
@@ -226,7 +226,7 @@ async fn read_payload<T: AsyncRead + Unpin + ?Sized>(
     length: u64,
 ) -> io::Result<Bytes> {
     if length > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(ErrorCode::ExcessiveLoad
+        return Err(H3ErrorCode::ExcessiveLoad
             .connection("configured resource limit exceeded")
             .into());
     }
@@ -234,7 +234,8 @@ async fn read_payload<T: AsyncRead + Unpin + ?Sized>(
     reader.read_exact(&mut payload).await.map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             io::Error::other(
-                ErrorCode::FrameError.connection("frame payload ended before its declared length"),
+                H3ErrorCode::FrameError
+                    .connection("frame payload ended before its declared length"),
             )
         } else {
             error

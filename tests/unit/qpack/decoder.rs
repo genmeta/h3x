@@ -4,7 +4,7 @@ use bytes::{Bytes, BytesMut};
 use qbase::varint::VARINT_MAX;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     qpack::{
         Field, Settings,
         codec::{
@@ -143,7 +143,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     );
     assert_eq!(
         decoder.cancel(vec![VARINT_MAX + 1]).unwrap_err().code,
-        ErrorCode::InternalError
+        H3ErrorCode::InternalError
     );
 
     let mut no_stream_slots = make_decoder(0, 1024, 1024);
@@ -153,7 +153,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     else {
         panic!("blocked-stream limit must reject")
     };
-    assert_eq!(error.code, ErrorCode::QpackDecompressionFailed);
+    assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
 
     let mut no_bytes = make_decoder(1, 0, 1024);
     let (offset, prefix) = no_bytes.begin_decode(12, &wire).unwrap();
@@ -162,7 +162,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     else {
         panic!("blocked-byte limit must reject")
     };
-    assert_eq!(error.code, ErrorCode::ExcessiveLoad);
+    assert_eq!(error.code, H3ErrorCode::ExcessiveLoad);
 
     let mut waiting = make_decoder(2, 1024, 1024);
     for id in [16, 20] {
@@ -183,14 +183,14 @@ fn malformed_sections_and_settings_are_rejected() {
             .err()
             .unwrap()
             .code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
     assert_eq!(
         Decoder::new(settings(VARINT_MAX + 1, 0), 0, 0)
             .err()
             .unwrap()
             .code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
 
     let mut decoder = make_decoder(1, 1024, 50);
@@ -199,14 +199,14 @@ fn malformed_sections_and_settings_are_rejected() {
             .begin_decode(VARINT_MAX + 1, &[0, 0])
             .unwrap_err()
             .code,
-        ErrorCode::InternalError
+        H3ErrorCode::InternalError
     );
     assert_eq!(
         decoder
             .begin_decode(0, &vec![0; crate::frame::MAX_BUFFERED_FRAME_PAYLOAD + 1])
             .unwrap_err()
             .code,
-        ErrorCode::ExcessiveLoad
+        H3ErrorCode::ExcessiveLoad
     );
 
     let mut empty_dynamic = Vec::new();
@@ -221,7 +221,7 @@ fn malformed_sections_and_settings_are_rejected() {
         .unwrap();
     assert_eq!(
         decoder.begin_decode(0, &empty_dynamic).unwrap_err().code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
 
     decoder
@@ -244,7 +244,7 @@ fn malformed_sections_and_settings_are_rejected() {
     else {
         panic!("RIC mismatch must reject")
     };
-    assert_eq!(error.code, ErrorCode::QpackDecompressionFailed);
+    assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
 
     let mut oversized = BytesMut::new();
     oversized
@@ -269,13 +269,13 @@ fn malformed_sections_and_settings_are_rejected() {
     else {
         panic!("decoded size limit must reject")
     };
-    assert_eq!(error.code, ErrorCode::ExcessiveLoad);
+    assert_eq!(error.code, H3ErrorCode::ExcessiveLoad);
 
     let mut zero = Decoder::new(Settings::default(), 0, 0).unwrap();
     assert_eq!(
         zero.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(0))
             .unwrap_err()
             .code,
-        ErrorCode::QpackEncoderStreamError
+        H3ErrorCode::QpackEncoderStreamError
     );
 }

@@ -19,7 +19,7 @@ use qtransport::{CancelStream, StopSending};
 pub(crate) use reader::ArcH3ReadStream;
 pub(crate) use writer::ArcH3WriteStream;
 
-use crate::{ArcQpack, Error, ErrorCode, Goaway, Result, Transport};
+use crate::{ArcQpack, Goaway, H3Error, H3ErrorCode, Result, Transport};
 
 pub(crate) type BiStream<T> = (StreamId, (ArcH3WriteStream<T>, ArcH3ReadStream<T>));
 
@@ -65,7 +65,7 @@ impl<T: Transport, Role> ArcH3Streams<T, Role> {
     }
 
     /// Transport termination wakes pending I/O and may leave readable bytes before EOF.
-    pub(crate) fn close(&self, error: Error) {
+    pub(crate) fn close(&self, error: H3Error) {
         let mut state = self.0.lock().unwrap();
         if state.is_ok() {
             let streams = std::mem::replace(&mut *state, Err(error.connection()));
@@ -106,11 +106,11 @@ impl<T: Transport> ArcH3Streams<T, Client> {
         };
 
         let (id, (mut reader, mut writer)) = transport.open_bi().await?.ok_or_else(|| {
-            ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted")
+            H3ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted")
         })?;
         if id.role() != transport.role() || id.dir() != Dir::Bi {
             return Err(
-                ErrorCode::InternalError.connection("expected a local bidirectional stream")
+                H3ErrorCode::InternalError.connection("expected a local bidirectional stream")
             );
         }
         let boundary = {
@@ -122,7 +122,7 @@ impl<T: Transport> ArcH3Streams<T, Client> {
             boundary
         };
         // Even an ID below the boundary cannot start a new request after GOAWAY.
-        let code = VarInt::from(ErrorCode::RequestRejected);
+        let code = VarInt::from(H3ErrorCode::RequestRejected);
         reader.stop(code);
         writer.cancel(code);
         Err(rejected(boundary))
@@ -155,7 +155,7 @@ impl<T: Transport> ArcH3Streams<T, Client> {
 }
 
 impl<T: Transport> ArcH3Streams<T, Server> {
-    pub(crate) fn error(&self) -> Option<Error> {
+    pub(crate) fn error(&self) -> Option<H3Error> {
         self.0.lock().unwrap().as_ref().err().cloned()
     }
 
@@ -171,7 +171,7 @@ impl<T: Transport> ArcH3Streams<T, Server> {
             let (id, (mut reader, mut writer)) = transport.accept_bi().await?;
             if id.role() != !transport.role() || id.dir() != Dir::Bi {
                 return Err(
-                    ErrorCode::InternalError.connection("expected a peer bidirectional stream")
+                    H3ErrorCode::InternalError.connection("expected a peer bidirectional stream")
                 );
             }
 
@@ -186,7 +186,7 @@ impl<T: Transport> ArcH3Streams<T, Server> {
                 }
                 streams.qpack.clone()
             };
-            let code = VarInt::from(ErrorCode::RequestRejected);
+            let code = VarInt::from(H3ErrorCode::RequestRejected);
             reader.stop(code);
             writer.cancel(code);
             qpack.cancel_decode(vec![id.into()])?;
@@ -207,6 +207,6 @@ impl<T: Transport> ArcH3Streams<T, Server> {
     }
 }
 
-fn rejected(sid_ge: StreamId) -> Error {
-    ErrorCode::RequestRejected.stream(format!("request rejected by GOAWAY({})", sid_ge))
+fn rejected(sid_ge: StreamId) -> H3Error {
+    H3ErrorCode::RequestRejected.stream(format!("request rejected by GOAWAY({})", sid_ge))
 }

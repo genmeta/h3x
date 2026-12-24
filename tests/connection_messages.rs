@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use h3x::{ErrorCode, Role};
+use h3x::{H3ErrorCode, Role};
 use http::{HeaderValue, Method, StatusCode, header};
 use qtransport::{GetStreamId, StreamId};
 use tokio::{
@@ -146,7 +146,7 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
         });
         assert_eq!(
             client.get("bad path").await.unwrap_err().code,
-            ErrorCode::MessageError
+            H3ErrorCode::MessageError
         );
         let _waiting = client.get("/waiting").await.unwrap();
         let (mut slow, _response) = client.get("/slow").await.unwrap();
@@ -172,7 +172,7 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
             server
                 .listen(|req, mut resp| async move {
                     match req.path().as_str() {
-                        "/fail" => Err(ErrorCode::RequestRejected.stream("rejected by handler")),
+                        "/fail" => Err(H3ErrorCode::RequestRejected.stream("rejected by handler")),
                         "/ok" => {
                             resp.set_status(StatusCode::ACCEPTED);
                             resp.shutdown().await?;
@@ -188,14 +188,14 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
             client.quic_connection().open_bi().await.unwrap().unwrap();
         // Empty QPACK field section, missing :method.
         writer.write_all(&[1, 2, 0, 0]).await.unwrap();
-        let error = h3x::Error::from_stream_io(reader.read_u8().await.unwrap_err());
-        assert_eq!(error.code, ErrorCode::MessageError);
+        let error = h3x::H3Error::from_stream_io(reader.read_u8().await.unwrap_err());
+        assert_eq!(error.code, H3ErrorCode::MessageError);
 
         let (mut request, response) = client.get("/fail").await.unwrap();
         request.shutdown().await.unwrap();
         assert_eq!(
             response.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestRejected
+            H3ErrorCode::RequestRejected
         );
 
         let (mut request, response) = client.get("/ok").await.unwrap();

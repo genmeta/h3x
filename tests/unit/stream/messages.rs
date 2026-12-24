@@ -10,7 +10,7 @@ use tokio::{
 
 use super::{Active, Passive, Quic, field, qpack, sid};
 use crate::{
-    ArcWndBuf, Error, ErrorCode, Role,
+    ArcWndBuf, H3Error, H3ErrorCode, Role,
     core::{Read, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
     stream::{ReadRequest, ReadResponse, WriteRequest, WriteResponse},
@@ -103,11 +103,11 @@ async fn cancellation_before_submission_wakes_the_writer_without_sending_headers
     let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::new(1)));
     let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack()));
     assert!(futures::poll!(&mut sending).is_pending());
-    request.cancel(ErrorCode::RequestCancelled.into());
+    request.cancel(H3ErrorCode::RequestCancelled.into());
     let error = sending.now_or_never().unwrap().unwrap_err();
-    assert_eq!(error.code, ErrorCode::RequestCancelled);
+    assert_eq!(error.code, H3ErrorCode::RequestCancelled);
     assert!(wire.0.bytes.lock().unwrap().is_empty());
-    assert_eq!(wire.codes(), [ErrorCode::RequestCancelled.as_u64()]);
+    assert_eq!(wire.codes(), [H3ErrorCode::RequestCancelled.as_u64()]);
 }
 
 #[tokio::test]
@@ -120,16 +120,16 @@ async fn missing_headers_signal_failure_to_both_head_and_body_waiters() {
         .read_request(request.clone(), qpack())
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::RequestIncomplete);
+    assert_eq!(error.code, H3ErrorCode::RequestIncomplete);
     assert_eq!(
         request.head_ready().now_or_never(),
         Some(Err(error.clone()))
     );
     assert_eq!(
-        Error::from_stream_io(request.read_u8().await.unwrap_err()),
+        H3Error::from_stream_io(request.read_u8().await.unwrap_err()),
         error
     );
-    assert_eq!(wire.codes(), [ErrorCode::RequestIncomplete.as_u64()]);
+    assert_eq!(wire.codes(), [H3ErrorCode::RequestIncomplete.as_u64()]);
 }
 
 #[tokio::test]
@@ -233,7 +233,7 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
             .read_response(incoming_response(), method, qpack())
             .await
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::MessageError);
+        assert_eq!(error.code, H3ErrorCode::MessageError);
         assert!(!error.is_connection());
     }
 }
@@ -261,10 +261,10 @@ async fn truncated_data_and_frames_after_trailers_fail_the_body() {
             send.write_all(&[0x21, 1, 42, 1, 3, 2, 0, 0x80])
                 .await
                 .unwrap();
-            ErrorCode::FrameUnexpected
+            H3ErrorCode::FrameUnexpected
         } else {
             send.write_all(&[0, 4, b'x']).await.unwrap();
-            ErrorCode::FrameError
+            H3ErrorCode::FrameError
         };
         let mut request = incoming_request();
         let error = recv
@@ -276,7 +276,7 @@ async fn truncated_data_and_frames_after_trailers_fail_the_body() {
         assert!(error.is_connection());
         assert_eq!(request.method(), Method::POST);
         assert_eq!(
-            Error::from_stream_io(request.read_u8().await.unwrap_err()),
+            H3Error::from_stream_io(request.read_u8().await.unwrap_err()),
             error
         );
     }

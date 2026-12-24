@@ -14,7 +14,7 @@ use super::{
     should_never_index, table,
     table::DynamicTable,
 };
-use crate::{Error, ErrorCode, Result, frame::MAX_BUFFERED_FRAME_PAYLOAD};
+use crate::{H3Error, H3ErrorCode, Result, frame::MAX_BUFFERED_FRAME_PAYLOAD};
 
 pub(crate) type Batch = Vec<EncoderInstruction>;
 pub(crate) type Instructions = mpsc::Receiver<Batch>;
@@ -31,7 +31,7 @@ impl Encoder {
             state: State::new(
                 peer,
                 Box::new(|_| {
-                    Err(ErrorCode::InternalError
+                    Err(H3ErrorCode::InternalError
                         .connection("instruction callback is not registered"))
                 }),
             )?,
@@ -103,7 +103,7 @@ impl State {
     /// Pass default peer settings until SETTINGS arrives; all integer limits are 62-bit.
     pub(super) fn new(peer: Settings, on_instruction: OnInstruction) -> Result<Self> {
         if peer.blocked_streams > VARINT_MAX {
-            return Err(ErrorCode::SettingsError
+            return Err(H3ErrorCode::SettingsError
                 .connection("QPACK blocked-stream limit exceeds the QUIC variable-integer range"));
         }
         Ok(Self {
@@ -132,7 +132,7 @@ impl State {
         if peer.blocked_streams > VARINT_MAX
             || peer.blocked_streams < self.potentially_blocked_streams() as u64
         {
-            return Err(ErrorCode::SettingsError
+            return Err(H3ErrorCode::SettingsError
                 .connection("QPACK blocked-stream limit exceeds the QUIC variable-integer range"));
         }
         self.table.set_max_capacity(peer.max_table_capacity)?;
@@ -160,7 +160,7 @@ impl State {
         instructions: &mut Vec<EncoderInstruction>,
     ) -> Result<bool> {
         if self.table.max_capacity() == 0 {
-            return Err(ErrorCode::QpackEncoderStreamError
+            return Err(H3ErrorCode::QpackEncoderStreamError
                 .connection("cannot update a dynamic table with zero maximum capacity"));
         }
         Vec::new().put_encoder_instruction(&instruction)?; // Validate wire limits before committing any table changes.
@@ -189,15 +189,15 @@ impl State {
                     .unacked_sections_by_stream
                     .get_mut(&stream_id)
                     .ok_or_else(|| {
-                        ErrorCode::QpackDecoderStreamError
+                        H3ErrorCode::QpackDecoderStreamError
                             .connection("acknowledgement refers to an unknown stream")
                     })?;
                 let section = sections.front().ok_or_else(|| {
-                    ErrorCode::QpackDecoderStreamError
+                    H3ErrorCode::QpackDecoderStreamError
                         .connection("acknowledgement has no outstanding field section")
                 })?;
                 if section.required_insert_count > completed_insert_count {
-                    return Err(ErrorCode::QpackDecoderStreamError.connection(
+                    return Err(H3ErrorCode::QpackDecoderStreamError.connection(
                         "acknowledgement refers to inserts that have not been written",
                     ));
                 }
@@ -210,7 +210,7 @@ impl State {
             }
             DecoderInstruction::StreamCancellation(stream_id) => {
                 if stream_id > VARINT_MAX {
-                    return Err(ErrorCode::QpackDecoderStreamError.connection(
+                    return Err(H3ErrorCode::QpackDecoderStreamError.connection(
                         "cancelled stream ID exceeds the QUIC variable-integer range",
                     ));
                 }
@@ -221,7 +221,7 @@ impl State {
                     .known_received_count
                     .checked_add(increment)
                     .filter(|&count| increment != 0 && count <= completed_insert_count)
-                    .ok_or_else(|| ErrorCode::QpackDecoderStreamError.connection("insert-count increment is zero, overflows, or exceeds completed writes"))?;
+                    .ok_or_else(|| H3ErrorCode::QpackDecoderStreamError.connection("insert-count increment is zero, overflows, or exceeds completed writes"))?;
             }
         }
         Ok(())
@@ -275,7 +275,7 @@ impl State {
         fields: impl IntoIterator<Item = Field>,
     ) -> Result<Bytes> {
         if stream_id > VARINT_MAX {
-            return Err(ErrorCode::InternalError
+            return Err(H3ErrorCode::InternalError
                 .stream("encoded stream ID exceeds the QUIC variable-integer range"));
         }
         let mut bounded = Vec::new();
@@ -287,7 +287,7 @@ impl State {
                 .and_then(|v| v.checked_add(32))
                 .filter(|&v| v as u64 <= self.max_field_section_size)
                 .ok_or_else(|| {
-                    ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit")
+                    H3ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit")
                 })?;
             field.never_index |= should_never_index(&field.name);
             bounded.push(field);
@@ -302,12 +302,12 @@ impl State {
         let mut queue_full = false;
         let result: Result<Bytes> = self
             .encode_fields(stream_id, bounded.clone(), &mut instructions, true)
-            .map_err(Error::stream)
+            .map_err(H3Error::stream)
             .and_then(|wire| {
                 if !instructions.is_empty()
                     && let Err(error) = (self.on_instruction)(instructions)
                 {
-                    queue_full = error.code == ErrorCode::ExcessiveLoad;
+                    queue_full = error.code == H3ErrorCode::ExcessiveLoad;
                     return Err(error.connection());
                 }
                 Ok(wire)
@@ -324,7 +324,7 @@ impl State {
                 }
                 if queue_full {
                     self.encode_fields(stream_id, bounded, &mut Vec::new(), false)
-                        .map_err(Error::stream)
+                        .map_err(H3Error::stream)
                 } else {
                     Err(error)
                 }
@@ -454,7 +454,7 @@ impl State {
             wire.put_field_line(&line)?;
         }
         if wire.len() > MAX_BUFFERED_FRAME_PAYLOAD {
-            return Err(ErrorCode::ExcessiveLoad
+            return Err(H3ErrorCode::ExcessiveLoad
                 .connection("encoded field section exceeds the buffer limit"));
         }
         if required_insert_count != 0 {

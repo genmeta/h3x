@@ -4,7 +4,7 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
 use crate::{
-    ArcHeadReady, ArcWndBuf, Error, ErrorCode, H3Connection, Read, Request, Response, Result,
+    ArcHeadReady, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read, Request, Response, Result,
     Transport, Write,
     frame::MAX_DATA_CHUNK,
     stream::{
@@ -82,7 +82,7 @@ where
     ) -> Result<(Request<Write>, Response<Read>)> {
         let uri = path
             .try_into()
-            .map_err(|_| ErrorCode::MessageError.stream("invalid request URI"))?;
+            .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         let (id, (writer, reader)) = self.client_streams.open_bi().await?;
         let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
@@ -180,8 +180,8 @@ where
             ArcWndBuf,
         ),
     ) {
-        let (read_error, from_read) = oneshot::channel::<Error>();
-        let (write_error, from_write) = oneshot::channel::<Error>();
+        let (read_error, from_read) = oneshot::channel::<H3Error>();
+        let (write_error, from_write) = oneshot::channel::<H3Error>();
         let (stop, stopped) = oneshot::channel();
         read_body.on_error(move |error| {
             let _ = stop.send(error);
@@ -252,13 +252,13 @@ where
         });
     }
 
-    fn report(&self, error: Error, other: oneshot::Sender<Error>) {
+    fn report(&self, error: H3Error, other: oneshot::Sender<H3Error>) {
         if error.is_connection() {
             // accept_uni observes QUIC termination even when no requests are active.
             if !error.is_transport() {
                 drop(self.quic_conn.close(error.code.into(), &error.reason));
             }
-        } else if error.code == ErrorCode::NoError {
+        } else if error.code == H3ErrorCode::NoError {
             return;
         }
         let _ = other.send(error);

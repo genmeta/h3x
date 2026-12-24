@@ -319,7 +319,7 @@ async fn cancelling_response_unblocks_guest() {
                 .unwrap()
                 .is_data()
         );
-        reader.stop(h3x::ErrorCode::NoError.into());
+        reader.stop(h3x::H3ErrorCode::NoError.into());
     };
     let router = fixture_router();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -327,7 +327,7 @@ async fn cancelling_response_unblocks_guest() {
     })
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().code, h3x::ErrorCode::NoError);
+    assert_eq!(result.unwrap_err().code, h3x::H3ErrorCode::NoError);
 }
 
 #[tokio::test]
@@ -339,7 +339,7 @@ async fn adapter_body_failure_cancels_output_without_poisoning_connection() {
     let serving = async {
         let failed = serve(router.clone(), server.clone()).await;
         let healthy = serve(router, server).await;
-        assert_eq!(failed.unwrap_err().code, h3x::ErrorCode::RequestCancelled);
+        assert_eq!(failed.unwrap_err().code, h3x::H3ErrorCode::RequestCancelled);
         healthy.unwrap();
     };
     let client_side = async {
@@ -358,10 +358,10 @@ async fn adapter_body_failure_cancels_output_without_poisoning_connection() {
                         .collect()
                         .await
                         .unwrap_err()
-                        .downcast::<h3x::Error>()
+                        .downcast::<h3x::H3Error>()
                         .unwrap(),
                 };
-                assert_eq!(error.code, h3x::ErrorCode::RequestCancelled);
+                assert_eq!(error.code, h3x::H3ErrorCode::RequestCancelled);
             } else {
                 assert_eq!(
                     response

@@ -4,7 +4,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use h3x::{Body, BoxError, ErrorCode, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
+use h3x::{Body, BoxError, H3ErrorCode, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
 use qtransport::{CancelStream, StopSending};
@@ -184,11 +184,11 @@ async fn explicitly_cancel_unpolled_write_futures() {
         let upload = writer
             .clone()
             .write_request(http::Request::new(Body::default()));
-        writer.cancel(ErrorCode::RequestCancelled.into());
+        writer.cancel(H3ErrorCode::RequestCancelled.into());
         drop(upload);
         assert_eq!(
             reader.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestCancelled
+            H3ErrorCode::RequestCancelled
         );
 
         let (mut writer, reader) = client.get("/").await.unwrap();
@@ -197,10 +197,10 @@ async fn explicitly_cancel_unpolled_write_futures() {
         let download = reply
             .clone()
             .write_response(http::Response::new(Body::default()), http::Method::GET);
-        reply.cancel(ErrorCode::RequestCancelled.into());
+        reply.cancel(H3ErrorCode::RequestCancelled.into());
         drop(download);
         let error = reader.read_response(http::Method::GET).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::RequestCancelled);
+        assert_eq!(error.code, H3ErrorCode::RequestCancelled);
     })
     .await;
 }
@@ -217,7 +217,7 @@ async fn explicit_stop_before_reading_ends_large_upload_and_allows_response() {
             .unwrap();
         let uploading = tokio::spawn(writer.write_request(request));
         let (mut request_reader, writer) = support::incoming(&server).await;
-        request_reader.stop(ErrorCode::NoError.into());
+        request_reader.stop(H3ErrorCode::NoError.into());
         writer
             .write_response(
                 http::Response::new(
@@ -235,7 +235,7 @@ async fn explicit_stop_before_reading_ends_large_upload_and_allows_response() {
             "declined"
         );
         let error = uploading.await.unwrap().unwrap_err();
-        assert_eq!(error.code, ErrorCode::NoError);
+        assert_eq!(error.code, H3ErrorCode::NoError);
     })
     .await;
 }
@@ -252,14 +252,14 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             .write_request(http::Request::post("/").body(failed).unwrap())
             .await
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::RequestCancelled);
+        assert_eq!(error.code, H3ErrorCode::RequestCancelled);
         assert_eq!(
             std::error::Error::source(&error).unwrap().to_string(),
             "producer failed"
         );
         assert_eq!(
             reader.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestCancelled
+            H3ErrorCode::RequestCancelled
         );
 
         let (writer, _unused_direction_1) = client.post("/").await.unwrap();
@@ -344,7 +344,7 @@ async fn data_after_trailers_fails_locally() {
             )
             .await
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::MessageError);
+        assert_eq!(error.code, H3ErrorCode::MessageError);
     })
     .await;
 }

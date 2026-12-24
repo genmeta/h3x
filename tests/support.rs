@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::task::AtomicWaker;
-use h3x::{Error, ErrorCode, H3Connection, Role, Settings, Transport};
+use h3x::{H3Connection, H3Error, H3ErrorCode, Role, Settings, Transport};
 use qbase::{error::AppError, sid::Dir};
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::{
@@ -37,15 +37,15 @@ struct ConnectionState {
 
 #[derive(Default)]
 struct DirectionFailure {
-    error: StdMutex<Option<Error>>,
+    error: StdMutex<Option<H3Error>>,
     reader: AtomicWaker,
     writer: AtomicWaker,
 }
 
 impl DirectionFailure {
     fn fail(&self, code: u64, reason: &'static str) {
-        let error = ErrorCode::try_from(code)
-            .unwrap_or(ErrorCode::InternalError)
+        let error = H3ErrorCode::try_from(code)
+            .unwrap_or(H3ErrorCode::InternalError)
             .stream(reason);
         let mut stored = self.error.lock().unwrap();
         if stored.is_none() {
@@ -149,7 +149,7 @@ impl CancelStream for Stream {
 }
 
 fn closed(reason: &'static str) -> qtransport::Error {
-    AppError::new(ErrorCode::InternalError.into(), reason).into()
+    AppError::new(H3ErrorCode::InternalError.into(), reason).into()
 }
 
 impl Transport for Connection {

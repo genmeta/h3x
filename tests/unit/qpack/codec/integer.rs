@@ -1,7 +1,7 @@
 use qbase::varint::VARINT_MAX;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     qpack::codec::integer::{WritePrefixedInteger, be_prefixed_integer},
 };
 
@@ -34,19 +34,19 @@ fn prefixed_integer_round_trips_rfc_examples_and_preserves_suffix() {
 #[test]
 fn prefixed_integer_rejects_truncation_overflow_and_out_of_range_values() {
     let truncated = be_prefixed_integer(&[0x1f], 5).unwrap_err();
-    assert_eq!(truncated.code, ErrorCode::QpackDecompressionFailed);
-    assert!(matches!(truncated, crate::Error::Connection(_)));
+    assert_eq!(truncated.code, H3ErrorCode::QpackDecompressionFailed);
+    assert!(matches!(truncated, crate::H3Error::Connection(_)));
 
     let oversized = be_prefixed_integer(&[0xff; 10], 8).unwrap_err();
-    assert_eq!(oversized.code, ErrorCode::QpackDecompressionFailed);
-    assert!(matches!(oversized, crate::Error::Stream(_)));
+    assert_eq!(oversized.code, H3ErrorCode::QpackDecompressionFailed);
+    assert!(matches!(oversized, crate::H3Error::Stream(_)));
 
     let mut wire = Vec::new();
     assert_eq!(
         wire.put_prefixed_integer(VARINT_MAX + 1, 8, 0)
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert!(wire.is_empty());
 }
