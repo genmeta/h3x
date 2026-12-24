@@ -140,7 +140,7 @@ impl ArcQpack {
     }
 
     /// Only the first caller changes both directions to the terminal state.
-    pub(crate) fn on_connection_error(&self, error: H3Error) -> bool {
+    pub(crate) fn on_conn_error(&self, error: H3Error) -> bool {
         let error = error.connection();
         let mut qpack = {
             let mut shared = self.lock().unwrap();
@@ -352,7 +352,7 @@ impl Drop for StreamDecoder<'_> {
                 }
             }
             Err(error) => {
-                self.qpack.on_connection_error(error);
+                self.qpack.on_conn_error(error);
             }
         }
     }

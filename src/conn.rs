@@ -1,7 +1,9 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use qbase::{
-    error::AppError,
     role::{Client, Server},
     varint::VarInt,
 };
@@ -37,9 +39,9 @@ impl<T: Transport> H3Connection<T> {
     }
 
     /// The unidirectional accept loop invokes `error_cb` once when QUIC closes.
-    /// Protocol errors start closing QUIC immediately. Each new
-    /// local or peer admission boundary invokes `goaway_cb`, independently
-    /// of frame delivery. Callbacks run outside internal locks and should return promptly.
+    /// Protocol errors start closing QUIC immediately. The first local or peer
+    /// GOAWAY invokes `goaway_cb` once across all clones, independently of frame
+    /// delivery. Callbacks run outside internal locks and should return promptly.
     pub fn reusable(
         quic_conn: T,
         settings: Settings,
@@ -72,6 +74,12 @@ impl<T: Transport> H3Connection<T> {
                 {
                     drop(quic_conn.close(error.code.into(), &error.reason));
                 }
+            }
+        });
+        let notified = AtomicBool::new(false);
+        let goaway_cb = Arc::new(move |goaway| {
+            if !notified.swap(true, Ordering::Relaxed) {
+                goaway_cb(goaway);
             }
         });
         let control = Control::new(
@@ -125,21 +133,14 @@ impl<T: Transport> H3Connection<T> {
     }
 
     /// Start closing QUIC for every clone immediately.
+    /// The accept loop closes both stream tables with the error reported by QUIC.
     /// Await the future for the terminal QUIC error, or drop it to close in the background.
     pub fn close(
         &self,
         code: VarInt,
         reason: &str,
     ) -> impl Future<Output = qtransport::Error> + Send + 'static {
-        let closing = self.quic_conn.close(code, reason);
-        // Stop admission and GOAWAY even before accept_uni observes the close.
-        let error = H3Error::from(qtransport::Error::App(AppError::new(
-            code,
-            reason.to_owned(),
-        )));
-        self.client_streams.close(error.clone());
-        self.server_streams.close(error);
-        closing
+        self.quic_conn.close(code, reason)
     }
 }
 

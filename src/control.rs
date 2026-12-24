@@ -122,7 +122,7 @@ impl Control {
                 Err(error) => {
                     let error = H3Error::from(error);
                     // Idle QPACK writers are waiting on queues.
-                    qpack.on_connection_error(error.clone());
+                    qpack.on_conn_error(error.clone());
                     return error;
                 }
             };
@@ -133,7 +133,7 @@ impl Control {
             let critical = critical.clone();
             let goaway_cb = goaway_cb.clone();
             tokio::spawn(async move {
-                if let Err(error) = Self::receive_uni(
+                if let Err(error) = Self::process_uni(
                     recv,
                     quic_conn.role(),
                     &qpack,
@@ -150,7 +150,7 @@ impl Control {
         }
     }
 
-    async fn receive_uni<T: Transport>(
+    async fn process_uni<T: Transport>(
         mut recv: T::StreamReader,
         role: Role,
         qpack: &ArcQpack,

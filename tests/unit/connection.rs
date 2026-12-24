@@ -579,14 +579,36 @@ async fn close_starts_immediately_and_waits_for_transport_termination() {
 
 #[tokio::test]
 async fn dropping_close_future_still_closes_the_transport() {
-    let connection = connection(TestTransport::new(None, None));
-    tokio::task::yield_now().await;
+    let (connection, mut errors) = observe_errors(TestTransport::new(None, None));
     drop(connection.close(H3ErrorCode::NoError.into(), "finished"));
     assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+    let expected = H3ErrorCode::NoError.connection("finished");
     assert_eq!(
-        connection.goaway().await.unwrap_err(),
-        H3ErrorCode::NoError.connection("finished")
+        timeout(Duration::from_secs(1), errors.recv())
+            .await
+            .unwrap(),
+        Some(expected.clone())
     );
+    assert_eq!(connection.goaway().await.unwrap_err(), expected);
+}
+
+#[tokio::test]
+async fn application_close_preserves_the_first_quic_error_in_both_stream_tables() {
+    let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
+    let first = H3ErrorCode::SettingsError.connection("invalid settings");
+    // Close again before accept_uni has a chance to observe the protocol error.
+    drop(conn.quic_conn.close(first.code.into(), &first.reason));
+    let closing = conn.close(H3ErrorCode::NoError.into(), "finished");
+    assert_eq!(
+        timeout(Duration::from_secs(1), errors.recv())
+            .await
+            .unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(H3Error::from(closing.await), first);
+    assert_eq!(conn.get("/").await.err().unwrap(), first);
+    assert_eq!(conn.goaway().await.unwrap_err(), first);
+    assert!(errors.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -648,12 +670,9 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
         Arc::new(move |frame: crate::Goaway| {
             assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
             let conn = handle.get().unwrap().upgrade().unwrap();
-            let id = frame.id.inner();
-            events.send(Some(id)).unwrap();
+            events.send(Some(frame.id.inner())).unwrap();
             drop(conn.goaway());
-            if id == 1 {
-                drop(conn.close(H3ErrorCode::NoError.into(), "done"));
-            }
+            drop(conn.close(H3ErrorCode::NoError.into(), "done"));
             active.fetch_sub(1, Ordering::SeqCst);
         })
     };
@@ -662,7 +681,7 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
             .unwrap(),
     );
     handle.set(Arc::downgrade(&conn)).unwrap();
-    for expected in [Some(8), Some(1), None] {
+    for expected in [Some(8), None] {
         assert_eq!(
             timeout(Duration::from_secs(1), observed.recv())
                 .await
@@ -670,7 +689,49 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
             Some(expected)
         );
     }
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 2);
+    assert!(observed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn concurrent_local_and_peer_goaway_notify_once_and_apply_tighter_limits() {
+    let stopped = Arc::new(Mutex::new(Vec::new()));
+    let transport = TestTransport::new(
+        Some((
+            StreamId::new(Role::Client, Dir::Bi, 1),
+            (Io::recording_stops(stopped.clone()), Io::default()),
+        )),
+        None,
+    );
+    // The first peer boundary admits stream 4. The second rejects it.
+    transport.uni_readers.lock().unwrap().push_back(Io {
+        pending_read: true,
+        ..Io::from(&[0, 4, 0, 7, 1, 8, 7, 1, 4])
+    });
+    let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let conn = H3Connection::reusable(
+        transport,
+        Settings::default(),
+        Arc::new(|_| {}),
+        Arc::new(move |frame| events.send(frame.id.inner()).unwrap()),
+    )
+    .unwrap();
+    conn.client_streams.open_bi().await.unwrap();
+    let other = conn.clone();
+    let local = tokio::task::spawn_blocking(move || drop(other.goaway()));
+    timeout(Duration::from_secs(1), async {
+        local.await.unwrap();
+        while stopped.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        *stopped.lock().unwrap(),
+        [H3ErrorCode::RequestRejected.as_u64()]
+    );
+    assert!(matches!(observed.try_recv(), Ok(1 | 8)));
     assert!(observed.try_recv().is_err());
 }
 
@@ -881,10 +942,18 @@ async fn dropping_the_last_handle_keeps_the_critical_writer_until_termination() 
 #[tokio::test]
 async fn short_writes_keep_queued_goaway_frames_in_order() {
     let (writer, mut wire) = tokio::io::duplex(1);
-    let connection = connection(TestTransport::new(None, None).control_writer(Io {
+    let transport = TestTransport::new(None, None).control_writer(Io {
         wire: Some(writer),
         ..Io::default()
-    }));
+    });
+    let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let connection = H3Connection::reusable(
+        transport,
+        Settings::default(),
+        Arc::new(|_| {}),
+        Arc::new(move |frame| events.send(frame.id.inner()).unwrap()),
+    )
+    .unwrap();
     assert_eq!(wire.read_u8().await.unwrap(), 0);
     assert!(matches!(
         frame::be_control(&mut wire).await.unwrap(),
@@ -892,10 +961,12 @@ async fn short_writes_keep_queued_goaway_frames_in_order() {
     ));
     connection.goaway().await.unwrap();
     assert_eq!(wire.read_u8().await.unwrap(), 7);
-    connection.goaway().await.unwrap();
+    assert_eq!(observed.try_recv(), Ok(1));
+    connection.clone().goaway().await.unwrap();
     let mut tail = [0; 5];
     wire.read_exact(&mut tail).await.unwrap();
     assert_eq!(tail, [1, 1, 7, 1, 1]);
+    assert!(observed.try_recv().is_err());
 }
 
 #[tokio::test]
