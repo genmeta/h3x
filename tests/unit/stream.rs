@@ -20,7 +20,7 @@ use qtransport::{CancelStream, GetStreamId, StopSending};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
-    ArcQpack, Error, ErrorCode, Role, Settings, Transport,
+    ArcQpack, H3Error, H3ErrorCode, Role, Settings, Transport,
     qpack::{Field, codec::instruction::DecoderInstruction},
     stream::{ArcH3ReadStream, ArcH3Streams, ArcH3WriteStream, reader::NextFrame},
 };
@@ -69,7 +69,7 @@ impl Half {
     ) -> Poll<io::Result<R>> {
         self.0.waker.register(cx.waker());
         if let Some(&code) = self.0.stopped.lock().unwrap().first() {
-            return Poll::Ready(Err(ErrorCode::try_from(code)
+            return Poll::Ready(Err(H3ErrorCode::try_from(code)
                 .unwrap()
                 .stream("transport stopped")
                 .into()));
@@ -239,7 +239,7 @@ async fn passive_goaway_remembers_completed_requests_and_keeps_reverse_requests_
         io.queue(n);
         let (id, (mut w, mut r)) = server.accept_bi().await.unwrap();
         assert_eq!(id, first);
-        assert_eq!(late_read.codes(), [ErrorCode::RequestRejected.as_u64()]);
+        assert_eq!(late_read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
         assert_eq!(late_write.codes(), late_read.codes());
         assert_eq!(
             feedback(&qpack),
@@ -281,7 +281,7 @@ async fn pending_accept_filters_late_streams_and_pending_open_rechecks_goaway() 
         for id in [0, 4] {
             let (read, write) = io.queue(id);
             assert!(futures::poll!(&mut accept).is_pending());
-            assert_eq!(read.codes(), [ErrorCode::RequestRejected.as_u64()]);
+            assert_eq!(read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
             assert_eq!(read.codes(), write.codes());
         }
     }
@@ -291,11 +291,11 @@ async fn pending_accept_filters_late_streams_and_pending_open_rechecks_goaway() 
     assert!(futures::poll!(&mut open).is_pending());
     client.on_goaway(sid(9)).unwrap();
     let (read, write) = io.queue(1);
-    assert_eq!(open.await.err().unwrap().code, ErrorCode::RequestRejected);
-    assert_eq!(read.codes(), [ErrorCode::RequestRejected.as_u64()]);
+    assert_eq!(open.await.err().unwrap().code, H3ErrorCode::RequestRejected);
+    assert_eq!(read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
     assert_eq!(read.codes(), write.codes());
     let result = client.open_bi().now_or_never().unwrap();
-    assert_eq!(result.err().unwrap().code, ErrorCode::RequestRejected);
+    assert_eq!(result.err().unwrap().code, H3ErrorCode::RequestRejected);
 }
 
 #[tokio::test]
@@ -325,9 +325,12 @@ async fn goaway_wakes_native_io_once_and_only_rejects_at_or_above_the_boundary()
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(Error::from_stream_io(err).code, ErrorCode::RequestRejected);
+            assert_eq!(
+                H3Error::from_stream_io(err).code,
+                H3ErrorCode::RequestRejected
+            );
         }
-        assert_eq!(read.codes(), [ErrorCode::RequestRejected.as_u64()]);
+        assert_eq!(read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
         assert_eq!(write.codes(), read.codes());
         assert_eq!(
             feedback(&qpack),
@@ -336,8 +339,8 @@ async fn goaway_wakes_native_io_once_and_only_rejects_at_or_above_the_boundary()
         kept.write_all(b"still open").await.unwrap();
         client.on_goaway(sid(0)).unwrap();
         assert_eq!(
-            Error::from_stream_io(kept.flush().await.unwrap_err()).code,
-            ErrorCode::RequestRejected
+            H3Error::from_stream_io(kept.flush().await.unwrap_err()).code,
+            H3ErrorCode::RequestRejected
         );
     }
 }
@@ -348,14 +351,14 @@ async fn explicit_removal_is_independent_for_each_half() {
     let (read, write) = io.queue(0);
     let client = Active::new(io, qpack());
     let (id, (mut w, mut r)) = client.open_bi().await.unwrap();
-    CancelStream::cancel(&mut w, ErrorCode::NoError.into());
+    CancelStream::cancel(&mut w, H3ErrorCode::NoError.into());
     assert!(client.remove_write(id).is_some());
     assert!(client.remove_write(id).is_none());
     assert_eq!(r.read(&mut [0]).await.unwrap(), 0);
     client.on_goaway(sid(0)).unwrap();
-    StopSending::stop(&mut r, ErrorCode::NoError.into());
-    assert_eq!(write.codes(), [ErrorCode::NoError.as_u64()]);
-    assert_eq!(read.codes(), [ErrorCode::RequestRejected.as_u64()]);
+    StopSending::stop(&mut r, H3ErrorCode::NoError.into());
+    assert_eq!(write.codes(), [H3ErrorCode::NoError.as_u64()]);
+    assert_eq!(read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
     assert!(client.remove_read(id).is_none());
 }
 
@@ -366,19 +369,19 @@ async fn cancellation_through_clones_reaches_only_the_target_half() {
     let client = Active::new(io, qpack());
     let (_, (mut w, mut r)) = client.open_bi().await.unwrap();
 
-    r.clone().stop(ErrorCode::RequestCancelled.into());
-    assert_eq!(read.codes(), [ErrorCode::RequestCancelled.as_u64()]);
+    r.clone().stop(H3ErrorCode::RequestCancelled.into());
+    assert_eq!(read.codes(), [H3ErrorCode::RequestCancelled.as_u64()]);
     assert!(write.codes().is_empty());
     let error = r.read_u8().await.unwrap_err();
     assert_eq!(
-        Error::from_stream_io(error).code,
-        ErrorCode::RequestCancelled
+        H3Error::from_stream_io(error).code,
+        H3ErrorCode::RequestCancelled
     );
 
-    w.clone().cancel(ErrorCode::NoError.into());
-    assert_eq!(write.codes(), [ErrorCode::NoError.as_u64()]);
+    w.clone().cancel(H3ErrorCode::NoError.into());
+    assert_eq!(write.codes(), [H3ErrorCode::NoError.as_u64()]);
     let error = w.write(b"x").await.unwrap_err();
-    assert_eq!(Error::from_stream_io(error).code, ErrorCode::NoError);
+    assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::NoError);
 }
 
 fn field(name: &'static [u8], value: &'static [u8]) -> Field {
@@ -480,7 +483,10 @@ async fn blocked_decode_releases_its_budget_on_drop_or_goaway() {
             assert!(futures::poll!(&mut decoding).is_pending());
             if !cancel_future_first {
                 client.on_goaway(sid(0)).unwrap();
-                assert_eq!(decoding.await.unwrap_err().code, ErrorCode::RequestRejected);
+                assert_eq!(
+                    decoding.await.unwrap_err().code,
+                    H3ErrorCode::RequestRejected
+                );
             }
         }
         if cancel_future_first {
@@ -506,9 +512,9 @@ async fn close_preserves_the_first_error_and_local_fin() {
     let client = Active::new(io, qpack());
     read.0.bytes.lock().unwrap().push(42);
     let (_, (_w, mut r)) = client.open_bi().await.unwrap();
-    let error = ErrorCode::InternalError.connection("transport failed");
+    let error = H3ErrorCode::InternalError.connection("transport failed");
     client.close(error.clone());
-    client.close(ErrorCode::NoError.connection("later"));
+    client.close(H3ErrorCode::NoError.connection("later"));
     assert_eq!(client.open_bi().await.err().unwrap(), error);
     assert_eq!(r.read_u8().await.unwrap(), 42);
     assert_eq!(r.read(&mut [0]).await.unwrap(), 0);

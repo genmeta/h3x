@@ -2,7 +2,7 @@ use bytes::Bytes;
 use qbase::varint::VARINT_MAX;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     qpack::{
         codec::{field::*, instruction::EncoderInstruction},
         table::DynamicTable,
@@ -99,7 +99,7 @@ fn field_resolution_preserves_never_index_and_checks_dynamic_bounds() {
     };
     assert_eq!(
         invalid.dynamic_index(prefix).unwrap_err().code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
 }
 
@@ -135,14 +135,14 @@ fn field_resolution_rejects_missing_indices_and_preserves_post_base_values() {
             .dynamic_index(prefix)
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         FieldLine::IndexedPostBase { index: 0 }
             .resolve(prefix, &DynamicTable::new(128).unwrap())
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         FieldLine::Indexed {
@@ -152,7 +152,7 @@ fn field_resolution_rejects_missing_indices_and_preserves_post_base_values() {
         .resolve(prefix, &table)
         .unwrap_err()
         .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
 }
 
@@ -186,31 +186,31 @@ fn malformed_prefixes_and_empty_field_lines_are_rejected() {
                 .put_field_section_prefix(&prefix, capacity)
                 .unwrap_err()
                 .code,
-            ErrorCode::QpackDecompressionFailed
+            H3ErrorCode::QpackDecompressionFailed
         );
     }
     assert_eq!(
         be_field_section_prefix(&[0, 0], VARINT_MAX + 1, 0)
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         be_field_section_prefix(&[0], 128, 0).unwrap_err().code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         be_field_section_prefix(&[3, 0], 32, 0).unwrap_err().code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         be_field_section_prefix(&[0, 0xff], 128, 0)
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
     assert_eq!(
         be_field_line(&[]).unwrap_err().code,
-        ErrorCode::QpackDecompressionFailed
+        H3ErrorCode::QpackDecompressionFailed
     );
 }

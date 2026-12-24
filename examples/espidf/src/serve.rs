@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use dquic::{ArcConnection, ParameterId, QuicEndpoint, qbase::datagram::MAX_DATAGRAM_SIZE};
-use h3x::{ALPN, Body, ErrorCode, H3Connection, ReadRequest, Role, Settings, StopSending, WriteResponse};
+use h3x::{ALPN, Body, H3ErrorCode, H3Connection, ReadRequest, Role, Settings, StopSending, WriteResponse};
 #[cfg(not(target_os = "espidf"))]
 use h3x::{ReadResponse, WriteRequest};
 #[cfg(not(target_os = "espidf"))]
@@ -53,7 +53,7 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     let result = request(&connection, peer.name(), method, path, body).await;
     eprintln!("HTTP3 timing: response complete {:?}", started.elapsed());
     let reason = if result.is_ok() { "HTTP/3 request finished" } else { "HTTP/3 request failed" };
-    connection.close(ErrorCode::NoError.into(), reason).await;
+    connection.close(H3ErrorCode::NoError.into(), reason).await;
     eprintln!("HTTP3 timing: connection closed {:?}", started.elapsed());
     result
 }
@@ -85,7 +85,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     while let Some(frame) = body.frame().await {
         if let Ok(data) = frame?.into_data() {
             if bytes.len() + data.len() > MAX_RESPONSE_BODY_SIZE {
-                reader.stop(ErrorCode::RequestCancelled.into());
+                reader.stop(H3ErrorCode::RequestCancelled.into());
                 return Err("HTTP/3 response exceeds 16 KiB".into());
             }
             bytes.extend_from_slice(&data);
@@ -125,7 +125,7 @@ where
 {
     static PERMITS: Semaphore = Semaphore::const_new(MAX_HTTP3_CONNECTIONS);
     let Ok(_permit) = PERMITS.try_acquire() else {
-        native.close(ErrorCode::ExcessiveLoad.into(), "HTTP/3 server busy").await;
+        native.close(H3ErrorCode::ExcessiveLoad.into(), "HTTP/3 server busy").await;
         return Ok(());
     };
     #[cfg(target_os = "espidf")]
@@ -143,7 +143,7 @@ where
                 let finished = response.extensions().get::<CloseAfterResponse>().is_some();
                 writer.write_response(response, method).await?;
                 // A route may have replied without consuming the entire upload.
-                reader.stop(ErrorCode::NoError.into());
+                reader.stop(H3ErrorCode::NoError.into());
                 Ok::<bool, Error>(finished)
             }).await.map_err(Error::from).and_then(|result| result);
             let _ = done.send(result).await;
@@ -169,7 +169,7 @@ where
             return Ok(());
         }
     }.await;
-    drop(connection.close(ErrorCode::NoError.into(), "HTTP/3 connection finished"));
+    drop(connection.close(H3ErrorCode::NoError.into(), "HTTP/3 connection finished"));
     println!("HTTP3: connection finished {result:?}");
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 connection finished");

@@ -96,17 +96,17 @@ headers or EOF. An unread body can fill its window and stall the sender.
   `h3x::StopSending` in scope.
 - Finish writing with `shutdown().await?`, even for an empty message. To abort
   a write, import `h3x::CancelStream` and call
-  `request.cancel(h3x::ErrorCode::RequestCancelled.into())` or the equivalent
+  `request.cancel(h3x::H3ErrorCode::RequestCancelled.into())` or the equivalent
   on a response.
 
 ```rust,no_run
 # async fn serve(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
-use h3x::{ErrorCode, StopSending};
+use h3x::{H3ErrorCode, StopSending};
 use tokio::io::AsyncWriteExt;
 
 connection.listen(|mut request, mut response| async move {
     // This handler needs only the request headers.
-    request.stop(ErrorCode::NoError.into());
+    request.stop(H3ErrorCode::NoError.into());
     if request.path() == "/health" {
         response.set_status(http::StatusCode::NO_CONTENT);
     } else {
@@ -180,21 +180,21 @@ as well as 1xx, 204 and 304 responses.
 
 ## Errors
 
-`h3x::Result<T>` returns `h3x::Error`, which contains a protocol `code` and a
+`h3x::Result<T>` returns `h3x::H3Error`, which contains a protocol `code` and a
 descriptive `reason`. Use `error.code` for protocol decisions and `error.reason`
 for diagnostics. Its `Stream` and `Connection` variants specify whether handling
 the error aborts one request or the entire HTTP/3 connection. Error construction
 requires this scope to be selected explicitly. Outgoing Body failures retain their original error through `Error::source`;
 protocol failures keep their descriptive `reason`. Streams retain raw I/O errors until a protocol
-boundary classifies them. Wrapping an `Error` in `io::Error` preserves its scope,
+boundary classifies them. Wrapping an `H3Error` in `io::Error` preserves its scope,
 protocol code, and reason.
 
 ```rust
-use h3x::{Error, ErrorCode};
+use h3x::{H3Error, H3ErrorCode};
 
-let error = ErrorCode::MessageError.stream("missing pseudo-header :status");
-assert_eq!(error.code, ErrorCode::MessageError);
-assert_eq!(Error::from(std::io::Error::from(error.clone())), error);
+let error = H3ErrorCode::MessageError.stream("missing pseudo-header :status");
+assert_eq!(error.code, H3ErrorCode::MessageError);
+assert_eq!(H3Error::from(std::io::Error::from(error.clone())), error);
 ```
 
 h3x maps QUIC errors from open, accept and stream I/O. It preserves application

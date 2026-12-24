@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 
-use crate::{ErrorCode, Result, qpack::Field};
+use crate::{H3ErrorCode, Result, qpack::Field};
 
 /// Shared HTTP trailer fields.
 ///
@@ -33,16 +33,16 @@ impl Trailers {
         for field in fields {
             if field.name.starts_with(b":") {
                 return Err(
-                    ErrorCode::MessageError.stream("pseudo-header is not allowed in trailers")
+                    H3ErrorCode::MessageError.stream("pseudo-header is not allowed in trailers")
                 );
             }
             if field.name.iter().any(u8::is_ascii_uppercase) {
-                return Err(ErrorCode::MessageError.stream("uppercase field name"));
+                return Err(H3ErrorCode::MessageError.stream("uppercase field name"));
             }
             let name = HeaderName::from_lowercase(&field.name)
-                .map_err(|_| ErrorCode::MessageError.stream("invalid trailer name"))?;
+                .map_err(|_| H3ErrorCode::MessageError.stream("invalid trailer name"))?;
             let mut value = HeaderValue::from_bytes(&field.value)
-                .map_err(|_| ErrorCode::MessageError.stream("invalid trailer value"))?;
+                .map_err(|_| H3ErrorCode::MessageError.stream("invalid trailer value"))?;
             value.set_sensitive(field.never_index);
             trailers.append(name, value);
         }

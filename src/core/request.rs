@@ -15,7 +15,7 @@ use super::{
     head::{ArcHead, ArcHeadReady},
     trailers::Trailers,
 };
-use crate::{ArcWndBuf, ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
 
 /// An HTTP request and its shared streaming body.
 ///
@@ -252,57 +252,57 @@ impl Request<Read> {
         for field in fields {
             if !request.headers().is_empty() && field.name.starts_with(b":") {
                 return Err(
-                    ErrorCode::MessageError.stream("pseudo-header after regular header field")
+                    H3ErrorCode::MessageError.stream("pseudo-header after regular header field")
                 );
             }
             match field.name.as_ref() {
                 b":method" => {
                     let value = Method::from_bytes(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid :method"))?;
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :method"))?;
                     if method.replace(value).is_some() {
-                        return Err(ErrorCode::MessageError.stream("duplicate :method"));
+                        return Err(H3ErrorCode::MessageError.stream("duplicate :method"));
                     }
                 }
                 b":scheme" => {
                     let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid :scheme"))?
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :scheme"))?
                         .to_owned();
                     if scheme.replace(value).is_some() {
-                        return Err(ErrorCode::MessageError.stream("duplicate :scheme"));
+                        return Err(H3ErrorCode::MessageError.stream("duplicate :scheme"));
                     }
                 }
                 b":authority" => {
                     let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid :authority"))?
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :authority"))?
                         .to_owned();
                     if authority.replace(value).is_some() {
-                        return Err(ErrorCode::MessageError.stream("duplicate :authority"));
+                        return Err(H3ErrorCode::MessageError.stream("duplicate :authority"));
                     }
                 }
                 b":path" => {
                     let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid :path"))?
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :path"))?
                         .to_owned();
                     if path.replace(value).is_some() {
-                        return Err(ErrorCode::MessageError.stream("duplicate :path"));
+                        return Err(H3ErrorCode::MessageError.stream("duplicate :path"));
                     }
                 }
                 b":protocol" => {
                     let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid :protocol"))?
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :protocol"))?
                         .to_owned();
                     if protocol.replace(value).is_some() {
-                        return Err(ErrorCode::MessageError.stream("duplicate :protocol"));
+                        return Err(H3ErrorCode::MessageError.stream("duplicate :protocol"));
                     }
                 }
                 name if name.starts_with(b":") => {
-                    return Err(ErrorCode::MessageError.stream("undefined request pseudo-header"));
+                    return Err(H3ErrorCode::MessageError.stream("undefined request pseudo-header"));
                 }
                 name => {
                     let name = HeaderName::from_lowercase(name)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid header name"))?;
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header name"))?;
                     let mut value = HeaderValue::from_bytes(&field.value)
-                        .map_err(|_| ErrorCode::MessageError.stream("invalid header value"))?;
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header value"))?;
                     value.set_sensitive(field.never_index);
                     request.headers_mut().append(name, value);
                 }
@@ -310,7 +310,7 @@ impl Request<Read> {
         }
 
         let method =
-            method.ok_or_else(|| ErrorCode::MessageError.stream("missing or invalid :method"))?;
+            method.ok_or_else(|| H3ErrorCode::MessageError.stream("missing or invalid :method"))?;
 
         let mut uri = Uri::builder();
         if let Some(scheme) = &scheme {
@@ -325,7 +325,7 @@ impl Request<Read> {
         *request.method_mut() = method;
         *request.uri_mut() = uri
             .build()
-            .map_err(|_| ErrorCode::MessageError.stream("invalid request URI"))?;
+            .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         *request.version_mut() = http::Version::HTTP_3;
         if let Some(protocol) = protocol {
             request.extensions_mut().insert(Arc::<str>::from(protocol));

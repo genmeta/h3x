@@ -10,7 +10,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use h3x::{Body, Error, ErrorCode, H3Connection, ReadResponse, Role, Settings, Transport};
+use h3x::{Body, H3Connection, H3Error, H3ErrorCode, ReadResponse, Role, Settings, Transport};
 use http_body_util::BodyExt;
 use qbase::{
     error::AppError,
@@ -97,7 +97,7 @@ impl AsyncRead for Reader {
         match self.end {
             ResponseEnd::Fin => Poll::Ready(Ok(())),
             ResponseEnd::ConnectionError if self.failure.borrow().is_some() => {
-                let code = VarInt::try_from(ErrorCode::InternalError.as_u64()).unwrap();
+                let code = VarInt::try_from(H3ErrorCode::InternalError.as_u64()).unwrap();
                 let error = AppError::new(code, "connection closed during stream read");
                 Poll::Ready(Err(StreamError::Connection(qbase::error::Error::App(
                     error,
@@ -111,26 +111,26 @@ impl AsyncRead for Reader {
 
 #[test]
 fn stream_io_preserves_quic_reset_and_connection_errors() {
-    let code = VarInt::try_from(ErrorCode::RequestCancelled.as_u64()).unwrap();
+    let code = VarInt::try_from(H3ErrorCode::RequestCancelled.as_u64()).unwrap();
     let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(
         code,
         VarInt::from_u32(0),
     )));
-    let reset = Error::from_stream_io(reset);
-    assert!(matches!(reset, Error::Stream(_)));
-    assert_eq!(reset.code, ErrorCode::RequestCancelled);
+    let reset = H3Error::from_stream_io(reset);
+    assert!(matches!(reset, H3Error::Stream(_)));
+    assert_eq!(reset.code, H3ErrorCode::RequestCancelled);
 
     let connection = std::io::Error::from(StreamError::Connection(qbase::error::Error::App(
         AppError::new(code, "connection closed"),
     )));
-    let connection = Error::from_stream_io(connection);
-    assert!(matches!(connection, Error::Connection(_)));
-    assert_eq!(connection.code, ErrorCode::RequestCancelled);
+    let connection = H3Error::from_stream_io(connection);
+    assert!(matches!(connection, H3Error::Connection(_)));
+    assert_eq!(connection.code, H3ErrorCode::RequestCancelled);
     assert_eq!(connection.reason, "connection closed");
 }
 
 fn connection_failure(reason: &'static str) -> qtransport::Error {
-    AppError::new(ErrorCode::InternalError.into(), reason).into()
+    AppError::new(H3ErrorCode::InternalError.into(), reason).into()
 }
 
 #[derive(Clone)]
@@ -244,7 +244,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(1);
 async fn terminate_after_first_response_chunk(
     payload: &[u8],
     end: ResponseEnd,
-) -> (Body, Error, Arc<ReadProgress>) {
+) -> (Body, H3Error, Arc<ReadProgress>) {
     // HEADERS with a QPACK static-table reference to :status: 200 (index 25).
     let mut wire = vec![0x01, 0x03, 0x00, 0x00, 0xd9];
     for chunk in payload.chunks(BODY_CHUNK) {
@@ -284,12 +284,12 @@ async fn terminate_after_first_response_chunk(
         }
     }
 
-    let expected = ErrorCode::InternalError.connection("connection idle timeout");
+    let expected = H3ErrorCode::InternalError.connection("connection idle timeout");
     failure.send_replace(Some(connection_failure("connection idle timeout")));
     assert_eq!(writer.head_ready().await.unwrap_err(), expected);
     assert_eq!(connection.goaway().await.unwrap_err(), expected);
     assert_eq!(
-        Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()),
+        H3Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()),
         expected
     );
     if matches!(end, ResponseEnd::Fin) {
@@ -322,7 +322,7 @@ async fn transport_close_fails_response_when_reader_stays_pending() {
         let (mut body, expected, progress) =
             terminate_after_first_response_chunk(&payload, ResponseEnd::Pending).await;
         let error = body.frame().await.unwrap().unwrap_err();
-        assert_eq!(error.downcast_ref::<Error>(), Some(&expected));
+        assert_eq!(error.downcast_ref::<H3Error>(), Some(&expected));
         assert_eq!(progress.end_polls.load(Ordering::SeqCst), 2);
         assert_eq!(*progress.stops.lock().unwrap(), [expected.code.as_u64()]);
     })
@@ -337,7 +337,7 @@ async fn transport_close_propagates_connection_io_error_from_response_reader() {
         let (mut body, expected, progress) =
             terminate_after_first_response_chunk(&payload, ResponseEnd::ConnectionError).await;
         let error = body.frame().await.unwrap().unwrap_err();
-        assert_eq!(error.downcast_ref::<Error>(), Some(&expected));
+        assert_eq!(error.downcast_ref::<H3Error>(), Some(&expected));
         assert_eq!(progress.end_polls.load(Ordering::SeqCst), 2);
         assert!(progress.stops.lock().unwrap().is_empty());
     })
@@ -365,7 +365,7 @@ async fn accept_error_fails_later_goaway_and_releases_idle_critical_writers() {
     .await
     .unwrap();
     let goaway = connection.clone().goaway();
-    let expected = ErrorCode::InternalError.connection("accept observed connection failure");
+    let expected = H3ErrorCode::InternalError.connection("accept observed connection failure");
     failure.send_replace(Some(connection_failure(
         "accept observed connection failure",
     )));

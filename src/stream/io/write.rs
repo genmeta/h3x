@@ -4,7 +4,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, WriteRequest, WriteResponse};
 use crate::{
-    ArcQpack, ArcWndBuf, Error, Result, Trailers, Transport,
+    ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
     core::{Write, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
 };
@@ -20,7 +20,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
             let chunk = body
                 .read_chunk(MAX_DATA_CHUNK)
                 .await
-                .map_err(Error::from_stream_io)?;
+                .map_err(H3Error::from_stream_io)?;
             if chunk.is_empty() {
                 break;
             }
@@ -29,7 +29,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
         self.write_trailer_frame(qpack, trailers.fields()).await
     }
 
-    fn fail(&mut self, body: &ArcWndBuf, error: &Error) {
+    fn fail(&mut self, body: &ArcWndBuf, error: &H3Error) {
         self.cancel(error.code.into());
         body.error(error.clone());
     }
@@ -46,12 +46,12 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
                     .body
                     .shutdown()
                     .await
-                    .map_err(Error::from_stream_io)?;
+                    .map_err(H3Error::from_stream_io)?;
             } else {
                 self.write_body(&qpack, &request.body, &request.trailers)
                     .await?;
             }
-            self.shutdown().await.map_err(Error::from_stream_io)
+            self.shutdown().await.map_err(H3Error::from_stream_io)
         }
         .await
         .inspect_err(|error| self.fail(&request.body, error))
@@ -77,12 +77,12 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
                     .body
                     .shutdown()
                     .await
-                    .map_err(Error::from_stream_io)?;
+                    .map_err(H3Error::from_stream_io)?;
             } else {
                 self.write_body(&qpack, &response.body, &response.trailers)
                     .await?;
             }
-            self.shutdown().await.map_err(Error::from_stream_io)
+            self.shutdown().await.map_err(H3Error::from_stream_io)
         }
         .await
         .inspect_err(|error| self.fail(&response.body, error))

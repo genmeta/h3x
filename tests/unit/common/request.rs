@@ -7,7 +7,7 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    ArcWndBuf, ErrorCode, Result,
+    ArcWndBuf, H3ErrorCode, Result,
     core::{Read, Write, request::Request, response::Response},
     qpack::Field,
 };
@@ -69,7 +69,7 @@ fn rejects_malformed_request_pseudo_headers() {
     ] {
         assert!(matches!(
             parse(values),
-            Err(error) if error.code == ErrorCode::MessageError
+            Err(error) if error.code == H3ErrorCode::MessageError
         ));
     }
 }
@@ -176,8 +176,8 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
     let id = stream_id();
     let mut request = parse(&[(":method", "GET"), (":path", "/")]).unwrap();
     let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
-    request.stop(ErrorCode::RequestCancelled.into());
-    response.cancel(ErrorCode::RequestCancelled.into());
+    request.stop(H3ErrorCode::RequestCancelled.into());
+    response.cancel(H3ErrorCode::RequestCancelled.into());
     assert_eq!(request.stream_id(), id);
     assert_eq!(response.clone().stream_id(), id);
 
@@ -187,8 +187,8 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
         Response::parse_head(fields(&[(":status", "200")])).unwrap(),
         ArcWndBuf::new(1),
     );
-    request.cancel(ErrorCode::RequestCancelled.into());
-    response.stop(ErrorCode::RequestCancelled.into());
+    request.cancel(H3ErrorCode::RequestCancelled.into());
+    response.stop(H3ErrorCode::RequestCancelled.into());
     assert_eq!(request.clone().stream_id(), id);
     assert_eq!(response.stream_id(), id);
 }
@@ -301,7 +301,7 @@ async fn cancelling_an_unsubmitted_message_fails_its_head_waiter() {
     let id = stream_id();
     let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
     let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
-    let code = ErrorCode::RequestCancelled;
+    let code = H3ErrorCode::RequestCancelled;
     request.cancel(code.into());
     response.cancel(code.into());
     assert_eq!(request.head_ready().await.unwrap_err().code, code);

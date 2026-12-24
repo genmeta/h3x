@@ -68,7 +68,7 @@ impl WasiHttpHooks for H3Hooks {
         // The fixture starts its follow-up only after releasing the previous
         // response. Explicitly stop any remaining download on that stream.
         if let Some((_, reader)) = self.uploads.lock().unwrap().last_mut() {
-            reader.stop(h3x::ErrorCode::NoError.into());
+            reader.stop(h3x::H3ErrorCode::NoError.into());
         }
         let connection = self.connection.clone();
         let uploads = self.uploads.clone();
@@ -174,7 +174,7 @@ async fn guest(client: h3x::H3Connection<Connection>, path: &str) {
     for (index, (job, _)) in jobs.into_iter().enumerate() {
         let writing = job.await.unwrap();
         if index == 0 && path.starts_with("/stopped-no-error/") {
-            assert_eq!(writing.unwrap_err().code, h3x::ErrorCode::NoError);
+            assert_eq!(writing.unwrap_err().code, h3x::H3ErrorCode::NoError);
         } else if index == 0 && (path.starts_with("/abort/") || path.starts_with("/stopped/")) {
             assert!(writing.is_err());
         } else {
@@ -229,7 +229,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         let mut source = request.into_body();
         let result = if read_upload == "stopped" || read_upload == "stopped-no-error" {
             assert!(source.frame().await.unwrap().unwrap().is_data());
-            reader.stop(h3x::ErrorCode::NoError.into());
+            reader.stop(h3x::H3ErrorCode::NoError.into());
             if read_upload == "stopped" {
                 Err(std::io::Error::other("server cancelled upload").into())
             } else {
@@ -242,8 +242,8 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
                 Err(error) => {
                     assert_eq!(read_upload, "abort");
                     assert_eq!(
-                        error.downcast_ref::<h3x::Error>().unwrap().code,
-                        h3x::ErrorCode::RequestCancelled
+                        error.downcast_ref::<h3x::H3Error>().unwrap().code,
+                        h3x::H3ErrorCode::RequestCancelled
                     );
                     Err(error)
                 }

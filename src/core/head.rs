@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::{Error, Result};
+use crate::{H3Error, Result};
 
 /// Clones share the same request or response parts.
 #[derive(Clone, Debug)]
@@ -75,7 +75,7 @@ impl ArcHeadReady {
     }
 
     /// A failure after the headers were published belongs to the body.
-    pub fn error(&self, error: Error) {
+    pub fn error(&self, error: H3Error) {
         let waker = {
             let mut state = self.0.lock().unwrap();
             let Ok(ready) = &mut *state else { return };

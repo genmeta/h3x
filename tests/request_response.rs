@@ -190,7 +190,7 @@ async fn known_frame_after_trailers_is_rejected() {
         let response = rs.read_response(Method::GET).await.unwrap();
         let error = response.into_body().collect().await.unwrap_err();
         assert!(
-            error.downcast_ref::<h3x::Error>().unwrap().code == h3x::ErrorCode::FrameUnexpected,
+            error.downcast_ref::<h3x::H3Error>().unwrap().code == h3x::H3ErrorCode::FrameUnexpected,
             "{error}"
         );
     }

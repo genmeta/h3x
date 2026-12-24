@@ -22,7 +22,7 @@ async fn buffered_insert_burst_coalesces_before_feedback_storage() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     ); // Deliberate end of the test instruction input.
     let batch = qpack
         .with_state(|state| Ok(state.decoder.take_feedback().0))
@@ -98,7 +98,7 @@ async fn merged_counts_and_every_section_ack_are_accepted_by_the_real_encoder() 
             .on_decoder_instruction(DecoderInstruction::InsertCountIncrement(1))
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
 }
 
@@ -200,7 +200,7 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
                     qpack.decode(n * 4, payload.clone()).await?;
                     complete.store(n as usize + 1, Ordering::SeqCst);
                 }
-                Ok::<_, Error>(())
+                Ok::<_, H3Error>(())
             })
         };
         assert!(
@@ -240,7 +240,7 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
         decoding.await.unwrap().unwrap();
         assert_eq!(inserts, 1);
         assert!(qpack.error().is_none());
-        let ended = ErrorCode::NoError.connection("test complete");
+        let ended = H3ErrorCode::NoError.connection("test complete");
         qpack.on_connection_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), ended);
     })
@@ -268,7 +268,7 @@ fn synchronous_cancellation_has_a_real_memory_limit() {
         .unwrap();
     assert_eq!(
         decoder.cancel(vec![1_000_000]).unwrap_err().code,
-        ErrorCode::ExcessiveLoad
+        H3ErrorCode::ExcessiveLoad
     );
     assert_eq!(
         decoder.take_feedback().0.len(),
@@ -435,7 +435,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
                     qpack.decode(id, payload.clone()).await?;
                     complete.fetch_add(1, Ordering::SeqCst);
                 }
-                Ok::<_, Error>(())
+                Ok::<_, H3Error>(())
             });
         }
         drop(blocked);
@@ -500,7 +500,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         );
         assert_eq!(insert_count, 1);
         assert!(qpack.error().is_none());
-        let ended = ErrorCode::NoError.connection("test complete");
+        let ended = H3ErrorCode::NoError.connection("test complete");
         qpack.on_connection_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), ended);
     })
@@ -519,9 +519,11 @@ fn cancellation_memory_exhaustion_still_fails_the_connection() {
         )
         .unwrap();
     assert!(qpack.error().is_none());
-    let failure =
-        qpack.on_stream_error(2_000_000, ErrorCode::RequestCancelled.stream("peer reset"));
-    assert_eq!(failure.code, ErrorCode::ExcessiveLoad);
+    let failure = qpack.on_stream_error(
+        2_000_000,
+        H3ErrorCode::RequestCancelled.stream("peer reset"),
+    );
+    assert_eq!(failure.code, H3ErrorCode::ExcessiveLoad);
     assert!(qpack.error().is_some());
 }
 
@@ -604,7 +606,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         }
         assert!(qpack.error().is_none());
         println!("encoder queue blocked: 100000 encodings succeeded, {} literal fallbacks; actual one-byte writer drained updates and dynamic encoding resumed",full.load(Ordering::SeqCst));
-        let ended=ErrorCode::NoError.connection("test complete");
+        let ended=H3ErrorCode::NoError.connection("test complete");
         qpack.on_connection_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(),ended);
     }).await.unwrap();

@@ -28,7 +28,7 @@ use qtransport::{CancelStream, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{
-    ArcQpack, Error, ErrorCode, Transport,
+    ArcQpack, H3Error, H3ErrorCode, Transport,
     frame::StreamType,
     qpack::{
         Field, Qpack, Settings,
@@ -155,19 +155,19 @@ impl crate::Transport for TestTransport {
     }
 
     async fn accept_bi(&self) -> Result<(StreamId, (TestIo, TestIo)), qtransport::Error> {
-        Err(AppError::new(ErrorCode::InternalError.into(), "unused").into())
+        Err(AppError::new(H3ErrorCode::InternalError.into(), "unused").into())
     }
 
     async fn open_uni(&self) -> Result<Option<(StreamId, TestIo)>, qtransport::Error> {
         match self.mode {
             0 => Ok(None),
             1 => Ok(Some((StreamId::new(self.role(), Dir::Uni, 0), TestIo))),
-            _ => Err(AppError::new(ErrorCode::InternalError.into(), "open failed").into()),
+            _ => Err(AppError::new(H3ErrorCode::InternalError.into(), "open failed").into()),
         }
     }
 
     async fn accept_uni(&self) -> Result<(StreamId, TestIo), qtransport::Error> {
-        Err(AppError::new(ErrorCode::InternalError.into(), "unused").into())
+        Err(AppError::new(H3ErrorCode::InternalError.into(), "unused").into())
     }
 
     fn close(
@@ -233,8 +233,8 @@ async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
     let mut waiting = Box::pin(qpack.decode(0, Bytes::from_static(&[2, 0, 0x80])));
     assert!(futures::poll!(&mut waiting).is_pending());
 
-    let first = ErrorCode::QpackDecompressionFailed.connection("first");
-    let second = ErrorCode::InternalError.connection("second");
+    let first = H3ErrorCode::QpackDecompressionFailed.connection("first");
+    let second = H3ErrorCode::InternalError.connection("second");
     assert!(qpack.on_connection_error(first.clone()));
     assert!(!qpack.on_connection_error(second));
     assert_eq!(qpack.error(), Some(first.clone()));
@@ -248,24 +248,24 @@ fn instruction_queue_errors_map_to_connection_errors() {
     sender.try_send(1).unwrap();
     assert_eq!(
         instruction_send_error(sender.try_send(2).unwrap_err()).code,
-        ErrorCode::ExcessiveLoad
+        H3ErrorCode::ExcessiveLoad
     );
     drop(receiver);
     assert_eq!(
         instruction_send_error(sender.try_send(3).unwrap_err()).code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
 }
 
 #[test]
 fn caller_selects_error_scope_independently_of_the_code() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    let stream_error = ErrorCode::InternalError.stream("stream");
+    let stream_error = H3ErrorCode::InternalError.stream("stream");
     let stream_error = qpack.on_stream_error(0, stream_error.clone());
-    assert!(matches!(stream_error, Error::Stream(_)));
+    assert!(matches!(stream_error, H3Error::Stream(_)));
     assert!(qpack.error().is_none());
 
-    let connection_error = ErrorCode::InternalError.connection("connection");
+    let connection_error = H3ErrorCode::InternalError.connection("connection");
     assert!(qpack.on_connection_error(connection_error.clone()));
     assert_eq!(qpack.error(), Some(connection_error));
 }
@@ -329,7 +329,7 @@ async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
         );
 
         tokio::task::yield_now().await;
-        let error = ErrorCode::NoError.connection("finished");
+        let error = H3ErrorCode::NoError.connection("finished");
         qpack.on_connection_error(error.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), error);
     })
@@ -358,7 +358,7 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
 
     let (mut writer, mut reader) = tokio::io::duplex(128);
@@ -372,7 +372,7 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
         .await
         .unwrap();
     assert_eq!(wire, [StreamType::QpackDecoder as u8, 0x44]);
-    let failed = ErrorCode::InternalError.connection("already failed");
+    let failed = H3ErrorCode::InternalError.connection("already failed");
     qpack.on_connection_error(failed.clone());
     assert_eq!(writing.await.unwrap().unwrap_err(), failed);
     let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
@@ -457,7 +457,7 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
     feedback.join().unwrap().unwrap();
 }
@@ -484,7 +484,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         .await
         .unwrap_err()
         .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
     assert!(matches!(
         qpack
@@ -506,7 +506,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         .await
         .unwrap_err()
         .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
 }
 
@@ -517,7 +517,7 @@ async fn malformed_field_section_fails_qpack_connection() {
         .decode(0, Bytes::from_static(&[0xff]))
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::QpackDecompressionFailed);
+    assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
     assert_eq!(qpack.error(), Some(error.clone()));
 }
 
@@ -561,7 +561,7 @@ async fn qpack_stream_sync_returns_failures_to_the_connection() {
         let transport = TestTransport::new(mode);
         if mode == 1 {
             qpack.on_connection_error(
-                ErrorCode::ClosedCriticalStream.connection("test peer closed"),
+                H3ErrorCode::ClosedCriticalStream.connection("test peer closed"),
             );
         }
         assert!(qpack.sync_decoder_with(transport.clone()).await.is_err());
@@ -608,7 +608,7 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
     qpack.cancel_decode(vec![4]).unwrap();
     assert_eq!(
         decoding.await.unwrap().unwrap_err().code,
-        ErrorCode::RequestCancelled
+        H3ErrorCode::RequestCancelled
     );
 
     let (tx, rx) = tokio::sync::mpsc::channel(1);
@@ -619,7 +619,7 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
     assert_eq!(
         qpack
@@ -627,7 +627,7 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
     assert!(
         tokio::io::AsyncWriteExt::flush(&mut FailingWriter)
@@ -643,8 +643,8 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     assert_eq!(
         qpack
-            .on_stream_error(0, ErrorCode::NoError.connection("cancel"))
+            .on_stream_error(0, H3ErrorCode::NoError.connection("cancel"))
             .code,
-        ErrorCode::NoError
+        H3ErrorCode::NoError
     );
 }

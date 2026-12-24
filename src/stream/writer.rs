@@ -10,7 +10,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::rejected;
 use crate::{
-    ArcQpack, Error, ErrorCode, Goaway, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Transport,
     frame::{Data, Frame, Headers, Write as _},
     qpack::Field,
 };
@@ -33,7 +33,7 @@ impl<T: Transport> ArcH3WriteStream<T> {
         if slot.is_ok() {
             let mut writer = std::mem::replace(&mut *slot, Err(goaway)).unwrap();
             drop(slot);
-            writer.cancel(ErrorCode::RequestRejected.into());
+            writer.cancel(H3ErrorCode::RequestRejected.into());
         }
     }
 
@@ -56,7 +56,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
         encoded.put_frame(&Frame::new(Headers { field_section })?);
         self.write_all(&encoded)
             .await
-            .map_err(Error::from_stream_io)
+            .map_err(H3Error::from_stream_io)
     }
 
     pub(crate) async fn write_data_frame(&mut self, chunk: &[u8]) -> crate::Result<()> {
@@ -64,8 +64,8 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
         header.put_frame(&Frame::new(Data(chunk.len()))?);
         self.write_all(&header)
             .await
-            .map_err(Error::from_stream_io)?;
-        self.write_all(chunk).await.map_err(Error::from_stream_io)
+            .map_err(H3Error::from_stream_io)?;
+        self.write_all(chunk).await.map_err(H3Error::from_stream_io)
     }
 
     pub(crate) async fn write_trailer_frame(

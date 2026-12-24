@@ -96,10 +96,10 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let (_, _, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
         let extra = http3_connection(extra)?;
         let busy = request(&extra, "init.device.dhttp.net", Method::GET, "/", b"").await.unwrap_err();
-        let busy = busy.downcast::<h3x::Error>().unwrap();
-        assert_eq!(busy.code, ErrorCode::ExcessiveLoad);
+        let busy = busy.downcast::<h3x::H3Error>().unwrap();
+        assert_eq!(busy.code, H3ErrorCode::ExcessiveLoad);
         let leaving = clients.pop().unwrap();
-        leaving.close(ErrorCode::NoError.into(), "test complete").await;
+        leaving.close(H3ErrorCode::NoError.into(), "test complete").await;
         let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
         assert_eq!(fetch(next, Method::GET, "/", b"").await?.0, StatusCode::OK);
 
@@ -109,10 +109,10 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let oversized = Request::builder().uri("https://walle.lamp.dhttp.net/")
             .header("x-large", "x".repeat(MAX_FIELD_SECTION_SIZE as usize)).body(Full::new(Bytes::new()))?;
         writer.write_request(oversized).await?;
-        assert_eq!(reader.head_ready().await.unwrap_err().code, ErrorCode::ExcessiveLoad);
-        limited.close(ErrorCode::NoError.into(), "test complete").await;
+        assert_eq!(reader.head_ready().await.unwrap_err().code, H3ErrorCode::ExcessiveLoad);
+        limited.close(H3ErrorCode::NoError.into(), "test complete").await;
         for client in clients {
-            client.close(ErrorCode::NoError.into(), "test complete").await;
+            client.close(H3ErrorCode::NoError.into(), "test complete").await;
         }
 
         assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);

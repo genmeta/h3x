@@ -13,7 +13,7 @@ pub(crate) mod stream;
 pub use core::{Read, Write, head::ArcHeadReady, request::Request, response::Response};
 
 pub use conn::{H3Connection, Settings};
-pub use error::{Error, ErrorCode, ErrorDetail, Result};
+pub use error::{Error, H3Error, H3ErrorCode, Result};
 pub use frame::Goaway;
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub(crate) use qpack::ArcQpack;

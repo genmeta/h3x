@@ -7,7 +7,7 @@ use qbase::{
 };
 
 use crate::{
-    Error, ErrorCode, Goaway, Result, Transport,
+    Goaway, H3Error, H3ErrorCode, Result, Transport,
     control::Control,
     frame,
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
@@ -43,7 +43,7 @@ impl<T: Transport> H3Connection<T> {
     pub fn reusable(
         quic_conn: T,
         settings: Settings,
-        error_cb: Arc<dyn Fn(Error) + Send + Sync>,
+        error_cb: Arc<dyn Fn(H3Error) + Send + Sync>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Result<Self>
     where
@@ -82,7 +82,7 @@ impl<T: Transport> H3Connection<T> {
             {
                 let client_streams = client_streams.clone();
                 let server_streams = server_streams.clone();
-                move |error: Error| {
+                move |error: H3Error| {
                     client_streams.close(error.clone());
                     server_streams.close(error.clone());
                     error_cb(error);
@@ -133,7 +133,7 @@ impl<T: Transport> H3Connection<T> {
     ) -> impl Future<Output = qtransport::Error> + Send + 'static {
         let closing = self.quic_conn.close(code, reason);
         // Stop admission and GOAWAY even before accept_uni observes the close.
-        let error = Error::from(qtransport::Error::App(AppError::new(
+        let error = H3Error::from(qtransport::Error::App(AppError::new(
             code,
             reason.to_owned(),
         )));
@@ -178,7 +178,7 @@ impl Settings {
             Ok((
                 VarInt::from_u32(id),
                 VarInt::try_from(value).map_err(|error| {
-                    ErrorCode::SettingsError.connection(format!(
+                    H3ErrorCode::SettingsError.connection(format!(
                         "SETTINGS value exceeds the QUIC variable-integer range: {error}"
                     ))
                 })?,

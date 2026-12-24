@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::rejected;
 use crate::{
-    ArcQpack, Error, ErrorCode, Goaway, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Transport,
     frame::{self, FrameType, H3Frame},
     qpack::Field,
 };
@@ -40,7 +40,7 @@ impl<T: Transport> ArcH3ReadStream<T> {
         if guard.is_ok() {
             let mut reader = std::mem::replace(&mut *guard, Err(goaway)).unwrap();
             drop(guard);
-            reader.stop(ErrorCode::RequestRejected.into());
+            reader.stop(H3ErrorCode::RequestRejected.into());
         }
     }
 }
@@ -89,10 +89,10 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         &mut self,
         qpack: &ArcQpack,
     ) -> crate::Result<Option<Vec<Field>>> {
-        match self.read_frame().await.map_err(Error::from_stream_io)? {
+        match self.read_frame().await.map_err(H3Error::from_stream_io)? {
             Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload).await.map(Some),
             Some(_) => {
-                Err(ErrorCode::FrameUnexpected.connection("expected HEADERS before message body"))
+                Err(H3ErrorCode::FrameUnexpected.connection("expected HEADERS before message body"))
             }
             None => Ok(None),
         }
@@ -103,14 +103,14 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         &mut self,
         qpack: &ArcQpack,
     ) -> crate::Result<Option<NextFrame>> {
-        match self.read_frame().await.map_err(Error::from_stream_io)? {
+        match self.read_frame().await.map_err(H3Error::from_stream_io)? {
             Some(H3Frame::Headers(frame)) => {
                 let fields = self.decode(qpack, frame.payload).await?;
                 Ok(Some(NextFrame::Trailer(fields)))
             }
             Some(H3Frame::Data(frame)) => Ok(Some(NextFrame::Data(frame.payload.0))),
             Some(_) => {
-                Err(ErrorCode::FrameUnexpected
+                Err(H3ErrorCode::FrameUnexpected
                     .connection("frame is not allowed on a request stream"))
             }
             None => Ok(None),

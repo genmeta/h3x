@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use h3x::{ArcWndBuf, Error, ErrorCode};
+use h3x::{ArcWndBuf, H3Error, H3ErrorCode};
 use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
@@ -124,22 +124,22 @@ async fn cancellation_wakes_blocked_chunk_io_and_preserves_first_error() {
         } else {
             assert!(window.poll_read_chunk(&mut cx, 1).is_pending());
         }
-        window.stop(ErrorCode::RequestCancelled.into());
-        window.stop(ErrorCode::InternalError.into());
+        window.stop(H3ErrorCode::RequestCancelled.into());
+        window.stop(H3ErrorCode::InternalError.into());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
         assert_eq!(
-            Error::from(window.read_chunk(1).await.unwrap_err()).code,
-            ErrorCode::RequestCancelled
+            H3Error::from(window.read_chunk(1).await.unwrap_err()).code,
+            H3ErrorCode::RequestCancelled
         );
         assert_eq!(
-            Error::from(
+            H3Error::from(
                 window
                     .write_bytes(Bytes::from_static(b"z"))
                     .await
                     .unwrap_err()
             )
             .code,
-            ErrorCode::RequestCancelled
+            H3ErrorCode::RequestCancelled
         );
     }
 }

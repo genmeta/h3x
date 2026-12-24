@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use h3x::{Error, ErrorCode, Transport};
+use h3x::{H3Error, H3ErrorCode, Transport};
 use qtransport::{CancelStream, GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -16,7 +16,7 @@ async fn both_halves_keep_the_transport_stream_id_after_shutdown_and_stop() {
     assert_eq!(GetStreamId::stream_id(&peer_writer), id);
     assert_eq!(GetStreamId::stream_id(&peer_reader), id);
     writer.shutdown().await.unwrap();
-    reader.stop(ErrorCode::RequestCancelled.into());
+    reader.stop(H3ErrorCode::RequestCancelled.into());
     assert_eq!(GetStreamId::stream_id(&writer), id);
     assert_eq!(GetStreamId::stream_id(&reader), id);
 }
@@ -30,10 +30,10 @@ async fn peer_goaway_rejects_new_requests_and_preserves_incoming_streams() {
         .await
         .unwrap()
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::RequestRejected);
+    assert_eq!(error.code, H3ErrorCode::RequestRejected);
     assert_eq!(
         server.get("/").await.unwrap_err().code,
-        ErrorCode::RequestRejected
+        H3ErrorCode::RequestRejected
     );
     tokio::time::timeout(Duration::from_secs(1), async {
         let (mut writer, _reader) = client.post("/").await.unwrap();
@@ -73,12 +73,12 @@ async fn peer_goaway_interrupts_unsubmitted_messages() {
         server.goaway().await.unwrap();
         assert_eq!(
             response.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestRejected
+            H3ErrorCode::RequestRejected
         );
         tokio::task::yield_now().await;
         assert_eq!(
-            Error::from_stream_io(request.write_all(b"late").await.unwrap_err()).code,
-            ErrorCode::RequestRejected
+            H3Error::from_stream_io(request.write_all(b"late").await.unwrap_err()).code,
+            H3ErrorCode::RequestRejected
         );
     })
     .await
@@ -99,12 +99,12 @@ async fn peer_goaway_interrupts_a_full_upload_window() {
         assert!(futures::poll!(&mut upload).is_pending());
         server.goaway().await.unwrap();
         assert_eq!(
-            Error::from_stream_io(upload.await.unwrap_err()).code,
-            ErrorCode::RequestRejected
+            H3Error::from_stream_io(upload.await.unwrap_err()).code,
+            H3ErrorCode::RequestRejected
         );
         assert_eq!(
             response.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestRejected
+            H3ErrorCode::RequestRejected
         );
     })
     .await
@@ -119,22 +119,22 @@ async fn cancelling_one_direction_interrupts_the_other_before_headers() {
             let (mut req, mut resp) = client.post("/").await.unwrap();
             let (_, (mut peer_read, mut peer_write)) =
                 server.quic_connection().accept_bi().await.unwrap();
-            let code = ErrorCode::RequestCancelled;
+            let code = H3ErrorCode::RequestCancelled;
             if stop_read {
                 resp.stop(code.into());
                 assert_eq!(
-                    Error::from_stream_io(peer_read.read_u8().await.unwrap_err()).code,
+                    H3Error::from_stream_io(peer_read.read_u8().await.unwrap_err()).code,
                     code
                 );
                 assert_eq!(
-                    Error::from_stream_io(req.write_u8(1).await.unwrap_err()).code,
+                    H3Error::from_stream_io(req.write_u8(1).await.unwrap_err()).code,
                     code
                 );
             } else {
                 req.cancel(code.into());
                 assert_eq!(resp.head_ready().await.unwrap_err().code, code);
                 assert_eq!(
-                    Error::from_stream_io(peer_write.write_u8(1).await.unwrap_err()).code,
+                    H3Error::from_stream_io(peer_write.write_u8(1).await.unwrap_err()).code,
                     code
                 );
             }
@@ -150,15 +150,15 @@ async fn reset_during_response_headers_cancels_a_writer_waiting_for_the_applicat
         let (client, server) = support::connection_pair();
         let (mut req, resp) = client.post("/").await.unwrap();
         let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
-        write.cancel(ErrorCode::RequestRejected.into());
+        write.cancel(H3ErrorCode::RequestRejected.into());
         let error = resp.head_ready().await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::RequestRejected);
+        assert_eq!(error.code, H3ErrorCode::RequestRejected);
         assert_eq!(
-            Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
+            H3Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
             error.code
         );
         assert_eq!(
-            Error::from_stream_io(req.write_u8(1).await.unwrap_err()),
+            H3Error::from_stream_io(req.write_u8(1).await.unwrap_err()),
             error
         );
     })
@@ -172,15 +172,15 @@ async fn write_failure_stops_read_and_wakes_the_response_head() {
         let (client, server) = support::connection_pair();
         let (mut req, resp) = client.post("/").await.unwrap();
         let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
-        read.stop(ErrorCode::RequestRejected.into());
+        read.stop(H3ErrorCode::RequestRejected.into());
         req.flush().await.unwrap();
         assert_eq!(
             resp.head_ready().await.unwrap_err().code,
-            ErrorCode::RequestRejected
+            H3ErrorCode::RequestRejected
         );
         assert_eq!(
-            Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
-            ErrorCode::RequestRejected
+            H3Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
+            H3ErrorCode::RequestRejected
         );
     })
     .await
@@ -194,11 +194,11 @@ async fn failed_response_submission_resets_the_peer_and_stops_the_upload() {
         let (mut request, response) = client.post("/").await.unwrap();
         request.flush().await.unwrap();
         let (mut incoming, reply) = support::incoming(&server).await;
-        let code = ErrorCode::RequestRejected;
+        let code = H3ErrorCode::RequestRejected;
         reply.head_ready().error(code.stream("response rejected"));
         assert_eq!(response.head_ready().await.unwrap_err().code, code);
         assert_eq!(
-            Error::from_stream_io(incoming.read_u8().await.unwrap_err()).code,
+            H3Error::from_stream_io(incoming.read_u8().await.unwrap_err()).code,
             code
         );
     })
@@ -214,9 +214,9 @@ async fn no_error_stop_or_cancel_allows_an_early_response() {
         req.flush().await.unwrap();
         let (mut input, mut output) = support::incoming(&server).await;
         if stop_read {
-            input.stop(ErrorCode::NoError.into());
+            input.stop(H3ErrorCode::NoError.into());
         } else {
-            req.cancel(ErrorCode::NoError.into());
+            req.cancel(H3ErrorCode::NoError.into());
         }
         output.write_all(b"early response").await.unwrap();
         output.shutdown().await.unwrap();
@@ -235,14 +235,14 @@ async fn dropping_a_message_does_not_cancel_the_pair() {
         drop(request);
         tokio::task::yield_now().await;
         assert!(futures::poll!(std::pin::pin!(read.read_u8())).is_pending());
-        response.stop(ErrorCode::RequestCancelled.into());
+        response.stop(H3ErrorCode::RequestCancelled.into());
         assert_eq!(
-            Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
-            ErrorCode::RequestCancelled
+            H3Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
+            H3ErrorCode::RequestCancelled
         );
         assert_eq!(
-            Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
-            ErrorCode::RequestCancelled
+            H3Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
+            H3ErrorCode::RequestCancelled
         );
 
         let (mut request, response) = client.post("/").await.unwrap();

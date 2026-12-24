@@ -3,7 +3,7 @@ use qbase::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, Write, WriteFrameType};
-use crate::ErrorCode;
+use crate::H3ErrorCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MaxPushId {
@@ -15,19 +15,19 @@ pub(crate) async fn be_max_push_id_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<MaxPushId>> {
     if length.inner() > VarInt::MAX_SIZE as u64 {
-        return Err(ErrorCode::FrameError
+        return Err(H3ErrorCode::FrameError
             .connection("MAX_PUSH_ID payload exceeds the maximum identifier size")
             .into());
     }
     let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
-            ErrorCode::FrameError
+            H3ErrorCode::FrameError
                 .connection("MAX_PUSH_ID payload is missing a complete identifier"),
         )
     })?;
     if payload.limit() != 0 {
-        return Err(ErrorCode::FrameError
+        return Err(H3ErrorCode::FrameError
             .connection("MAX_PUSH_ID payload has trailing bytes")
             .into());
     }

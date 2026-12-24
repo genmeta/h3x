@@ -7,7 +7,7 @@ use http::{Method, StatusCode};
 use http_body_util::{BodyExt, StreamBody};
 use tokio::io::AsyncWriteExt;
 
-use crate::{ArcWndBuf, Error, ErrorCode, Read, Request, Response, Result, Trailers, Write};
+use crate::{ArcWndBuf, H3Error, H3ErrorCode, Read, Request, Response, Result, Trailers, Write};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type Body = http_body_util::combinators::UnsyncBoxBody<bytes::Bytes, BoxError>;
@@ -63,7 +63,7 @@ where
         self.head_ready().submit();
         if method == Method::GET {
             drop(source);
-            return self.body.shutdown().await.map_err(Error::from_stream_io);
+            return self.body.shutdown().await.map_err(H3Error::from_stream_io);
         }
         send_body(source, self.body, self.trailers).await
     }
@@ -107,7 +107,7 @@ impl WriteResponse for Response<Write> {
             || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
         {
             drop(source);
-            return self.body.shutdown().await.map_err(Error::from_stream_io);
+            return self.body.shutdown().await.map_err(H3Error::from_stream_io);
         }
         send_body(source, self.body, self.trailers).await
     }
@@ -117,7 +117,7 @@ fn incoming_body(window: ArcWndBuf, trailers: Trailers) -> Body {
     let frames = async_stream::try_stream! {
         loop {
             let bytes = window.read_chunk(crate::frame::MAX_DATA_CHUNK)
-                .await.map_err(Error::from_stream_io)?;
+                .await.map_err(H3Error::from_stream_io)?;
             if bytes.is_empty() { break; }
             yield http_body::Frame::data(bytes);
         }
@@ -126,7 +126,7 @@ fn incoming_body(window: ArcWndBuf, trailers: Trailers) -> Body {
         if !fields.is_empty() { yield http_body::Frame::trailers(fields); }
     };
     StreamBody::new(frames)
-        .map_err(|error: Error| -> BoxError { Box::new(error) })
+        .map_err(|error: H3Error| -> BoxError { Box::new(error) })
         .boxed_unsync()
 }
 
@@ -140,7 +140,7 @@ where
     loop {
         let frame = match source.frame().await {
             Some(frame) => frame.map_err(|source| {
-                let error = ErrorCode::RequestCancelled
+                let error = H3ErrorCode::RequestCancelled
                     .stream("outgoing body failed")
                     .with_source(source.into());
                 window.error(error.clone());
@@ -149,7 +149,7 @@ where
             None => break,
         };
         if has_trailers {
-            let error = ErrorCode::MessageError.stream("body frame after trailers");
+            let error = H3ErrorCode::MessageError.stream("body frame after trailers");
             window.error(error.clone());
             return Err(error);
         }
@@ -157,7 +157,7 @@ where
             Ok(data) => window
                 .write_bytes(data)
                 .await
-                .map_err(Error::from_stream_io)?,
+                .map_err(H3Error::from_stream_io)?,
             Err(frame) => {
                 if let Ok(fields) = frame.into_trailers() {
                     has_trailers = true;
@@ -169,5 +169,5 @@ where
         }
     }
     // Publish EOF only after all trailer fields have been installed.
-    window.shutdown().await.map_err(Error::from_stream_io)
+    window.shutdown().await.map_err(H3Error::from_stream_io)
 }

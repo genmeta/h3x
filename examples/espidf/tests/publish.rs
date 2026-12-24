@@ -115,7 +115,7 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             // The publisher stops reading once it has received the lease headers.
             lease_sent = Instant::now();
             if let Err(error) = writer.write_response(response, parts.method).await {
-                assert_eq!(error.code, h3x::ErrorCode::NoError);
+                assert_eq!(error.code, h3x::H3ErrorCode::NoError);
             }
             assert!(timeout(Duration::from_secs(3), &mut listener).await?.is_err());
         }

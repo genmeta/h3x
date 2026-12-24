@@ -4,7 +4,7 @@ use bytes::Bytes;
 use qbase::varint::VARINT_MAX;
 
 use crate::{
-    ErrorCode,
+    H3ErrorCode,
     qpack::{
         Field, Settings,
         codec::instruction::{DecoderInstruction, EncoderInstruction},
@@ -161,7 +161,7 @@ fn encoder_limits_feedback_and_callback_failures_are_transactional() {
         .err()
         .unwrap()
         .code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
     assert_eq!(
         Encoder::new(Settings {
@@ -171,13 +171,13 @@ fn encoder_limits_feedback_and_callback_failures_are_transactional() {
         .err()
         .unwrap()
         .code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
 
     let (mut encoder, _) = configured(64, 1);
     assert_eq!(
         encoder.encode(VARINT_MAX + 1, vec![]).unwrap_err().code,
-        ErrorCode::InternalError
+        H3ErrorCode::InternalError
     );
     encoder
         .configure(
@@ -193,14 +193,14 @@ fn encoder_limits_feedback_and_callback_failures_are_transactional() {
             .encode(0, vec![field(b"a", b"b", false)])
             .unwrap_err()
             .code,
-        ErrorCode::ExcessiveLoad
+        H3ErrorCode::ExcessiveLoad
     );
     assert_eq!(
         encoder
             .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(99))
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
     for instruction in [
         DecoderInstruction::InsertCountIncrement(0),
@@ -212,12 +212,13 @@ fn encoder_limits_feedback_and_callback_failures_are_transactional() {
                 .on_decoder_instruction(instruction)
                 .unwrap_err()
                 .code,
-            ErrorCode::QpackDecoderStreamError
+            H3ErrorCode::QpackDecoderStreamError
         );
     }
 
     let (mut fallback, _) = configured(128, 1);
-    fallback.on_instruction(|_| Err(ErrorCode::ExcessiveLoad.connection("full instruction queue")));
+    fallback
+        .on_instruction(|_| Err(H3ErrorCode::ExcessiveLoad.connection("full instruction queue")));
     assert!(
         !fallback
             .encode(0, vec![field(b"x-fallback", b"value", false)])
@@ -226,14 +227,14 @@ fn encoder_limits_feedback_and_callback_failures_are_transactional() {
     );
 
     fallback.on_instruction(|_| {
-        Err(ErrorCode::ClosedCriticalStream.connection("closed instruction queue"))
+        Err(H3ErrorCode::ClosedCriticalStream.connection("closed instruction queue"))
     });
     assert_eq!(
         fallback
             .encode(4, vec![field(b"x-closed", b"value", false)])
             .unwrap_err()
             .code,
-        ErrorCode::ClosedCriticalStream
+        H3ErrorCode::ClosedCriticalStream
     );
 }
 
@@ -252,7 +253,7 @@ fn blocked_references_prevent_limit_reduction_and_eviction() {
             )
             .unwrap_err()
             .code,
-        ErrorCode::SettingsError
+        H3ErrorCode::SettingsError
     );
 
     let before = batches.lock().unwrap().len();
@@ -279,7 +280,7 @@ fn default_callback_oversized_wire_and_early_acknowledgment_fail_cleanly() {
             )
             .unwrap_err()
             .code,
-        ErrorCode::InternalError
+        H3ErrorCode::InternalError
     );
 
     let mut literal = Encoder::new(Settings::default()).unwrap();
@@ -296,7 +297,7 @@ fn default_callback_oversized_wire_and_early_acknowledgment_fail_cleanly() {
             )
             .unwrap_err()
             .code,
-        ErrorCode::ExcessiveLoad
+        H3ErrorCode::ExcessiveLoad
     );
 
     let (mut encoder, _) = configured(128, 1);
@@ -308,7 +309,7 @@ fn default_callback_oversized_wire_and_early_acknowledgment_fail_cleanly() {
             .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(0))
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
     encoder.record_insert_written();
     encoder
@@ -319,7 +320,7 @@ fn default_callback_oversized_wire_and_early_acknowledgment_fail_cleanly() {
             .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(0))
             .unwrap_err()
             .code,
-        ErrorCode::QpackDecoderStreamError
+        H3ErrorCode::QpackDecoderStreamError
     );
 }
 

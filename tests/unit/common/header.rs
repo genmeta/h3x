@@ -44,7 +44,7 @@ fn submit_wakes_only_the_latest_waiter_once() {
 #[tokio::test]
 async fn header_outcome_is_stable_after_first_publication() {
     let ready = crate::ArcHeadReady::default();
-    let error = crate::ErrorCode::RequestCancelled.stream("cancelled");
+    let error = crate::H3ErrorCode::RequestCancelled.stream("cancelled");
     ready.error(error.clone());
     ready.submit();
     assert_eq!(ready.await, Err(error.clone()));
