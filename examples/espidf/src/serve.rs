@@ -48,24 +48,13 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     if native.alpn() != ALPN {
         return Err("server did not negotiate h3".into());
     }
-    let connection = http3_connection(native.clone())?;
+    let connection = http3_connection(native)?;
     let started = std::time::Instant::now();
-    let result = async {
-        let extended_connect = connection.supports_extended_connect().await?;
-        eprintln!("HTTP3 timing: peer settings {:?}, Extended CONNECT={extended_connect}", started.elapsed());
-        request(&connection, peer.name(), method, path, body).await
-    }.await;
+    let result = request(&connection, peer.name(), method, path, body).await;
     eprintln!("HTTP3 timing: response complete {:?}", started.elapsed());
-    let closed = if result.is_ok() {
-        let closed = connection.goaway().await;
-        native.close(ErrorCode::NoError.into(), "HTTP/3 request finished").await;
-        closed
-    } else {
-        connection.close(ErrorCode::NoError.into(), "HTTP/3 request failed").await;
-        Ok(())
-    };
+    let reason = if result.is_ok() { "HTTP/3 request finished" } else { "HTTP/3 request failed" };
+    connection.close(ErrorCode::NoError.into(), reason).await;
     eprintln!("HTTP3 timing: connection closed {:?}", started.elapsed());
-    closed?;
     result
 }
 
@@ -75,7 +64,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     let request =
         Request::builder().method(method.clone()).uri(format!("https://{authority}{path}"))
             .header(header::CONTENT_TYPE, "application/json").body(Full::new(Bytes::copy_from_slice(body)))?;
-    let (writer, mut reader) = connection.request(method.clone(), request.uri().clone()).await?;
+    let (writer, mut reader) = connection.execute(method.clone(), request.uri().clone()).await?;
     let writing = async {
         let result = writer.write_request(request).await;
         eprintln!("HTTP3 timing: request submitted {:?}", started.elapsed());
@@ -108,7 +97,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
 
 pub(crate) fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
     // Use literal QPACK fields and a small field-section limit.
-    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?, |_| {})
+    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?)
 }
 
 pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {

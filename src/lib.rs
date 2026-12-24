@@ -7,17 +7,15 @@ mod error;
 mod exec;
 pub(crate) mod frame;
 pub mod polyfill;
-pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
 pub use core::{Read, Write, head::ArcHeadReady, request::Request, response::Response};
 
-pub use conn::{H3Connection, Settings, UnreusableCallback};
+pub use conn::{H3Connection, Settings};
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 pub use frame::Goaway;
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
-pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
 pub use qtransport::{CancelStream, Role, StopSending, Transport};
 

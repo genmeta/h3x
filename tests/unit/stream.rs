@@ -213,7 +213,7 @@ type Active = ArcH3Streams<Quic, Client>;
 type Passive = ArcH3Streams<Quic, Server>;
 
 #[tokio::test]
-async fn passive_goaway_uses_supplied_boundary_and_keeps_reverse_requests_open() {
+async fn passive_goaway_remembers_completed_requests_and_keeps_reverse_requests_open() {
     for role in [Role::Client, Role::Server] {
         let io = Quic::new(role);
         let qpack = qpack();
@@ -232,8 +232,8 @@ async fn passive_goaway_uses_supplied_boundary_and_keeps_reverse_requests_open()
         assert!(read.codes().is_empty() && write.codes().is_empty());
         assert_eq!(Arc::strong_count(&read.0), 1);
         assert_eq!(Arc::strong_count(&write.0), 1);
-        assert_eq!(server.goaway(sid(n + 8)).unwrap(), sid(n + 8));
-        assert_eq!(server.clone().goaway(first).unwrap(), sid(n + 8));
+        assert_eq!(server.goaway().unwrap(), sid(n + 8));
+        assert_eq!(server.clone().goaway().unwrap(), sid(n + 8));
 
         let (late_read, late_write) = io.queue(n + 8);
         io.queue(n);
@@ -265,7 +265,7 @@ async fn passive_goaway_covers_either_remaining_half() {
         } else {
             server.remove_write(id).unwrap();
         }
-        assert_eq!(server.goaway(sid(0)).unwrap(), sid(8));
+        assert_eq!(server.goaway().unwrap(), sid(8));
     }
 }
 
@@ -277,7 +277,7 @@ async fn pending_accept_filters_late_streams_and_pending_open_rechecks_goaway() 
     {
         let mut accept = pin!(server.accept_bi());
         assert!(futures::poll!(&mut accept).is_pending());
-        assert_eq!(server.goaway(sid(0)).unwrap(), sid(0));
+        assert_eq!(server.goaway().unwrap(), sid(0));
         for id in [0, 4] {
             let (read, write) = io.queue(id);
             assert!(futures::poll!(&mut accept).is_pending());

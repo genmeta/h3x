@@ -6,6 +6,5 @@ mod common {
 mod connection;
 mod error;
 mod frame;
-mod pool;
 mod qpack;
 mod stream;

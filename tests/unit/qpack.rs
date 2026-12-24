@@ -144,10 +144,6 @@ impl TestTransport {
             closes: Arc::default(),
         }
     }
-
-    pub(crate) fn close_count(&self) -> usize {
-        self.closes.load(Ordering::SeqCst)
-    }
 }
 
 impl crate::Transport for TestTransport {
@@ -421,11 +417,13 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         })
         .unwrap();
     assert_eq!(
-        qpack
-            .receive_encoder(&mut encoder_wire.as_slice())
-            .await
-            .unwrap_err()
-            .code,
+        crate::control::Control::recv_and_deliver_encoder_stream(
+            &mut encoder_wire.as_slice(),
+            &qpack
+        )
+        .await
+        .unwrap_err()
+        .code,
         ErrorCode::ClosedCriticalStream
     );
     assert!(matches!(
@@ -441,11 +439,13 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         .put_decoder_instruction(&DecoderInstruction::StreamCancellation(7))
         .unwrap();
     assert_eq!(
-        qpack
-            .receive_decoder(&mut decoder_wire.as_slice())
-            .await
-            .unwrap_err()
-            .code,
+        crate::control::Control::recv_and_deliver_decoder_stream(
+            &mut decoder_wire.as_slice(),
+            &qpack
+        )
+        .await
+        .unwrap_err()
+        .code,
         ErrorCode::ClosedCriticalStream
     );
 }

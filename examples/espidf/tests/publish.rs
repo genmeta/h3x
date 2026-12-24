@@ -81,7 +81,7 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
             if step == 1 { assert!(lease_sent.elapsed() < Duration::from_secs(15)); }
             if step == 2 { assert!(lease_sent.elapsed() >= Duration::from_secs(20)); }
             assert_eq!(peer.unwrap().name(), lamp.name());
-            let connection = H3Connection::new(native, Default::default(), |_| {})?;
+            let connection = H3Connection::new(native, Default::default())?;
             let (tx, mut requests) = mpsc::channel(1);
             let listener = connection.listen(|request, response| {
                 tx.try_send((request, response)).unwrap();

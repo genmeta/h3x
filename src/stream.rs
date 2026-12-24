@@ -30,6 +30,8 @@ struct H3Streams<T: Transport, Role> {
     writes: HashMap<StreamId, ArcH3WriteStream<T>>,
     // First rejected stream, inclusive.
     goaway: Option<StreamId>,
+    // Includes peer requests that have already left both maps.
+    next_request: u64,
     _role: PhantomData<Role>,
 }
 
@@ -49,6 +51,7 @@ impl<T: Transport, Role> ArcH3Streams<T, Role> {
             reads: HashMap::new(),
             writes: HashMap::new(),
             goaway: None,
+            next_request: 0,
             _role: PhantomData,
         }))))
     }
@@ -174,6 +177,7 @@ impl<T: Transport> ArcH3Streams<T, Server> {
                 let mut state = self.0.lock().unwrap();
                 let streams = state.as_mut().map_err(|e| e.clone())?;
                 if has_successor && streams.goaway.is_none_or(|boundary| id < boundary) {
+                    streams.next_request = streams.next_request.max(id.id() + 1);
                     return Ok(streams.register(id, reader, writer));
                 }
                 streams.qpack.clone()
@@ -185,29 +189,12 @@ impl<T: Transport> ArcH3Streams<T, Server> {
         }
     }
 
-    /// The caller accounts for completed requests. Include any concurrent admissions.
-    pub(crate) fn goaway(&self, max_sid: StreamId) -> Result<StreamId> {
+    pub(crate) fn goaway(&self) -> Result<StreamId> {
         let mut state = self.0.lock().unwrap();
         let streams = state.as_mut().map_err(|e| e.clone())?;
-        if let Some(boundary) = streams.goaway {
-            return Ok(boundary);
-        }
-        let highest = streams
-            .reads
-            .keys()
-            .chain(streams.writes.keys())
-            .copied()
-            .max();
-        let boundary = match highest {
-            Some(id) if id >= max_sid => {
-                let next = VarInt::try_from(u64::from(id) + 4)
-                    .map_err(|_| ErrorCode::IdError.connection("GOAWAY exceeds stream ID space"))?;
-                StreamId::from(next)
-            }
-            _ => max_sid,
-        };
-        streams.goaway = Some(boundary);
-        Ok(boundary)
+        Ok(*streams.goaway.get_or_insert_with(|| {
+            StreamId::new(!streams.quic_conn.role(), Dir::Bi, streams.next_request)
+        }))
     }
 }
 

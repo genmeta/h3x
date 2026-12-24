@@ -364,8 +364,8 @@ cargo run --locked --target x86_64-apple-darwin --features lamp-client --bin lam
 避免选中 h3x 库本身。
 
 IP 以串口 `NETWORK: IPv4` 为准。客户端显式绑定正确本地接口，保持 TLS
-身份 `walle.lamp.dhttp.net` 并验证 `root-bundle.pem`，不关闭证书校验。客户端收到响应后发送并
-确认 HTTP/3 GOAWAY，然后打印结果并退出。连续测试时由脚本在两次调用间
+身份 `walle.lamp.dhttp.net` 并验证 `root-bundle.pem`，不关闭证书校验。客户端读完响应后
+关闭 QUIC 连接，等待连接终止后打印结果并退出。连续测试时由脚本在两次调用间
 执行 `sleep 3`，为 C6 回收连接留出时间。电脑与 C6 需要能够相互访问。
 
 本机真实 QUIC/HTTP3 回归同时覆盖开关灯、405、404、413、错误请求不写 GPIO、

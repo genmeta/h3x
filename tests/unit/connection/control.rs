@@ -1,47 +1,26 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use qbase::{sid::StreamId, varint::VarInt};
+use qbase::{role::Client, varint::VarInt};
 
+use super::TestTransport;
 use crate::{
-    Error, ErrorCode, Settings,
+    ArcQpack, Error, ErrorCode, Role, Settings,
     control::Control,
     frame::{self, Control as ControlFrame, Frame, WriteControl as _},
+    qpack::Field,
+    stream::ArcH3Streams,
 };
 
 fn vi(value: u64) -> VarInt {
     VarInt::try_from(value).unwrap()
 }
 
-fn settings_frame() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.put_control(&ControlFrame::Settings(
-        Frame::new(Settings::default().0).unwrap(),
-    ));
-    bytes
+fn streams(qpack: &ArcQpack) -> ArcH3Streams<TestTransport, Client> {
+    ArcH3Streams::new(TestTransport::new(None, None), qpack.clone())
 }
 
-#[tokio::test]
-async fn writes_settings_and_goaway_and_maps_closed_writer() {
-    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-    control
-        .write_settings(&mut tokio::io::sink())
-        .await
-        .unwrap();
-    control
-        .stream
-        .send_replace(Some(Arc::new(tokio::sync::Mutex::new(tokio::io::sink()))));
-    control
-        .write_goaway(StreamId::from(vi(4)), |error| error)
-        .await
-        .unwrap();
-
-    let (mut writer, reader) = tokio::io::duplex(1);
-    drop(reader);
-    assert_eq!(
-        control.write_settings(&mut writer).await.unwrap_err().code,
-        ErrorCode::ClosedCriticalStream
-    );
-
+#[test]
+fn control_writer_preserves_embedded_protocol_errors() {
     let protocol = ErrorCode::InternalError.connection("embedded");
     assert_eq!(
         Error::from_io(
@@ -59,189 +38,90 @@ async fn writes_settings_and_goaway_and_maps_closed_writer() {
 }
 
 #[tokio::test]
-async fn receive_control_accepts_settings_unknown_and_decreasing_goaway() {
-    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-    let mut wire = settings_frame();
+async fn peer_settings_limit_subsequent_encoding_only() {
+    let qpack = ArcQpack::new(&Settings::default()).unwrap();
+    let fields = vec![Field {
+        name: "x-test".into(),
+        value: "value".into(),
+        never_index: false,
+    }];
+    let encoded = qpack.encode(0, fields.clone()).unwrap();
+    let mut wire = Vec::new();
+    wire.put_control(&ControlFrame::Settings(
+        Frame::new(Settings::new(0, 0, 0).unwrap().0).unwrap(),
+    ));
+    let error = Control::recv_and_deliver_control_stream(
+        &mut wire.as_slice(),
+        Role::Client,
+        &qpack,
+        &streams(&qpack),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ClosedCriticalStream);
+    assert_eq!(
+        qpack.encode(4, fields.clone()).unwrap_err().code,
+        ErrorCode::ExcessiveLoad
+    );
+    assert_eq!(qpack.decode(0, encoded).await.unwrap(), fields);
+}
+
+#[tokio::test]
+async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
+    let qpack = ArcQpack::new(&Settings::default()).unwrap();
+    let client = streams(&qpack);
+    let mut wire = vec![4, 0];
     wire.put_control(&ControlFrame::Unknown {
         ty: vi(42),
         length: vi(3),
     });
     wire.extend_from_slice(b"ext");
-    for id in [8, 4] {
+    for id in [8, 8, 4] {
         wire.put_control(&ControlFrame::Goaway(
             Frame::new(frame::Goaway { id: vi(id) }).unwrap(),
         ));
     }
-    let seen_settings = Arc::new(Mutex::new(0));
-    let seen_goaway = Arc::new(Mutex::new(Vec::new()));
-    let settings_count = seen_settings.clone();
-    let goaway_ids = seen_goaway.clone();
-    let error = control
-        .receive_control(
-            &mut wire.as_slice(),
-            crate::Role::Client,
-            move |_| {
-                *settings_count.lock().unwrap() += 1;
-                Ok(())
-            },
-            move |id| {
-                goaway_ids.lock().unwrap().push(u64::from(id));
-                Ok(())
-            },
-        )
-        .await
-        .unwrap_err();
+    let error = Control::recv_and_deliver_control_stream(
+        &mut wire.as_slice(),
+        Role::Client,
+        &qpack,
+        &client,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code, ErrorCode::ClosedCriticalStream);
-    assert_eq!(*seen_settings.lock().unwrap(), 1);
-    assert_eq!(*seen_goaway.lock().unwrap(), vec![8, 4]);
+    let error = client.open_bi().await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::RequestRejected);
+    assert!(
+        error
+            .reason
+            .contains(&qbase::sid::StreamId::from(vi(4)).to_string())
+    );
 }
 
 #[tokio::test]
 async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
-    for wire in [vec![7, 1, 0], vec![0, 0], vec![42, 0]] {
-        let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-        assert_eq!(
-            control
-                .receive_control(
-                    &mut wire.as_slice(),
-                    crate::Role::Client,
-                    |_| Ok(()),
-                    |_| Ok(()),
-                )
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::MissingSettings
-        );
-    }
-
-    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-    let wire = settings_frame();
-    assert_eq!(
-        control
-            .receive_control(
-                &mut wire.as_slice(),
-                crate::Role::Client,
-                |_| Err(ErrorCode::SettingsError.connection("callback")),
-                |_| Ok(()),
-            )
-            .await
-            .unwrap_err()
-            .reason,
-        "callback"
-    );
-
-    let mut first = settings_frame();
-    first.put_control(&ControlFrame::Goaway(
-        Frame::new(frame::Goaway { id: vi(0) }).unwrap(),
-    ));
-    control
-        .receive_control(
-            &mut first.as_slice(),
-            crate::Role::Client,
-            |_| Ok(()),
-            |_| Err(ErrorCode::IdError.connection("goaway callback")),
+    for (wire, expected) in [
+        (&[7, 1, 0][..], ErrorCode::MissingSettings),
+        (&[0, 0][..], ErrorCode::MissingSettings),
+        (&[42, 0][..], ErrorCode::MissingSettings),
+        (&[4, 0, 4, 0][..], ErrorCode::FrameUnexpected),
+        (&[4, 0, 7, 1, 1][..], ErrorCode::IdError),
+        (&[4, 0, 7, 1, 2][..], ErrorCode::IdError),
+        (&[4, 0, 7, 1, 0, 7, 1, 4][..], ErrorCode::IdError),
+        (&[4, 0, 13, 1, 0][..], ErrorCode::IdError),
+        (&[4, 0, 3, 1, 0][..], ErrorCode::IdError),
+        (&[4, 0, 42, 2, 1][..], ErrorCode::ClosedCriticalStream),
+    ] {
+        let qpack = ArcQpack::new(&Settings::default()).unwrap();
+        let error = Control::recv_and_deliver_control_stream(
+            &mut &*wire,
+            Role::Client,
+            &qpack,
+            &streams(&qpack),
         )
         .await
         .unwrap_err();
-    assert_eq!(
-        control
-            .receive_control(
-                &mut settings_frame().as_slice(),
-                crate::Role::Client,
-                |_| Ok(()),
-                |_| Ok(()),
-            )
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::SettingsError
-    );
-
-    for invalid in [
-        ControlFrame::Goaway(Frame::new(frame::Goaway { id: vi(1) }).unwrap()),
-        ControlFrame::MaxPushId(Frame::new(frame::MaxPushId { push_id: vi(0) }).unwrap()),
-        ControlFrame::CancelPush(
-            Frame::new(frame::CancelPush {
-                push_id: StreamId::from(vi(0)),
-            })
-            .unwrap(),
-        ),
-        ControlFrame::Settings(Frame::new(frame::Settings::default()).unwrap()),
-    ] {
-        let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-        let mut wire = settings_frame();
-        wire.put_control(&invalid);
-        assert!(
-            control
-                .receive_control(
-                    &mut wire.as_slice(),
-                    crate::Role::Client,
-                    |_| Ok(()),
-                    |_| Ok(()),
-                )
-                .await
-                .is_err()
-        );
+        assert_eq!(error.code, expected, "{wire:?}");
     }
-
-    let control = Control::<tokio::io::Sink>::new(Arc::new(Settings::default()));
-    let mut truncated_unknown = settings_frame();
-    truncated_unknown.put_control(&ControlFrame::Unknown {
-        ty: vi(42),
-        length: vi(2),
-    });
-    truncated_unknown.push(1);
-    assert_eq!(
-        control
-            .receive_control(
-                &mut truncated_unknown.as_slice(),
-                crate::Role::Client,
-                |_| Ok(()),
-                |_| Ok(()),
-            )
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::ClosedCriticalStream
-    );
-}
-
-#[tokio::test]
-async fn control_stream_initialization_stores_writer_and_maps_failures() {
-    use crate::unit::qpack::{TestIo, TestTransport};
-
-    let control = Arc::new(Control::<TestIo>::new(Arc::new(Settings::default())));
-    let writing = tokio::spawn({
-        let control = control.clone();
-        async move {
-            control
-                .write_goaway(StreamId::from(vi(0)), |error| error)
-                .await
-        }
-    });
-    tokio::task::yield_now().await;
-    assert!(!writing.is_finished());
-
-    let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
-    let transport = TestTransport::new(1);
-    control
-        .open_uni_and_send_setting(transport.clone(), qpack)
-        .await
-        .unwrap();
-    writing.await.unwrap().unwrap();
-    assert_eq!(transport.close_count(), 0);
-
-    let control = Control::new(Arc::new(Settings::default()));
-    let qpack = crate::ArcQpack::new(&Settings::default()).unwrap();
-    let transport = TestTransport::new(0);
-    assert_eq!(
-        control
-            .open_uni_and_send_setting(transport.clone(), qpack)
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::StreamCreationError
-    );
-    assert_eq!(transport.close_count(), 1);
 }

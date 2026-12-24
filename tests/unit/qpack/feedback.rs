@@ -18,8 +18,7 @@ async fn buffered_insert_burst_coalesces_before_feedback_storage() {
         .unwrap();
     }
     assert_eq!(
-        qpack
-            .receive_encoder(&mut wire.as_slice())
+        crate::control::Control::recv_and_deliver_encoder_stream(&mut wire.as_slice(), &qpack)
             .await
             .unwrap_err()
             .code,
