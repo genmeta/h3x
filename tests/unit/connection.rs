@@ -223,7 +223,7 @@ impl Transport for TestTransport {
     async fn open_uni(&self) -> Result<Option<(StreamId, Io)>, qtransport::Error> {
         let index = self.opened_uni.fetch_add(1, Ordering::SeqCst);
         let id = StreamId::new(self.role(), Dir::Uni, index as u64);
-        // The two QPACK tasks are spawned before the control writer.
+        // The QPACK task opens both streams before the control writer runs.
         if index < 2 {
             return Ok(Some((id, Io::default())));
         }
@@ -580,14 +580,18 @@ async fn close_starts_immediately_and_waits_for_transport_termination() {
 #[tokio::test]
 async fn dropping_close_future_still_closes_the_transport() {
     let connection = connection(TestTransport::new(None, None));
+    tokio::task::yield_now().await;
     drop(connection.close(ErrorCode::NoError.into(), "finished"));
     assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        connection.goaway().await.unwrap_err(),
+        ErrorCode::NoError.connection("finished")
+    );
 }
 
 #[tokio::test]
 async fn concurrent_close_shares_the_first_result() {
     let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
-    let conn = Arc::new(conn);
     let tasks = (0..8)
         .map(|i| {
             let conn = conn.clone();
@@ -602,9 +606,13 @@ async fn concurrent_close_shares_the_first_result() {
     for task in tasks {
         results.push(task.join().unwrap());
     }
-    assert_eq!(conn.quic_conn.closes.load(Ordering::SeqCst), 1);
+    // Each caller asks QUIC for its own handle to the same termination.
+    assert_eq!(conn.quic_conn.closes.load(Ordering::SeqCst), results.len());
     assert!(results.iter().all(|error| error == &results[0]));
-    assert_eq!(errors.try_recv().unwrap(), results[0].clone().into());
+    let error = timeout(Duration::from_secs(1), errors.recv())
+        .await
+        .unwrap();
+    assert_eq!(error, Some(results[0].clone().into()));
     assert!(errors.try_recv().is_err());
 }
 
@@ -667,7 +675,7 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
 }
 
 #[tokio::test]
-async fn stream_rejection_is_local_but_failed_admission_reports_a_connection_error() {
+async fn admission_returns_errors_without_notifying_a_second_time() {
     let transport = TestTransport::new(None, None);
     let (conn, mut errors) = observe_errors(transport.clone());
     conn.client_streams
@@ -681,15 +689,17 @@ async fn stream_rejection_is_local_but_failed_admission_reports_a_connection_err
     assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
 
     let error = conn.listen(|_, _| async { Ok(()) }).await.unwrap_err();
-    assert_eq!(errors.try_recv().unwrap(), error);
+    assert!(error.is_transport());
+    assert!(errors.try_recv().is_err());
     assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     conn.close(error.code.into(), &error.reason).await;
     assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(errors.try_recv().unwrap(), error);
 
     let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
     let error = conn.get("/").await.err().unwrap();
     assert_eq!(error.code, ErrorCode::StreamCreationError);
-    assert_eq!(errors.try_recv().unwrap(), error);
+    assert!(errors.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -730,21 +740,31 @@ async fn request_io_leaves_quic_disconnect_to_accept_uni() {
 }
 
 #[tokio::test]
-async fn connection_records_its_own_first_error_across_clones() {
-    let transport = TestTransport::new(None, None);
+async fn close_wakes_a_listener_on_another_clone_and_notifies_once() {
+    let transport = TestTransport::new(None, None).wait_to_open(Arc::default());
     let (conn, mut errors) = observe_errors(transport.clone());
     let other = conn.clone();
+    let listener = tokio::spawn(async move { other.listen(|_, _| async { Ok(()) }).await });
+    tokio::task::yield_now().await;
+    assert!(!listener.is_finished());
     let first = ErrorCode::FrameUnexpected.connection("unexpected frame");
-    conn.qpack
-        .on_connection_error(ErrorCode::InternalError.connection("decoder stopped"));
-    other.on_error(first.clone());
-    conn.on_error(ErrorCode::InternalError.connection("later"));
-    assert_eq!(errors.try_recv().unwrap(), first);
+    let closing = conn.close(first.code.into(), &first.reason);
+    assert!(errors.try_recv().is_err());
+    let result = timeout(Duration::from_secs(1), listener)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, Err(first.clone()));
+    assert_eq!(
+        timeout(Duration::from_secs(1), errors.recv())
+            .await
+            .unwrap(),
+        Some(first.clone())
+    );
     assert_eq!(conn.get("/").await.err().unwrap(), first);
-    assert_eq!(other.goaway().await.unwrap_err(), first);
+    assert_eq!(conn.goaway().await.unwrap_err(), first);
     assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
-    let closed = other.close(first.code.into(), &first.reason).await;
-    assert_eq!(Error::from(closed), first);
+    assert_eq!(Error::from(closing.await), first);
     assert!(errors.try_recv().is_err());
 }
 
@@ -901,7 +921,6 @@ async fn terminal_error_reaches_goaway_waiting_for_queue_space() {
     let mut blocked = Box::pin(connection.goaway());
     assert!(futures::poll!(&mut blocked).is_pending());
     let expected = ErrorCode::InternalError.connection("transport failed");
-    connection.on_error(expected.clone());
     connection
         .close(expected.code.into(), &expected.reason)
         .await;
