@@ -26,14 +26,14 @@ pub(crate) struct Control<W = tokio::io::Sink> {
 impl<W> Control<W> {
     pub(crate) async fn open_uni_and_send_setting<T: crate::Transport<StreamWriter = W>>(
         &self,
-        transport: T,
+        quic_conn: T,
         qpack: crate::ArcQpack,
     ) -> Result<()>
     where
         W: tokio::io::AsyncWrite + Unpin,
     {
         async {
-            let mut send = transport
+            let mut send = quic_conn
                 .open_uni()
                 .await?
                 .map(|(_, send)| send)
@@ -47,7 +47,7 @@ impl<W> Control<W> {
         .await
         .inspect_err(|error| {
             qpack.on_connection_error(error.clone());
-            drop(transport.close(error.code.into(), &error.reason));
+            drop(quic_conn.close(error.code.into(), &error.reason));
         })
     }
 
