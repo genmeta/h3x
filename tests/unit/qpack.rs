@@ -235,8 +235,8 @@ async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
 
     let first = H3ErrorCode::QpackDecompressionFailed.connection("first");
     let second = H3ErrorCode::InternalError.connection("second");
-    assert!(qpack.on_connection_error(first.clone()));
-    assert!(!qpack.on_connection_error(second));
+    assert!(qpack.on_conn_error(first.clone()));
+    assert!(!qpack.on_conn_error(second));
     assert_eq!(qpack.error(), Some(first.clone()));
     assert_eq!(waiting.await.unwrap_err(), first);
     assert_eq!(qpack.encode(4, vec![]).unwrap_err(), first);
@@ -266,7 +266,7 @@ fn caller_selects_error_scope_independently_of_the_code() {
     assert!(qpack.error().is_none());
 
     let connection_error = H3ErrorCode::InternalError.connection("connection");
-    assert!(qpack.on_connection_error(connection_error.clone()));
+    assert!(qpack.on_conn_error(connection_error.clone()));
     assert_eq!(qpack.error(), Some(connection_error));
 }
 
@@ -330,7 +330,7 @@ async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
 
         tokio::task::yield_now().await;
         let error = H3ErrorCode::NoError.connection("finished");
-        qpack.on_connection_error(error.clone());
+        qpack.on_conn_error(error.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), error);
     })
     .await
@@ -373,7 +373,7 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
         .unwrap();
     assert_eq!(wire, [StreamType::QpackDecoder as u8, 0x44]);
     let failed = H3ErrorCode::InternalError.connection("already failed");
-    qpack.on_connection_error(failed.clone());
+    qpack.on_conn_error(failed.clone());
     assert_eq!(writing.await.unwrap().unwrap_err(), failed);
     let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
     assert_eq!(
@@ -511,14 +511,15 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
 }
 
 #[tokio::test]
-async fn malformed_field_section_fails_qpack_connection() {
+async fn malformed_field_section_returns_a_connection_error() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let error = qpack
         .decode(0, Bytes::from_static(&[0xff]))
         .await
         .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
-    assert_eq!(qpack.error(), Some(error.clone()));
+    assert!(error.is_connection());
+    assert!(qpack.error().is_none());
 }
 
 #[tokio::test]
@@ -560,9 +561,7 @@ async fn qpack_stream_sync_returns_failures_to_the_connection() {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         let transport = TestTransport::new(mode);
         if mode == 1 {
-            qpack.on_connection_error(
-                H3ErrorCode::ClosedCriticalStream.connection("test peer closed"),
-            );
+            qpack.on_conn_error(H3ErrorCode::ClosedCriticalStream.connection("test peer closed"));
         }
         assert!(qpack.sync_decoder_with(transport.clone()).await.is_err());
         assert_eq!(transport.closes.load(Ordering::SeqCst), 0);

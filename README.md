@@ -34,8 +34,8 @@ Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
 Transport shutdown must wake pending stream opens, accepts and I/O.
 
-Use `reusable` to observe connection termination and changes to either
-GOAWAY boundary. The callbacks are installed before the background tasks start.
+Use `reusable` to observe connection termination and the first GOAWAY in either
+direction. The callbacks are installed before the background tasks start.
 
 ```rust,no_run
 # fn observe(native: qtransport::ArcConnection) -> h3x::Result<()> {
@@ -58,9 +58,9 @@ opens and accepts. Calls to `get`, `post` and `listen` return their stream or
 transport errors directly. Like dquic, custom transports should preserve the
 first close reason and return a future for the same termination on repeated calls.
 
-Stream-local failures stay with the request. The GOAWAY callback runs when
-the local admission boundary takes effect or a valid peer boundary changes.
-Repeated IDs are ignored. Callbacks run outside internal locks.
+Stream-local failures stay with the request. The first local or peer GOAWAY
+invokes the callback once across all clones. Later peer GOAWAY frames can
+still lower the admission boundary. Callbacks run outside internal locks.
 
 `get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
 a path or a full URI. Use a full URI when the peer needs the scheme and authority.
@@ -137,8 +137,10 @@ Awaiting the future only queues GOAWAY. Closing the connection immediately
 afterward can prevent delivery. Accepted requests can finish and the connection can still
 initiate requests. Receiving GOAWAY stops new local requests and rejects active
 ones at or above the peer's boundary.
-Call `connection.close(code, reason)` to start closing QUIC.
-Await its future to observe the terminal transport error.
+Call `connection.close(code, reason)` to start closing QUIC. Await the returned
+future to observe the terminal transport error.
+The accept loop closes both stream tables with the first error reported by QUIC.
+A GOAWAY can still enter the queue before the loop observes termination.
 
 ## Standard HTTP message adapters
 

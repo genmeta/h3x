@@ -241,7 +241,7 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
         assert_eq!(inserts, 1);
         assert!(qpack.error().is_none());
         let ended = H3ErrorCode::NoError.connection("test complete");
-        qpack.on_connection_error(ended.clone());
+        qpack.on_conn_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), ended);
     })
     .await
@@ -501,7 +501,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         assert_eq!(insert_count, 1);
         assert!(qpack.error().is_none());
         let ended = H3ErrorCode::NoError.connection("test complete");
-        qpack.on_connection_error(ended.clone());
+        qpack.on_conn_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(), ended);
     })
     .await
@@ -509,7 +509,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
 }
 
 #[test]
-fn cancellation_memory_exhaustion_still_fails_the_connection() {
+fn cancellation_memory_exhaustion_returns_a_connection_error() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     qpack
         .cancel_decode(
@@ -524,7 +524,8 @@ fn cancellation_memory_exhaustion_still_fails_the_connection() {
         H3ErrorCode::RequestCancelled.stream("peer reset"),
     );
     assert_eq!(failure.code, H3ErrorCode::ExcessiveLoad);
-    assert!(qpack.error().is_some());
+    assert!(failure.is_connection());
+    assert!(qpack.error().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -607,7 +608,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         assert!(qpack.error().is_none());
         println!("encoder queue blocked: 100000 encodings succeeded, {} literal fallbacks; actual one-byte writer drained updates and dynamic encoding resumed",full.load(Ordering::SeqCst));
         let ended=H3ErrorCode::NoError.connection("test complete");
-        qpack.on_connection_error(ended.clone());
+        qpack.on_conn_error(ended.clone());
         assert_eq!(writing.await.unwrap().unwrap_err(),ended);
     }).await.unwrap();
 }

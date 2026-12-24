@@ -10,6 +10,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures::task::AtomicWaker;
 use h3x::{Body, H3Connection, H3Error, H3ErrorCode, ReadResponse, Role, Settings, Transport};
 use http_body_util::BodyExt;
 use qbase::{
@@ -64,6 +65,7 @@ enum ResponseEnd {
 struct ReadProgress {
     bytes_read: AtomicUsize,
     end_polls: AtomicUsize,
+    reader: AtomicWaker,
     stops: Mutex<Vec<u64>>,
 }
 
@@ -83,7 +85,7 @@ impl StopSending for Reader {
 impl AsyncRead for Reader {
     fn poll_read(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         if !self.wire.is_empty() {
@@ -93,6 +95,7 @@ impl AsyncRead for Reader {
             return Poll::Ready(Ok(()));
         }
 
+        self.progress.reader.register(cx.waker());
         self.progress.end_polls.fetch_add(1, Ordering::SeqCst);
         match self.end {
             ResponseEnd::Fin => Poll::Ready(Ok(())),
@@ -187,6 +190,7 @@ impl Transport for IoFailureTransport {
 struct ResponseTransport {
     io: IoFailureTransport,
     reader: Arc<Mutex<Option<Reader>>>,
+    progress: Arc<ReadProgress>,
 }
 
 impl qtransport::GetStreamId for Writer {
@@ -226,7 +230,11 @@ impl Transport for ResponseTransport {
     }
 
     async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
-        self.io.accept_uni().await
+        // QUIC termination also wakes a pending stream read.
+        self.io
+            .accept_uni()
+            .await
+            .inspect_err(|_| self.progress.reader.wake())
     }
 
     fn close(
@@ -267,6 +275,7 @@ async fn terminate_after_first_response_chunk(
                 failure: failure_rx,
                 progress: progress.clone(),
             }))),
+            progress: progress.clone(),
         },
         Settings::default(),
     )
