@@ -67,21 +67,21 @@ impl<T: Transport> H3Connection<T> {
         })?;
         tokio::spawn({
             let qpack = qpack.clone();
-            let transport = quic_conn.clone();
-            async move { qpack.sync_encoder_with(transport, encoder_rx).await }
+            let quic_conn = quic_conn.clone();
+            async move { qpack.sync_encoder_with(quic_conn, encoder_rx).await }
         });
         tokio::spawn({
             let qpack = qpack.clone();
-            let transport = quic_conn.clone();
-            async move { qpack.sync_decoder_with(transport).await }
+            let quic_conn = quic_conn.clone();
+            async move { qpack.sync_decoder_with(quic_conn).await }
         });
 
         let control = Arc::new(Control::new(settings));
         tokio::spawn({
             let control = control.clone();
             let qpack = qpack.clone();
-            let transport = quic_conn.clone();
-            async move { control.open_uni_and_send_setting(transport, qpack).await }
+            let quic_conn = quic_conn.clone();
+            async move { control.open_uni_and_send_setting(quic_conn, qpack).await }
         });
         let connection = Self {
             client_streams: ArcH3Streams::new(quic_conn.clone(), qpack.clone()),

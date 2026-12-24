@@ -74,7 +74,7 @@ impl WasiHttpHooks for H3Hooks {
         let uploads = self.uploads.clone();
         Box::new(async move {
             let (writer, reader) = connection
-                .request(request.method().clone(), request.uri().clone())
+                .execute(request.method().clone(), request.uri().clone())
                 .await
                 .map_err(body_error)?;
             let method = request.method().clone();

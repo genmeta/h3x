@@ -288,7 +288,7 @@ async fn no_content_responses_never_poll_source() {
             (http::Method::GET, http::StatusCode::NOT_MODIFIED),
         ] {
             let (client, server) = support::connection_pair();
-            let (mut req, reader) = client.request(method.clone(), "/").await.unwrap();
+            let (mut req, reader) = client.execute(method.clone(), "/").await.unwrap();
             req.shutdown().await.unwrap();
             let (_reader, writer) = support::incoming(&server).await;
             let (dropped, observed) = tokio::sync::oneshot::channel();

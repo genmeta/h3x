@@ -242,14 +242,14 @@ impl ArcQpack {
 impl ArcQpack {
     pub(crate) async fn sync_encoder_with<T: crate::Transport>(
         &self,
-        transport: T,
+        quic_conn: T,
         instructions: encoder::Instructions,
     ) -> Result<()> {
         tokio::select! {
             biased;
             error = self.failed() => Err(error),
             result = async {
-                let (_, mut send) = transport.open_uni().await?.ok_or_else(|| {
+                let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
                     ErrorCode::StreamCreationError.connection("unable to create the required stream")
                 })?;
                 self.write_encoder(instructions, &mut send).await
@@ -257,17 +257,17 @@ impl ArcQpack {
         }
         .map_err(|error| {
             let error = self.on_connection_error(error);
-            drop(transport.close(error.code.into(), &error.reason));
+            drop(quic_conn.close(error.code.into(), &error.reason));
             error
         })
     }
 
-    pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, transport: T) -> Result<()> {
+    pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, quic_conn: T) -> Result<()> {
         tokio::select! {
             biased;
             error = self.failed() => Err(error),
             result = async {
-                let (_, mut send) = transport.open_uni().await?.ok_or_else(|| {
+                let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
                     ErrorCode::StreamCreationError.connection("unable to create the required stream")
                 })?;
                 self.write_decoder(&mut send).await
@@ -275,7 +275,7 @@ impl ArcQpack {
         }
         .map_err(|error| {
             let error = self.on_connection_error(error);
-            drop(transport.close(error.code.into(), &error.reason));
+            drop(quic_conn.close(error.code.into(), &error.reason));
             error
         })
     }

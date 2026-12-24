@@ -22,30 +22,30 @@ where
     T: Transport<StreamReader: GetStreamId, StreamWriter: GetStreamId> + Clone,
 {
     pub async fn get(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::GET, path).await
+        self.execute(Method::GET, path).await
     }
 
     pub async fn post(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::POST, path).await
+        self.execute(Method::POST, path).await
     }
 
     pub async fn head(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::HEAD, path).await
+        self.execute(Method::HEAD, path).await
     }
 
     pub async fn put(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::PUT, path).await
+        self.execute(Method::PUT, path).await
     }
 
     pub async fn delete(
         &self,
         path: impl TryInto<Uri>,
     ) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::DELETE, path).await
+        self.execute(Method::DELETE, path).await
     }
 
     pub async fn patch(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::PATCH, path).await
+        self.execute(Method::PATCH, path).await
     }
 
     /// Use `host:port` for CONNECT. For Extended CONNECT, pass a full URI
@@ -54,7 +54,7 @@ where
         &self,
         target: impl TryInto<Uri>,
     ) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::CONNECT, target).await
+        self.execute(Method::CONNECT, target).await
     }
 
     /// Use `"*"` to request options for the server as a whole.
@@ -62,20 +62,20 @@ where
         &self,
         path: impl TryInto<Uri>,
     ) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::OPTIONS, path).await
+        self.execute(Method::OPTIONS, path).await
     }
 
     pub async fn trace(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::TRACE, path).await
+        self.execute(Method::TRACE, path).await
     }
 
     pub async fn query(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
-        self.request(Method::QUERY, path).await
+        self.execute(Method::QUERY, path).await
     }
 
     /// Open the request stream without waiting for a response. Write, flush or
     /// shut down the returned request to submit its headers.
-    pub async fn request(
+    pub async fn execute(
         &self,
         method: Method,
         path: impl TryInto<Uri>,
