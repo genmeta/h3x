@@ -78,7 +78,6 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "walle.lamp.dhttp.net");
         let connection = http3_connection(native.clone())?;
-        assert!(connection.supports_extended_connect().await?);
 
         let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/on", b"").await?;
         assert_eq!(status, StatusCode::OK);
@@ -91,15 +90,15 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net", "walle.lamp.dhttp.net"] {
             let (_, _, other) = endpoint.connect(format!("{name}:{}", bound.port())).await?;
             let client = http3_connection(other)?;
-            assert!(client.supports_extended_connect().await?);
             assert_eq!(request(&client, name, Method::GET, "/", b"").await?.0, StatusCode::OK);
             clients.push(client);
         }
         let (_, _, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
-        let busy = http3_connection(extra)?.supports_extended_connect().await.unwrap_err();
+        let extra = http3_connection(extra)?;
+        let busy = request(&extra, "init.device.dhttp.net", Method::GET, "/", b"").await.unwrap_err();
+        let busy = busy.downcast::<h3x::Error>().unwrap();
         assert_eq!(busy.code, ErrorCode::ExcessiveLoad);
         let leaving = clients.pop().unwrap();
-        leaving.clone().goaway().await?;
         leaving.close(ErrorCode::NoError.into(), "test complete").await;
         let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
         assert_eq!(fetch(next, Method::GET, "/", b"").await?.0, StatusCode::OK);
@@ -113,7 +112,6 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(reader.head_ready().await.unwrap_err().code, ErrorCode::ExcessiveLoad);
         limited.close(ErrorCode::NoError.into(), "test complete").await;
         for client in clients {
-            client.goaway().await?;
             client.close(ErrorCode::NoError.into(), "test complete").await;
         }
 

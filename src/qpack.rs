@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use codec::instruction::{EncoderInstruction, WriteInstruction};
+use codec::instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction};
 use qbase::varint::VARINT_MAX;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -142,6 +142,11 @@ impl ArcQpack {
                 .await
                 .expect("QPACK retains the failure sender");
         }
+    }
+
+    pub(crate) fn on_settings(&self, settings: &frame::Settings) -> Result<()> {
+        let (peer, max_fields) = limits(settings);
+        self.configure(peer, max_fields)
     }
 
     pub(crate) fn configure(&self, peer: Settings, max_fields: u64) -> Result<()> {
@@ -280,35 +285,17 @@ impl ArcQpack {
         })
     }
 
-    pub(crate) async fn receive_encoder<R: tokio::io::AsyncRead + Unpin>(
-        &self,
-        recv: &mut R,
-    ) -> Result<()> {
-        let mut processed = 0;
-        loop {
-            let instruction = codec::instruction::be_encoder_instruction(recv).await?;
-            let wakes =
-                self.with_state(|state| state.decoder.on_encoder_instruction(instruction))?;
-            self.1.send_replace(());
-            for wake in wakes {
-                wake.wake();
-            }
-            processed += 1;
-            if processed == MAX_PENDING_INSTRUCTION {
-                processed = 0;
-                tokio::task::yield_now().await;
-            }
+    pub(crate) fn recv_encoder_instruction(&self, instruction: EncoderInstruction) -> Result<()> {
+        let wakes = self.with_state(|state| state.decoder.on_encoder_instruction(instruction))?;
+        self.1.send_replace(());
+        for wake in wakes {
+            wake.wake();
         }
+        Ok(())
     }
 
-    pub(crate) async fn receive_decoder<R: tokio::io::AsyncRead + Unpin>(
-        &self,
-        recv: &mut R,
-    ) -> Result<()> {
-        loop {
-            let instruction = codec::instruction::be_decoder_instruction(recv).await?;
-            self.with_state(|state| state.encoder.on_decoder_instruction(instruction))?;
-        }
+    pub(crate) fn recv_decoder_instruction(&self, instruction: DecoderInstruction) -> Result<()> {
+        self.with_state(|state| state.encoder.on_decoder_instruction(instruction))
     }
 
     pub(crate) async fn write_encoder<W: AsyncWrite + Unpin>(

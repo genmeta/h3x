@@ -83,6 +83,9 @@ where
         let uri = path
             .try_into()
             .map_err(|_| ErrorCode::MessageError.stream("invalid request URI"))?;
+        if let Some(error) = self.qpack.error() {
+            return Err(error);
+        }
         let (id, (writer, reader)) = self.client_streams.open_bi().await?;
         let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
@@ -125,10 +128,6 @@ where
                 Some(()) = handlers.next(), if !handlers.is_empty() => continue,
                 stream = self.server_streams.accept_bi() => stream?,
             };
-            {
-                let mut next = self.control.next_request.lock().unwrap();
-                *next = (*next).max(id.id() + 1);
-            }
             let request = Request::from_parts(
                 id,
                 http::Request::new(()).into_parts().0,
@@ -203,7 +202,6 @@ where
                 biased;
                 Ok(error) = from_write => error,
                 Ok(error) = stopped => error,
-                error = conn.rejected(id) => error,
                 result = reading => {
                     let registered = reads.remove_read(id).is_some();
                     if let Err(error) = result {
@@ -231,7 +229,6 @@ where
                 biased;
                 Ok(error) = from_read => error,
                 Ok(error) = cancelled => error,
-                error = conn.rejected(id) => error,
                 error = conn.qpack.failed() => error,
                 result = writing => {
                     writes.remove_write(id);
@@ -256,18 +253,5 @@ where
         } else if error.code != ErrorCode::NoError {
             let _ = other.send(error);
         }
-    }
-
-    // GOAWAY must also interrupt tasks waiting for the application, where
-    // stopping the underlying QUIC I/O cannot wake them.
-    async fn rejected(&self, id: StreamId) -> Error {
-        if id.role() != self.quic_conn.role() {
-            return std::future::pending().await;
-        }
-        let mut peer = self.control.peer_goaway.subscribe();
-        let _ = peer
-            .wait_for(|value| value.is_some_and(|first| id >= first))
-            .await;
-        ErrorCode::RequestRejected.stream("request rejected by peer GOAWAY")
     }
 }

@@ -22,28 +22,15 @@ async fn both_halves_keep_the_transport_stream_id_after_shutdown_and_stop() {
 }
 
 #[tokio::test]
-async fn peer_goaway_evicts_connection_and_preserves_incoming_streams() {
-    let pool = h3x::Pool::new(|_: u8, _callback| async {
-        Err::<h3x::H3Connection<support::Connection>, h3x::Error>(
-            ErrorCode::InternalError.connection("factory should not run"),
-        )
-    });
-    let callback = pool.on_unreusable(1);
-    let (removed, mut removal) = tokio::sync::watch::channel(false);
-    let (client, server) = support::connection_pair_with_callbacks(
-        |_| {},
-        move |connection| {
-            callback(connection);
-            removed.send_replace(true);
-        },
-    );
-    assert!(pool.insert(1, server.clone()).is_ok());
+async fn peer_goaway_rejects_new_requests_and_preserves_incoming_streams() {
+    let (client, server) = support::connection_pair();
+    let (_request, response) = server.post("/").await.unwrap();
     client.goaway().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(1), removal.wait_for(|removed| *removed))
+    let error = tokio::time::timeout(Duration::from_secs(1), response.head_ready())
         .await
         .unwrap()
-        .unwrap();
-    assert!(!pool.remove(&1));
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestRejected);
     assert_eq!(
         server.get("/").await.unwrap_err().code,
         ErrorCode::RequestRejected
@@ -91,6 +78,32 @@ async fn peer_goaway_interrupts_unsubmitted_messages() {
         tokio::task::yield_now().await;
         assert_eq!(
             Error::from_stream_io(request.write_all(b"late").await.unwrap_err()).code,
+            ErrorCode::RequestRejected
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn peer_goaway_interrupts_a_full_upload_window() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut request, response) = client.post("/").await.unwrap();
+        // Keep the peer's QUIC stream unread and outside HTTP/3 admission.
+        let _peer = server.quic_connection().accept_bi().await.unwrap();
+        let payload = vec![1; 256 * 1024];
+        let mut upload = std::pin::pin!(request.write_all(&payload));
+        assert!(futures::poll!(&mut upload).is_pending());
+        tokio::task::yield_now().await;
+        assert!(futures::poll!(&mut upload).is_pending());
+        server.goaway().await.unwrap();
+        assert_eq!(
+            Error::from_stream_io(upload.await.unwrap_err()).code,
+            ErrorCode::RequestRejected
+        );
+        assert_eq!(
+            response.head_ready().await.unwrap_err().code,
             ErrorCode::RequestRejected
         );
     })
@@ -240,43 +253,4 @@ async fn dropping_a_message_does_not_cancel_the_pair() {
     })
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn pools_can_reuse_different_connections_to_the_same_peer() {
-    let make_pool = || {
-        h3x::Pool::new(|_: u8, _callback| async {
-            Err::<h3x::H3Connection<support::Connection>, h3x::Error>(
-                ErrorCode::InternalError.connection("factory should not run"),
-            )
-        })
-    };
-    let a = make_pool();
-    let b = make_pool();
-    let (a_dialed, b_accepted) =
-        support::connection_pair_with_callbacks(a.on_unreusable(1), b.on_unreusable(1));
-    let (b_dialed, a_accepted) =
-        support::connection_pair_with_callbacks(b.on_unreusable(1), a.on_unreusable(1));
-    assert!(a.insert(1, a_dialed).is_ok());
-    assert!(a.insert(1, a_accepted.clone()).is_ok());
-    assert!(b.insert(1, b_dialed).is_ok());
-    assert!(b.insert(1, b_accepted.clone()).is_ok());
-
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let (mut a_writer, _a_reader) = a.get(&1).await.unwrap().post("/").await.unwrap();
-        let (mut b_writer, _b_reader) = b.get(&1).await.unwrap().post("/").await.unwrap();
-        a_writer.write_all(b"from a").await.unwrap();
-        b_writer.write_all(b"from b").await.unwrap();
-        let (mut b_reader, _b_response) = support::incoming(&b_accepted).await;
-        let (mut a_reader, _a_response) = support::incoming(&a_accepted).await;
-        let mut bytes = [0; 6];
-        b_reader.read_exact(&mut bytes).await.unwrap();
-        assert_eq!(&bytes, b"from a");
-        a_reader.read_exact(&mut bytes).await.unwrap();
-        assert_eq!(&bytes, b"from b");
-    })
-    .await
-    .unwrap();
-    assert_eq!(a.drain().len(), 2);
-    assert_eq!(b.drain().len(), 2);
 }

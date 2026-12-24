@@ -23,7 +23,7 @@ After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
 `H3Connection::new` inside a Tokio runtime. Its role comes from the QUIC handshake.
 
 ```rust,ignore
-let connection = h3x::H3Connection::new(native, h3x::Settings::default(), |_| {})?;
+let connection = h3x::H3Connection::new(native, h3x::Settings::default())?;
 ```
 
 The connection drives the control and QPACK streams in the background.
@@ -34,7 +34,7 @@ Custom transports implement `Clone` and provide readers and writers implementing
 `get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
 a path or a full URI. Use a full URI when the peer needs the scheme and authority.
 `options("*")` targets the whole server. Use `connect("example.org:443")` for
-CONNECT and `request(method, uri)` for custom methods. Each call awaits QUIC
+CONNECT and `execute(method, uri)` for custom methods. Each call awaits QUIC
 stream credit, then returns a `Request<Write>` and a `Response<Read>` with the
 same stream ID.
 
@@ -101,82 +101,13 @@ lock; reserved space handles synchronous resets, Drop, and GOAWAY cancellation.
 The existing QPACK change signal wakes both feedback writes and connection
 failure waiters. Encoder queue pressure continues to fall back to literal fields.
 
-`connection.goaway().await?` sets the incoming request boundary and flushes
-GOAWAY. Requests already accepted can finish and the same connection can still
+`connection.goaway()` sets the incoming request boundary immediately.
+Awaiting the future only queues GOAWAY. Closing the connection immediately
+afterward can prevent delivery. Accepted requests can finish and the connection can still
 initiate requests. Receiving GOAWAY stops new local requests and rejects active
-ones at or above the peer's boundary. Either GOAWAY removes the connection
-from pool reuse. Call `connection.close(code, reason)` to start closing QUIC.
+ones at or above the peer's boundary.
+Call `connection.close(code, reason)` to start closing QUIC.
 Await its future to observe the terminal transport error.
-
-## Connection Pool
-
-`Pool<K, T, E>` shares connections by a caller-defined key implementing
-`Clone + Eq + Hash + Send + Sync + 'static`. Equal keys must permit reuse of the
-same authenticated connection; keep credentials and connection configuration in
-the factory, and use a different key or `remove(&key)` when identity policy changes.
-Each key caches up to two established connections in one collection, regardless
-of whether they were accepted or dialed. Reuse follows insertion order, skipping
-unusable connections. A short synchronous lock protects each entry, which records
-at most one weak reference to an active shared factory call. No lock is held while
-connecting or waiting for that call.
-
-`H3Connection::new(transport, settings, on_unreusable)` installs a callback before
-starting its background driver. The connection calls it once when local or peer
-GOAWAY occurs, or when the driver terminates, including transport idle timeout
-and no-viable-path errors. It receives the connection and must not block or
-panic. Pass `|_| {}` when no callback is needed.
-
-`Pool::new(factory)` accepts an asynchronous `Fn(K, UnreusableCallback<T>)` returning
-`Result<H3Connection<T>, E>`. The factory must complete the QUIC handshake,
-authentication and ALPN `h3` verification before returning an initialized H3
-connection, and reclaim unreturned resources when cancelled. Do not return a
-connection already managed by another pool. Pass the supplied callback to
-`H3Connection::new` during construction; the pool uses weak references and
-connection identity to remove only the matching connection. A driver that exits
-before construction returns prevents that connection from entering the cache.
-
-For an inbound connection, pass `pool.on_unreusable(key.clone())` to
-`H3Connection::new`, then call `pool.insert(key, connection)` after handshake,
-authentication and ALPN verification. Insertion rejects unusable connections,
-duplicate instances and connections beyond the two-connection limit, returning
-them to their caller to manage. Accepted connections may enter while a factory
-is running and are immediately available to new `get` calls. The factory result
-joins the same collection if there is room; otherwise it is returned uncached to
-the original caller. Connections outside the cache still need a receive loop
-and caller-managed shutdown; rejection does not close a transport.
-
-- `get(&key).await` reuses a healthy connection or joins a single shared factory
-  call for the key. Waiters in the same flight share its result (success or
-  error) without looping to retry on failure. Different keys connect
-  independently. Cancelling the first or partial waiters leaves the shared
-  factory call running for remaining waiters; dropping the last waiter
-  synchronously drops the factory future and prunes any empty entry. A new
-  request after failure or cancellation starts a fresh factory call.
-  `get` returns `Result<H3Connection<T>, Arc<E>>`, where `E` implements
-  `From<h3x::Error> + Send + Sync + 'static` and defaults to `h3x::Error`.
-  A connection already unusable when construction returns is reported as an
-  error instead of being cached or returned, unless another cached connection
-  can be reused. `get` rechecks the result before returning it; a connection can
-  still fail after it has been returned.
-- `remove(&key)` removes the entry from reuse without sending GOAWAY or closing
-  the transport. Calls already holding the removed entry may still finish and
-  return its connection; they do not reinsert it or modify a replacement entry.
-  Old and replacement entries may therefore temporarily have concurrent builds.
-- Local/peer GOAWAY and connection termination automatically remove the matching
-  connection through the constructor callback. Applications drive `listen` for
-  peer requests. `get` also checks known failure and
-  GOAWAY state, but a connection can still fail after it has been returned.
-  Existing handles and admitted requests remain owned by the application.
-- The pool has no shutdown or draining state. Dropping it releases cached handles
-  without forcibly closing transports; applications manage connection shutdown.
-- `drain()` removes entries and returns all their cached connections. It does not
-  cancel pending construction or prevent concurrent insertion, and is not a
-  shutdown barrier.
-
-The factory controls connection timeouts. `get` returns factory errors when no
-healthy connection is available in its entry.
-After `pool.get(&key).await`, call a request method on the returned connection.
-The pool leaves retries to the caller.
 
 ## Standard HTTP message adapters
 
@@ -254,9 +185,9 @@ Extended CONNECT support is enabled and advertised automatically by both
 `Settings::default()` and `Settings::new(...)`; no opt-in is required.
 For CONNECT, drive `write_request` concurrently with response reception and use
 a streaming Body whose data producer can wait for the successful response.
-Before sending Extended CONNECT, check `connection.supports_extended_connect().await?`.
-It waits for validated peer SETTINGS and returns `false` when the peer omits
-or disables the setting. With the native API, use
+Ordinary requests can start before peer SETTINGS arrive. Only send Extended
+CONNECT when the peer has enabled it. h3x currently provides no application
+API to query the peer's setting. With the native API, use
 `connection.connect("https://example.com/chat").await?` and call
 `request.set_protocol("websocket")` before flushing the request headers.
 The peer can still reject a specific protocol.
