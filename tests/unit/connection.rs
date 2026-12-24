@@ -24,9 +24,7 @@ use tokio::{
 
 use crate::{
     Error, ErrorCode, H3Connection, Role, Settings, Transport, WriteRequest,
-    control::{Control, reject_push_stream},
-    frame,
-    stream::ArcH3Streams,
+    control::reject_push_stream, frame,
 };
 
 #[derive(Default)]
@@ -151,6 +149,8 @@ struct TestTransport {
     accept: Arc<Mutex<Option<BiStream>>>,
     closes: Arc<AtomicUsize>,
     uni_writer: Arc<Mutex<Option<Io>>>,
+    opened_uni: Arc<AtomicUsize>,
+    disconnect: Arc<tokio::sync::Notify>,
     uni_readers: Arc<Mutex<VecDeque<Io>>>,
     fail_accept: bool,
     open_ready: Option<Arc<tokio::sync::Notify>>,
@@ -163,6 +163,8 @@ impl TestTransport {
             accept: Arc::new(Mutex::new(accept)),
             closes: Arc::default(),
             uni_writer: Arc::new(Mutex::new(Some(Io::default()))),
+            opened_uni: Arc::default(),
+            disconnect: Arc::default(),
             uni_readers: Arc::default(),
             fail_accept: false,
             open_ready: None,
@@ -201,12 +203,13 @@ impl Transport for TestTransport {
             .ok_or_else(|| AppError::new(ErrorCode::InternalError.into(), "accept failed").into())
     }
     async fn open_uni(&self) -> Result<Option<(StreamId, Io)>, qtransport::Error> {
-        Ok(self
-            .uni_writer
-            .lock()
-            .unwrap()
-            .take()
-            .map(|io| (StreamId::new(self.role(), Dir::Uni, 0), io)))
+        let index = self.opened_uni.fetch_add(1, Ordering::SeqCst);
+        let id = StreamId::new(self.role(), Dir::Uni, index as u64);
+        // The two QPACK tasks are spawned before the control writer.
+        if index < 2 {
+            return Ok(Some((id, Io::default())));
+        }
+        Ok(self.uni_writer.lock().unwrap().take().map(|io| (id, io)))
     }
     async fn accept_uni(&self) -> Result<(StreamId, Io), qtransport::Error> {
         if self.fail_accept {
@@ -215,7 +218,8 @@ impl Transport for TestTransport {
         if let Some(reader) = self.uni_readers.lock().unwrap().pop_front() {
             return Ok((StreamId::new(!self.role(), Dir::Uni, 0), reader));
         }
-        std::future::pending().await
+        self.disconnect.notified().await;
+        Err(AppError::new(ErrorCode::NoError.into(), "finished").into())
     }
     fn close(
         &self,
@@ -232,21 +236,24 @@ impl Transport for TestTransport {
 }
 
 fn connection(transport: TestTransport) -> H3Connection<TestTransport> {
-    let qpack = crate::unit::qpack::qpack();
-    let client_streams = ArcH3Streams::new(transport.clone(), qpack.clone());
-    let control = Control::new(
-        transport.clone(),
+    H3Connection::new(transport, Settings::default()).unwrap()
+}
+
+fn observe_errors(
+    transport: TestTransport,
+) -> (
+    H3Connection<TestTransport>,
+    tokio::sync::mpsc::UnboundedReceiver<Error>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = H3Connection::with_callbacks(
+        transport,
         Settings::default(),
-        qpack.clone(),
-        client_streams.clone(),
-    );
-    H3Connection {
-        client_streams,
-        server_streams: ArcH3Streams::new(transport.clone(), qpack.clone()),
-        quic_conn: transport,
-        qpack,
-        control,
-    }
+        Arc::new(move |error| tx.send(error).unwrap()),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    (conn, rx)
 }
 
 #[tokio::test]
@@ -444,9 +451,10 @@ async fn unidirectional_stream_types_and_duplicates_fail_the_connection() {
             .lock()
             .unwrap()
             .push_back(Io::from(bytes));
-        let connection = connection(transport);
-        let error = timeout(Duration::from_secs(1), connection.qpack.failed())
+        let (_connection, mut errors) = observe_errors(transport);
+        let error = timeout(Duration::from_secs(1), errors.recv())
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(error.code, expected, "{bytes:?}");
     }
@@ -472,9 +480,10 @@ async fn unidirectional_stream_types_and_duplicates_fail_the_connection() {
                 ..Io::from(&[ty])
             },
         ]);
-        let connection = connection(transport);
-        let error = timeout(Duration::from_secs(1), connection.qpack.failed())
+        let (_connection, mut errors) = observe_errors(transport);
+        let error = timeout(Duration::from_secs(1), errors.recv())
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(error.code, ErrorCode::StreamCreationError);
         assert_eq!(
@@ -507,6 +516,156 @@ async fn dropping_close_future_still_closes_the_transport() {
     let connection = connection(TestTransport::new(None, None));
     drop(connection.close(ErrorCode::NoError.into(), "finished"));
     assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn concurrent_close_shares_the_first_result() {
+    let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
+    let conn = Arc::new(conn);
+    let tasks = (0..8)
+        .map(|i| {
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                futures::executor::block_on(
+                    conn.close(ErrorCode::NoError.into(), &format!("end {i}")),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut results = Vec::new();
+    for task in tasks {
+        results.push(task.join().unwrap());
+    }
+    assert_eq!(conn.quic_conn.closes.load(Ordering::SeqCst), 1);
+    assert!(results.iter().all(|error| error == &results[0]));
+    assert_eq!(errors.try_recv().unwrap(), results[0].clone().into());
+    assert!(errors.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
+    let transport = TestTransport::new(None, None);
+    transport.uni_readers.lock().unwrap().push_back(Io {
+        pending_read: true,
+        ..Io::from(&[0, 4, 0, 7, 1, 8])
+    });
+    let handle = Arc::new(std::sync::OnceLock::<
+        std::sync::Weak<H3Connection<TestTransport>>,
+    >::new());
+    let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let active = Arc::new(AtomicUsize::new(0));
+    let on_error = {
+        let handle = handle.clone();
+        let events = events.clone();
+        let active = active.clone();
+        Arc::new(move |error: Error| {
+            assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
+            let conn = handle.get().unwrap().upgrade().unwrap();
+            assert_eq!(conn.qpack.error(), Some(error.clone()));
+            assert_eq!(error, ErrorCode::NoError.connection("done"));
+            drop(conn.close(ErrorCode::InternalError.into(), "second"));
+            drop(conn.goaway());
+            events.send(None).unwrap();
+            active.fetch_sub(1, Ordering::SeqCst);
+        })
+    };
+    let on_goaway = {
+        let handle = handle.clone();
+        Arc::new(move |frame: crate::Goaway| {
+            assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
+            let conn = handle.get().unwrap().upgrade().unwrap();
+            let id = frame.id.inner();
+            events.send(Some(id)).unwrap();
+            drop(conn.goaway());
+            if id == 1 {
+                drop(conn.close(ErrorCode::NoError.into(), "done"));
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+        })
+    };
+    let conn = Arc::new(
+        H3Connection::with_callbacks(transport.clone(), Settings::default(), on_error, on_goaway)
+            .unwrap(),
+    );
+    handle.set(Arc::downgrade(&conn)).unwrap();
+    for expected in [Some(8), Some(1), None] {
+        assert_eq!(
+            timeout(Duration::from_secs(1), observed.recv())
+                .await
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert!(observed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn stream_rejection_is_local_but_failed_admission_terminates_the_connection() {
+    let transport = TestTransport::new(None, None);
+    let (conn, mut errors) = observe_errors(transport.clone());
+    conn.client_streams
+        .on_goaway(StreamId::new(Role::Client, Dir::Bi, 0))
+        .unwrap();
+    assert_eq!(
+        conn.get("/").await.err().unwrap().code,
+        ErrorCode::RequestRejected
+    );
+    assert!(errors.try_recv().is_err());
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
+
+    let error = conn.listen(|_, _| async { Ok(()) }).await.unwrap_err();
+    assert_eq!(errors.try_recv().unwrap(), error);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+
+    let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
+    let error = conn.get("/").await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::StreamCreationError);
+    assert_eq!(errors.try_recv().unwrap(), error);
+}
+
+#[tokio::test]
+async fn dropping_blocked_decode_reports_feedback_exhaustion() {
+    let transport = TestTransport::new(None, None);
+    let (conn, mut errors) = observe_errors(transport.clone());
+    // Fill feedback without yielding to the decoder writer.
+    let ids = (1..crate::qpack::decoder::MAX_PENDING_FEEDBACK)
+        .map(|i| i as u64 * 4)
+        .collect();
+    conn.qpack.cancel_decode(ids).unwrap();
+    let mut decode = Box::pin(
+        conn.qpack
+            .decode(0, bytes::Bytes::from_static(&[2, 0, 0x80])),
+    );
+    assert!(futures::poll!(&mut decode).is_pending());
+    drop(decode);
+    let error = errors.try_recv().unwrap();
+    assert_eq!(error.code, ErrorCode::ExcessiveLoad);
+    assert_eq!(conn.qpack.error(), Some(error));
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn malformed_response_headers_close_once_and_wake_unsubmitted_request() {
+    let transport = TestTransport::new(
+        Some((
+            StreamId::new(Role::Client, Dir::Bi, 0),
+            (Io::from(&[1, 1, 0xff]), Io::default()),
+        )),
+        None,
+    );
+    let (conn, mut errors) = observe_errors(transport.clone());
+    let (request, response) = conn.post("/").await.unwrap();
+    let error = timeout(Duration::from_secs(1), errors.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::QpackDecompressionFailed);
+    assert_eq!(response.head_ready().await.unwrap_err(), error);
+    assert_eq!(request.head_ready().await.unwrap_err(), error);
+    assert_eq!(conn.goaway().await.unwrap_err(), error);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
+    assert!(errors.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -544,6 +703,7 @@ async fn dropping_the_last_handle_keeps_the_critical_writer_until_termination() 
         wire: Some(writer),
         ..Io::default()
     }));
+    let disconnect = connection.quic_conn.disconnect.clone();
     let qpack = connection.qpack.clone();
     assert_eq!(wire.read_u8().await.unwrap(), 0);
     assert!(matches!(
@@ -554,7 +714,7 @@ async fn dropping_the_last_handle_keeps_the_critical_writer_until_termination() 
     tokio::task::yield_now().await;
     assert_eq!(qpack.error(), None);
     assert!(futures::poll!(Box::pin(wire.read_u8())).is_pending());
-    qpack.on_connection_error(ErrorCode::NoError.connection("finished"));
+    disconnect.notify_one();
     assert_eq!(
         wire.read_u8().await.unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
@@ -604,7 +764,7 @@ async fn terminal_error_reaches_goaway_waiting_for_queue_space() {
     let mut blocked = Box::pin(connection.goaway());
     assert!(futures::poll!(&mut blocked).is_pending());
     let expected = ErrorCode::InternalError.connection("transport failed");
-    connection.qpack.on_connection_error(expected.clone());
+    connection.on_connection_error(expected.clone());
     assert_eq!(blocked.await.unwrap_err(), expected);
     assert_eq!(connection.goaway().await.unwrap_err(), expected);
 }
@@ -614,12 +774,13 @@ async fn goaway_write_failure_fails_and_closes_the_connection() {
     for writes in [0, 1] {
         let transport =
             TestTransport::new(None, None).control_writer(Io::fail_after_writes(writes));
-        let connection = connection(transport.clone());
+        let (connection, mut errors) = observe_errors(transport.clone());
         if writes == 1 {
             connection.goaway().await.unwrap();
         }
-        let error = timeout(Duration::from_secs(1), connection.qpack.failed())
+        let error = timeout(Duration::from_secs(1), errors.recv())
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(connection.goaway().await.unwrap_err(), error);
         assert_eq!(error.code, ErrorCode::ClosedCriticalStream);
@@ -638,9 +799,10 @@ async fn control_stream_open_and_accept_failures_close_the_connection() {
         (exhausted, ErrorCode::StreamCreationError),
         (failed, ErrorCode::InternalError),
     ] {
-        let connection = connection(transport.clone());
-        let error = timeout(Duration::from_secs(1), connection.qpack.failed())
+        let (_connection, mut errors) = observe_errors(transport.clone());
+        let error = timeout(Duration::from_secs(1), errors.recv())
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(error.code, code);
         assert_eq!(transport.closes.load(Ordering::SeqCst), 1);

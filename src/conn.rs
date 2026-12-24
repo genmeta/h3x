@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use qbase::{
     role::{Client, Server},
     varint::VarInt,
 };
 
 use crate::{
-    ErrorCode, Result, Transport,
+    Error, ErrorCode, Goaway, Result, Transport,
     control::Control,
     frame,
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
@@ -20,6 +22,8 @@ pub struct H3Connection<T: Transport> {
     pub(crate) control: Control,
     pub(crate) client_streams: ArcH3Streams<T, Client>,
     pub(crate) server_streams: ArcH3Streams<T, Server>,
+    error_cb: Arc<dyn Fn(Error) + Send + Sync>,
+    goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
 }
 
 impl<T: Transport> H3Connection<T> {
@@ -28,7 +32,41 @@ impl<T: Transport> H3Connection<T> {
     where
         T: Clone,
     {
+        Self::with_callbacks(quic_conn, settings, Arc::new(|_| {}), Arc::new(|_| {}))
+    }
+
+    /// Install callbacks before starting any background tasks. The first
+    /// connection error or explicit close invokes `error_cb` once. Each new
+    /// local or peer admission boundary invokes `goaway_cb`, independently
+    /// of frame delivery. Callbacks run outside internal locks and should return promptly.
+    pub fn with_callbacks(
+        quic_conn: T,
+        settings: Settings,
+        error_cb: Arc<dyn Fn(Error) + Send + Sync>,
+        goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
+    ) -> Result<Self>
+    where
+        T: Clone,
+    {
         let qpack = ArcQpack::new(&settings)?;
+        let client_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
+        let server_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
+        let notify = error_cb;
+        let error_cb: Arc<dyn Fn(Error) + Send + Sync> = {
+            let client = client_streams.clone();
+            let server = server_streams.clone();
+            Arc::new(move |error| {
+                client.close(error.clone());
+                server.close(error.clone());
+                notify(error);
+            })
+        };
+        let on_error: Arc<dyn Fn(Error) + Send + Sync> = {
+            let quic_conn = quic_conn.clone();
+            let qpack = qpack.clone();
+            let error_cb = error_cb.clone();
+            Arc::new(move |error| Self::fail(&quic_conn, &qpack, &*error_cb, error))
+        };
         let (encoder_tx, encoder_rx) = tokio::sync::mpsc::channel(MAX_PENDING_INSTRUCTION);
         qpack.with_state(|state| {
             state.encoder.on_instruction(move |batch| {
@@ -39,27 +77,39 @@ impl<T: Transport> H3Connection<T> {
         tokio::spawn({
             let qpack = qpack.clone();
             let quic_conn = quic_conn.clone();
-            async move { qpack.sync_encoder_with(quic_conn, encoder_rx).await }
+            let on_error = on_error.clone();
+            async move {
+                if let Err(error) = qpack.sync_encoder_with(quic_conn, encoder_rx).await {
+                    on_error(error);
+                }
+            }
         });
         tokio::spawn({
             let qpack = qpack.clone();
             let quic_conn = quic_conn.clone();
-            async move { qpack.sync_decoder_with(quic_conn).await }
+            let on_error = on_error.clone();
+            async move {
+                if let Err(error) = qpack.sync_decoder_with(quic_conn).await {
+                    on_error(error);
+                }
+            }
         });
-
-        let client_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
         let control = Control::new(
             quic_conn.clone(),
             settings,
             qpack.clone(),
             client_streams.clone(),
+            on_error,
+            goaway_cb.clone(),
         );
         Ok(Self {
-            client_streams,
-            server_streams: ArcH3Streams::new(quic_conn.clone(), qpack.clone()),
             quic_conn,
             qpack,
             control,
+            client_streams,
+            server_streams,
+            error_cb,
+            goaway_cb,
         })
     }
 
@@ -72,16 +122,18 @@ impl<T: Transport> H3Connection<T> {
     /// once GOAWAY is queued. Closing immediately can prevent delivery.
     /// Existing and locally initiated requests can continue.
     pub fn goaway(&self) -> impl Future<Output = Result<()>> + Send + 'static {
-        let boundary = self.server_streams.goaway();
+        let boundary = self.server_streams.goaway(&*self.goaway_cb);
         let control = self.control.clone();
         let qpack = self.qpack.clone();
         async move {
             let id = boundary?;
-            tokio::select! {
-                biased;
-                error = qpack.failed() => Err(error),
-                result = control.goaway(id) => result.map_err(|error| qpack.error().unwrap_or(error)),
+            if let Some(error) = qpack.error() {
+                return Err(error);
             }
+            control
+                .goaway(id)
+                .await
+                .map_err(|error| qpack.error().unwrap_or(error))
         }
     }
 
@@ -92,14 +144,27 @@ impl<T: Transport> H3Connection<T> {
         code: VarInt,
         reason: &str,
     ) -> impl Future<Output = qtransport::Error> + Send + 'static {
-        let closing = self.quic_conn.close(code, reason);
         let error = ErrorCode::try_from(code.inner())
             .unwrap_or(ErrorCode::InternalError)
             .connection(reason);
-        let error = self.qpack.on_connection_error(error);
-        self.client_streams.close(error.clone());
-        self.server_streams.close(error);
+        let first = self.qpack.on_connection_error(error.clone());
+        let closing = self.quic_conn.close(code, reason);
+        if first {
+            (self.error_cb)(error);
+        }
         closing
+    }
+
+    fn fail(quic_conn: &T, qpack: &ArcQpack, notify: &dyn Fn(Error), error: Error) {
+        let error = error.connection();
+        if qpack.on_connection_error(error.clone()) {
+            drop(quic_conn.close(error.code.into(), &error.reason));
+            notify(error);
+        }
+    }
+
+    pub(crate) fn on_connection_error(&self, error: Error) {
+        Self::fail(&self.quic_conn, &self.qpack, &*self.error_cb, error);
     }
 }
 
@@ -111,6 +176,8 @@ impl<T: Transport + Clone> Clone for H3Connection<T> {
             control: self.control.clone(),
             client_streams: self.client_streams.clone(),
             server_streams: self.server_streams.clone(),
+            error_cb: self.error_cb.clone(),
+            goaway_cb: self.goaway_cb.clone(),
         }
     }
 }

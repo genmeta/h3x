@@ -77,14 +77,11 @@ pub(crate) struct Qpack {
 }
 
 #[derive(Clone)]
-pub(crate) struct ArcQpack(Arc<Mutex<Result<Qpack>>>, tokio::sync::watch::Sender<()>);
+pub(crate) struct ArcQpack(Arc<Mutex<Result<Qpack>>>);
 
 impl From<Qpack> for ArcQpack {
     fn from(qpack: Qpack) -> Self {
-        Self(
-            Arc::new(Mutex::new(Ok(qpack))),
-            tokio::sync::watch::channel(()).0,
-        )
+        Self(Arc::new(Mutex::new(Ok(qpack))))
     }
 }
 
@@ -100,14 +97,6 @@ impl ArcQpack {
     pub(crate) fn with_state<T>(&self, f: impl FnOnce(&mut Qpack) -> Result<T>) -> Result<T> {
         let mut shared = self.lock().unwrap();
         f(shared.as_mut().map_err(|error| error.clone())?)
-    }
-
-    fn with_scoped_state<T>(&self, f: impl FnOnce(&mut Qpack) -> Result<T>) -> Result<T> {
-        let mut shared = self.lock().unwrap();
-        match &mut *shared {
-            Ok(state) => f(state),
-            Err(error) => Err(error.clone().connection()),
-        }
     }
 
     pub(crate) fn error(&self) -> Option<Error> {
@@ -130,20 +119,6 @@ impl ArcQpack {
         .into())
     }
 
-    /// Observe the first failure, including failures before subscription.
-    pub(crate) async fn failed(&self) -> Error {
-        let mut failure = self.1.subscribe();
-        loop {
-            if let Some(error) = self.error() {
-                return error;
-            }
-            failure
-                .changed()
-                .await
-                .expect("QPACK retains the failure sender");
-        }
-    }
-
     pub(crate) fn on_settings(&self, settings: &frame::Settings) -> Result<()> {
         let (peer, max_fields) = limits(settings);
         self.configure(peer, max_fields)
@@ -158,85 +133,66 @@ impl ArcQpack {
     /// Error scope is selected by the caller from the context in which the
     /// error occurred; an HTTP/3 error code alone does not determine it.
     pub(crate) fn on_stream_error(&self, id: u64, error: Error) -> Error {
-        if let Err(cancel_error) = self.cancel_decode(vec![id]) {
-            return self.on_connection_error(cancel_error);
+        match self.cancel_decode(vec![id]) {
+            Ok(()) => error.stream(),
+            Err(cancel_error) => cancel_error,
         }
-        error.stream()
     }
 
-    /// Atomically fail both directions, preserving the first error.
-    pub(crate) fn on_connection_error(&self, error: Error) -> Error {
+    /// Only the first caller changes both directions to the terminal state.
+    pub(crate) fn on_connection_error(&self, error: Error) -> bool {
         let error = error.connection();
         let mut qpack = {
             let mut shared = self.lock().unwrap();
-            if let Err(error) = &*shared {
-                return error.clone();
+            if shared.is_err() {
+                return false;
             }
-            let Ok(qpack) = std::mem::replace(&mut *shared, Err(error.clone())) else {
+            let Ok(qpack) = std::mem::replace(&mut *shared, Err(error)) else {
                 unreachable!()
             };
             qpack
         };
         let wakes = qpack.decoder.take_waiters();
-        self.1.send_replace(());
         // Releasing callbacks closes the instruction queues. Wake outside the shared lock.
         drop(qpack);
         for wake in wakes {
             wake.wake();
         }
-        error
+        true
     }
 
     pub(crate) fn encode(&self, id: u64, fields: Vec<Field>) -> Result<Bytes> {
-        let result = self.with_scoped_state(|state| state.encoder.encode(id, fields));
-        result.map_err(|error| {
-            if error.is_connection() {
-                self.on_connection_error(error)
-            } else {
-                error
-            }
-        })
+        self.with_state(|state| state.encoder.encode(id, fields))
     }
 
     pub(crate) async fn decode(&self, id: u64, payload: Bytes) -> Result<Vec<Field>> {
-        self.decode_fields(id, payload).await.map_err(|error| {
-            if error.is_connection() {
-                self.on_connection_error(error)
-            } else {
-                error
-            }
-        })
-    }
-
-    async fn decode_fields(&self, id: u64, payload: Bytes) -> Result<Vec<Field>> {
-        let (offset, prefix) =
-            self.with_scoped_state(|state| state.decoder.begin_decode(id, &payload))?;
-        let _decoding = StreamDecoder {
+        let (offset, prefix) = self.with_state(|state| state.decoder.begin_decode(id, &payload))?;
+        let mut decoding = StreamDecoder {
             qpack: self,
             stream_id: id,
+            pending: true,
         };
-        poll_fn(|cx| {
-            let mut shared = self.lock().unwrap();
-            let result = match &mut *shared {
-                Ok(state) => {
+        let result = poll_fn(|cx| {
+            let (result, wake) = self.with_state(|state| {
+                let result =
                     state
                         .decoder
-                        .poll_registered_decode(id, prefix, &payload[offset..], cx)
-                }
-                Err(error) => Poll::Ready(Err(error.clone().connection())),
-            };
-            drop(shared);
-            if matches!(result, Poll::Ready(Ok(_))) {
-                self.1.send_replace(());
+                        .poll_registered_decode(id, prefix, &payload[offset..], cx);
+                Ok((result, state.decoder.take_feedback_waker()))
+            })?;
+            if let Some(wake) = wake {
+                wake.wake();
             }
             result
         })
-        .await
+        .await;
+        // A completed poll has already removed its registration.
+        decoding.pending = false;
+        result
     }
 
     pub(crate) fn cancel_decode(&self, ids: Vec<u64>) -> Result<()> {
         let wakes = self.with_state(|state| state.decoder.cancel(ids))?;
-        self.1.send_replace(());
         for wake in wakes {
             wake.wake();
         }
@@ -250,44 +206,21 @@ impl ArcQpack {
         quic_conn: T,
         instructions: encoder::Instructions,
     ) -> Result<()> {
-        tokio::select! {
-            biased;
-            error = self.failed() => Err(error),
-            result = async {
-                let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
-                    ErrorCode::StreamCreationError.connection("unable to create the required stream")
-                })?;
-                self.write_encoder(instructions, &mut send).await
-            } => result,
-        }
-        .map_err(|error| {
-            let error = self.on_connection_error(error);
-            drop(quic_conn.close(error.code.into(), &error.reason));
-            error
-        })
+        let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
+            ErrorCode::StreamCreationError.connection("unable to create the required stream")
+        })?;
+        self.write_encoder(instructions, &mut send).await
     }
 
     pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, quic_conn: T) -> Result<()> {
-        tokio::select! {
-            biased;
-            error = self.failed() => Err(error),
-            result = async {
-                let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
-                    ErrorCode::StreamCreationError.connection("unable to create the required stream")
-                })?;
-                self.write_decoder(&mut send).await
-            } => result,
-        }
-        .map_err(|error| {
-            let error = self.on_connection_error(error);
-            drop(quic_conn.close(error.code.into(), &error.reason));
-            error
-        })
+        let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
+            ErrorCode::StreamCreationError.connection("unable to create the required stream")
+        })?;
+        self.write_decoder(&mut send).await
     }
 
     pub(crate) fn recv_encoder_instruction(&self, instruction: EncoderInstruction) -> Result<()> {
         let wakes = self.with_state(|state| state.decoder.on_encoder_instruction(instruction))?;
-        self.1.send_replace(());
         for wake in wakes {
             wake.wake();
         }
@@ -369,19 +302,13 @@ impl ArcQpack {
             .write_all(&[StreamType::QpackDecoder as u8])
             .await
             .map_err(|error| crate::Error::from_io(error, ErrorCode::ClosedCriticalStream))?;
-        // Reuse the existing QPACK change/failure signal. Subscribe before inspecting
-        // state, so production between the check and changed() cannot be missed.
-        let mut changed = self.1.subscribe();
         let mut buf = Vec::new();
         loop {
-            let (batch, wakes) = self.with_state(|state| Ok(state.decoder.take_feedback()))?;
-            if batch.is_empty() {
-                changed
-                    .changed()
-                    .await
-                    .map_err(|_| self.critical_stream_error())?;
-                continue;
-            }
+            let (batch, wakes) = poll_fn(|cx| match &mut *self.lock().unwrap() {
+                Ok(state) => state.decoder.poll_feedback(cx).map(Ok),
+                Err(error) => Poll::Ready(Err(error.clone())),
+            })
+            .await?;
             // The writer owns this bounded batch. Space is available for the next
             // bounded batch even when transport I/O is blocked; no detached sends.
             for wake in wakes {
@@ -404,10 +331,14 @@ impl ArcQpack {
 struct StreamDecoder<'a> {
     qpack: &'a ArcQpack,
     stream_id: u64,
+    pending: bool,
 }
 
 impl Drop for StreamDecoder<'_> {
     fn drop(&mut self) {
+        if !self.pending {
+            return;
+        }
         let result = {
             let mut shared = self.qpack.lock().unwrap();
             let Ok(qpack) = &mut *shared else {
@@ -417,7 +348,6 @@ impl Drop for StreamDecoder<'_> {
         };
         match result {
             Ok(wakes) => {
-                self.qpack.1.send_replace(());
                 for wake in wakes {
                     wake.wake();
                 }
