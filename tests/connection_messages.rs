@@ -18,15 +18,16 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             server
                 .listen(|mut request, mut response| async move {
                     assert_eq!(request.stream_id(), response.stream_id());
-                    if request.method() == Method::OPTIONS {
-                        assert_eq!(request.path(), "*");
+                    let method = request.method()?;
+                    if method == Method::OPTIONS {
+                        assert_eq!(request.path()?, "*");
                     } else {
-                        assert_eq!(request.path(), "/item?q=1");
+                        assert_eq!(request.path()?, "/item?q=1");
                     }
-                    assert_eq!(request.headers()[header::ACCEPT], "text/plain");
+                    assert_eq!(request.headers()?[header::ACCEPT], "text/plain");
                     let mut data = Vec::new();
                     request.read_to_end(&mut data).await?;
-                    if matches!(request.method(), Method::POST | Method::QUERY) {
+                    if matches!(method, Method::POST | Method::QUERY) {
                         assert_eq!(data, vec![42; 150_000]);
                     } else {
                         assert!(data.is_empty());
@@ -34,7 +35,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
                     response.set_status(StatusCode::CREATED);
                     response.set_header(
                         header::ALLOW,
-                        HeaderValue::from_str(request.method().as_str()).unwrap(),
+                        HeaderValue::from_str(method.as_str()).unwrap(),
                     );
                     response.write_all(b"ok").await?;
                     response.shutdown().await?;
@@ -70,7 +71,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
                 _ => unreachable!(),
             }
             .unwrap();
-            assert_eq!(req.method(), method);
+            assert_eq!(req.method().unwrap(), method);
             assert_eq!(
                 req.stream_id(),
                 StreamId::new(Role::Client, qbase::sid::Dir::Bi, i as u64)
@@ -82,8 +83,8 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             }
             req.shutdown().await.unwrap();
             resp.head_ready().await.unwrap();
-            assert_eq!(resp.status(), StatusCode::CREATED);
-            assert_eq!(resp.headers()[header::ALLOW], method.as_str());
+            assert_eq!(resp.status().unwrap(), StatusCode::CREATED);
+            assert_eq!(resp.headers().unwrap()[header::ALLOW], method.as_str());
             let mut data = Vec::new();
             resp.read_to_end(&mut data).await.unwrap();
             assert_eq!(
@@ -102,19 +103,100 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
 }
 
 #[tokio::test]
+async fn head_getters_return_the_original_error_after_cancellation() {
+    use h3x::{CancelStream, StopSending};
+
+    let (client, _server) = support::connection_pair();
+    let (mut request, mut response) = client.post("/item").await.unwrap();
+    request.cancel(H3ErrorCode::RequestCancelled.into());
+    response.stop(H3ErrorCode::RequestRejected.into());
+
+    let error = request.head_ready().await.unwrap_err();
+    assert_eq!(request.method().unwrap_err(), error);
+    assert_eq!(request.uri().unwrap_err(), error);
+    assert_eq!(request.protocol().unwrap_err(), error);
+    assert_eq!(request.authority().unwrap_err(), error);
+    assert_eq!(request.path().unwrap_err(), error);
+    assert_eq!(request.scheme().unwrap_err(), error);
+    assert_eq!(request.headers().unwrap_err(), error);
+
+    let error = response.head_ready().await.unwrap_err();
+    assert_eq!(response.status().unwrap_err(), error);
+    assert_eq!(response.headers().unwrap_err(), error);
+}
+
+#[tokio::test]
+async fn response_body_uses_the_submitted_request_method() {
+    let (client, server) = support::connection_pair();
+    let (mut request, mut response) = client.head("/item").await.unwrap();
+    request.set_method(Method::GET);
+    request.shutdown().await.unwrap();
+    let (incoming, mut reply) = support::incoming(&server).await;
+    assert_eq!(incoming.method().unwrap(), Method::GET);
+    reply.write_all(b"ok").await.unwrap();
+    reply.shutdown().await.unwrap();
+    let mut body = Vec::new();
+    response.read_to_end(&mut body).await.unwrap();
+    assert_eq!(body, b"ok");
+}
+
+#[tokio::test]
+async fn submitted_heads_ignore_changes_from_clones_but_allow_trailers() {
+    let (client, server) = support::connection_pair();
+    let (mut request, mut response) = client.post("/item").await.unwrap();
+    request.set_header(header::ACCEPT, HeaderValue::from_static("text/plain"));
+    request.flush().await.unwrap();
+    request
+        .clone()
+        .set_method(Method::GET)
+        .set_uri("/other".parse().unwrap())
+        .set_protocol("websocket")
+        .set_header(header::ACCEPT, HeaderValue::from_static("text/html"))
+        .append_header(header::ACCEPT, HeaderValue::from_static("*/*"))
+        .set_trailer(header::ETAG, HeaderValue::from_static("done"));
+    assert_eq!(request.method().unwrap(), Method::POST);
+    assert_eq!(request.path().unwrap(), "/item");
+    assert_eq!(request.protocol().unwrap(), None);
+    request.shutdown().await.unwrap();
+
+    let (mut incoming, mut reply) = support::incoming(&server).await;
+    assert_eq!(incoming.headers().unwrap()[header::ACCEPT], "text/plain");
+    assert_eq!(incoming.headers().unwrap().len(), 1);
+    incoming.read_to_end(&mut Vec::new()).await.unwrap();
+    assert_eq!(incoming.trailers()[header::ETAG], "done");
+    reply.set_status(StatusCode::CREATED);
+    reply.write_all(b"ok").await.unwrap();
+    reply
+        .clone()
+        .set_status(StatusCode::NO_CONTENT)
+        .set_header(header::ALLOW, HeaderValue::from_static("GET"))
+        .append_header(header::ALLOW, HeaderValue::from_static("POST"))
+        .set_trailer(header::ETAG, HeaderValue::from_static("sent"));
+    assert_eq!(reply.status().unwrap(), StatusCode::CREATED);
+    assert!(reply.headers().unwrap().is_empty());
+    reply.shutdown().await.unwrap();
+    response.head_ready().await.unwrap();
+    assert_eq!(response.status().unwrap(), StatusCode::CREATED);
+    let mut body = Vec::new();
+    response.read_to_end(&mut body).await.unwrap();
+    assert_eq!(body, b"ok");
+    assert_eq!(response.trailers()[header::ETAG], "sent");
+}
+
+#[tokio::test]
 async fn connect_preserves_authority_and_allows_writes_after_acceptance() {
     timeout(Duration::from_secs(2), async {
         let (client, server) = support::connection_pair();
         let (mut request, mut response) = client.connect("example.org:443").await.unwrap();
         request.flush().await.unwrap();
         let (mut incoming, mut reply) = support::incoming(&server).await;
-        assert_eq!(incoming.method(), Method::CONNECT);
-        assert_eq!(incoming.authority(), "example.org:443");
-        assert!(incoming.scheme().is_empty());
-        assert!(incoming.path().is_empty());
+        assert_eq!(incoming.method().unwrap(), Method::CONNECT);
+        assert_eq!(incoming.authority().unwrap(), "example.org:443");
+        assert!(incoming.scheme().unwrap().is_empty());
+        assert!(incoming.path().unwrap().is_empty());
         reply.flush().await.unwrap();
         response.head_ready().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status().unwrap(), StatusCode::OK);
 
         request.write_all(b"ping").await.unwrap();
         request.shutdown().await.unwrap();
@@ -135,7 +217,7 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
         let listening = tokio::spawn(async move {
             server
                 .listen(|req, mut resp| async move {
-                    if req.path() == "/slow" {
+                    if req.path()? == "/slow" {
                         std::future::pending::<()>().await;
                     }
                     resp.set_status(StatusCode::NO_CONTENT);
@@ -152,10 +234,10 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
         let (mut slow, _response) = client.get("/slow").await.unwrap();
         slow.shutdown().await.unwrap();
         let (mut fast, response) = client.get("https://example.org/fast").await.unwrap();
-        assert_eq!(fast.authority(), "example.org");
+        assert_eq!(fast.authority().unwrap(), "example.org");
         fast.shutdown().await.unwrap();
         response.head_ready().await.unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.status().unwrap(), StatusCode::NO_CONTENT);
         listening.abort();
     })
     .await
@@ -171,7 +253,7 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
         let listening = tokio::spawn(async move {
             server
                 .listen(|req, mut resp| async move {
-                    match req.path().as_str() {
+                    match req.path()?.as_str() {
                         "/fail" => Err(H3ErrorCode::RequestRejected.stream("rejected by handler")),
                         "/ok" => {
                             resp.set_status(StatusCode::ACCEPTED);
@@ -201,7 +283,7 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
         let (mut request, response) = client.get("/ok").await.unwrap();
         request.shutdown().await.unwrap();
         response.head_ready().await.unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.status().unwrap(), StatusCode::ACCEPTED);
         listening.abort();
     })
     .await

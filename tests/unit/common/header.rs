@@ -18,7 +18,7 @@ fn submit_wakes_only_the_latest_waiter_once() {
 
     let first = Arc::new(Count::default());
     let second = Arc::new(Count::default());
-    let ready = crate::ArcHeadReady::default();
+    let ready = crate::ArcHead::new(());
     let mut waiting = std::pin::pin!(ready.clone());
     for counter in [&first, &second] {
         let waker = Waker::from(counter.clone());
@@ -42,16 +42,21 @@ fn submit_wakes_only_the_latest_waiter_once() {
 }
 
 #[tokio::test]
-async fn header_outcome_is_stable_after_first_publication() {
-    let ready = crate::ArcHeadReady::default();
+async fn header_outcome_is_stable_after_submission_or_error() {
+    let ready = crate::ArcHead::new(());
     let error = crate::H3ErrorCode::RequestCancelled.stream("cancelled");
     ready.error(error.clone());
     ready.submit();
     assert_eq!(ready.await, Err(error.clone()));
 
-    let sent = crate::ArcHeadReady::default();
+    let sent = crate::ArcHead::new("initial");
+    sent.map_inplace(|parts| *parts = "submitted");
+    let mut waiting = sent.clone();
+    assert!(futures::poll!(&mut waiting).is_pending());
     sent.submit();
-    sent.clone().await.unwrap();
+    waiting.await.unwrap();
     sent.error(error);
+    sent.map_inplace(|parts| *parts = "late");
+    assert_eq!(sent.map(|parts| *parts).unwrap(), "submitted");
     sent.await.unwrap();
 }

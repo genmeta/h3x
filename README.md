@@ -86,8 +86,10 @@ response.read_to_end(&mut bytes).await?;
 
 Submit outgoing headers with the first nonempty write, flush or shutdown.
 Flush can start an upload before body bytes are available. Shutdown signals EOF.
-Wait for `head_ready().await?` before inspecting an incoming response. A header
-failure wakes that waiter with the error. Later errors are reported by body I/O.
+Wait for `head_ready().await?` before inspecting an incoming response. Header
+getters such as `method()`, `status()` and `headers()` return the same error as
+the waiter if submission fails. Once submitted, headers are frozen. Later
+changes emit a warning and are ignored. Body I/O reports subsequent errors.
 
 Clone either handle to move it into a task or keep a way to cancel an operation.
 Clones share the same headers and body. Only one read, one write and one
@@ -112,7 +114,7 @@ use tokio::io::AsyncWriteExt;
 connection.listen(|mut request, mut response| async move {
     // This handler needs only the request headers.
     request.stop(H3ErrorCode::NoError.into());
-    if request.path() == "/health" {
+    if request.path()? == "/health" {
         response.set_status(http::StatusCode::NO_CONTENT);
     } else {
         response.set_status(http::StatusCode::NOT_FOUND);

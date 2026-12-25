@@ -49,6 +49,30 @@ async fn content_length_request_and_response() {
 }
 
 #[tokio::test]
+async fn adapters_keep_submitted_heads_when_sending_bodies() {
+    let (client, server) = connection_pair();
+    let (mut ws, rs) = client.post("/echo").await.unwrap();
+    ws.flush().await.unwrap();
+    let request = http::Request::get("/other").body(full(b"hello")).unwrap();
+    ws.write_request(request).await.unwrap();
+    let (peer_rs, mut peer_ws) = support::incoming(&server).await;
+    let request = peer_rs.read_request().await.unwrap();
+    assert_eq!(request.method(), Method::POST);
+    assert_eq!(request.uri().path(), "/echo");
+    assert_eq!(collect(request.into_body()).await, "hello");
+
+    peer_ws.flush().await.unwrap();
+    let response = http::Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .body(full(b"world"))
+        .unwrap();
+    peer_ws.write_response(response, Method::POST).await.unwrap();
+    let response = rs.read_response(Method::POST).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(collect(response.into_body()).await, "world");
+}
+
+#[tokio::test]
 async fn completed_request_write_keeps_response_read_open() {
     let (client, server) = connection_pair();
     let (ws, rs) = client.post("/").await.unwrap();

@@ -5,16 +5,15 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{self, ArcHead, ArcHeadReady},
+    head::{self, ArcHead},
     trailers::Trailers,
 };
-use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, H3Error, H3ErrorCode, Result, qpack::Field};
 
 #[derive(Debug)]
 pub struct Response<IO> {
     stream_id: StreamId,
     pub(crate) head: ArcHead<http::response::Parts>,
-    pub(super) head_ready: ArcHeadReady,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -37,7 +36,6 @@ impl<IO> Response<IO> {
         Self {
             stream_id,
             head: ArcHead::new(head),
-            head_ready: ArcHeadReady::default(),
             body,
             trailers,
             _io: PhantomData,
@@ -45,33 +43,34 @@ impl<IO> Response<IO> {
     }
 
     /// Wait for this response's head to be submitted.
-    pub fn head_ready(&self) -> ArcHeadReady {
-        self.head_ready.clone()
+    pub fn head_ready(&self) -> ArcHead<http::response::Parts> {
+        self.head.clone()
     }
 
     /// Split this response into its metadata and shared streaming body.
-    pub fn into_parts(self) -> (http::response::Parts, ArcWndBuf) {
-        let mut head = self.head.into_inner();
+    pub fn into_parts(self) -> Result<(http::response::Parts, ArcWndBuf)> {
+        let mut head = self.head.into_inner()?;
         head.extensions.insert(self.trailers);
-        (head, self.body)
+        Ok((head, self.body))
     }
 
-    pub fn status(&self) -> StatusCode {
-        self.head.lock().status
+    pub fn status(&self) -> Result<StatusCode> {
+        self.head.map(|head| head.status)
     }
 
-    pub fn headers(&self) -> HeaderMap {
-        self.head.lock().headers.clone()
+    pub fn headers(&self) -> Result<HeaderMap> {
+        self.head.map(|head| head.headers.clone())
     }
 
     /// Convert response metadata to QPACK fields.
-    pub(crate) fn status_and_fields(&self) -> (StatusCode, Vec<Field>) {
-        let head = self.head.lock();
-        let fields = head::fields(
-            [(b":status".as_slice(), Some(head.status.as_str()))],
-            &head.headers,
-        );
-        (head.status, fields)
+    pub(crate) fn status_and_fields(&self) -> Result<(StatusCode, Vec<Field>)> {
+        self.head.map(|head| {
+            let fields = head::fields(
+                [(b":status".as_slice(), Some(head.status.as_str()))],
+                &head.headers,
+            );
+            (head.status, fields)
+        })
     }
 
     /// Borrow the body window while holding the message handle.
@@ -91,7 +90,6 @@ impl<IO> Response<IO> {
         Self {
             stream_id: self.stream_id,
             head: self.head.clone(),
-            head_ready: self.head_ready.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
             _io: PhantomData,
@@ -107,17 +105,21 @@ impl Response<Write> {
     }
 
     pub fn set_status(&self, status: StatusCode) -> &Self {
-        self.head.lock().status = status;
+        self.head.map_inplace(|head| head.status = status);
         self
     }
 
     pub fn set_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
-        self.head.lock().headers.insert(name, value);
+        self.head.map_inplace(|head| {
+            head.headers.insert(name, value);
+        });
         self
     }
 
     pub fn append_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
-        self.head.lock().headers.append(name, value);
+        self.head.map_inplace(|head| {
+            head.headers.append(name, value);
+        });
         self
     }
 
@@ -184,9 +186,11 @@ impl Response<Read> {
     }
 }
 
-impl<IO> From<Response<IO>> for http::Response<ArcWndBuf> {
-    fn from(response: Response<IO>) -> Self {
-        let (head, body) = response.into_parts();
-        Self::from_parts(head, body)
+impl<IO> TryFrom<Response<IO>> for http::Response<ArcWndBuf> {
+    type Error = H3Error;
+
+    fn try_from(response: Response<IO>) -> Result<Self> {
+        let (head, body) = response.into_parts()?;
+        Ok(Self::from_parts(head, body))
     }
 }

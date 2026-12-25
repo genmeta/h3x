@@ -5,16 +5,15 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{self, ArcHead, ArcHeadReady},
+    head::{self, ArcHead},
     trailers::Trailers,
 };
-use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
+use crate::{ArcWndBuf, H3Error, H3ErrorCode, Result, qpack::Field};
 
 #[derive(Debug)]
 pub struct Request<IO> {
     stream_id: StreamId,
     pub(crate) head: ArcHead<http::request::Parts>,
-    pub(super) head_ready: ArcHeadReady,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -37,7 +36,6 @@ impl<IO> Request<IO> {
         Self {
             stream_id,
             head: ArcHead::new(head),
-            head_ready: ArcHeadReady::default(),
             body,
             trailers,
             _io: PhantomData,
@@ -45,77 +43,78 @@ impl<IO> Request<IO> {
     }
 
     /// Wait for this request's head to be submitted.
-    pub fn head_ready(&self) -> ArcHeadReady {
-        self.head_ready.clone()
+    pub fn head_ready(&self) -> ArcHead<http::request::Parts> {
+        self.head.clone()
     }
 
     /// Split this request into its metadata and shared streaming body.
-    pub fn into_parts(self) -> (http::request::Parts, ArcWndBuf) {
-        let mut head = self.head.into_inner();
+    pub fn into_parts(self) -> Result<(http::request::Parts, ArcWndBuf)> {
+        let mut head = self.head.into_inner()?;
         head.extensions.insert(self.trailers);
-        (head, self.body)
+        Ok((head, self.body))
     }
 
-    pub fn method(&self) -> Method {
-        self.head.lock().method.clone()
+    pub fn method(&self) -> Result<Method> {
+        self.head.map(|head| head.method.clone())
     }
 
-    pub fn uri(&self) -> Uri {
-        self.head.lock().uri.clone()
+    pub fn uri(&self) -> Result<Uri> {
+        self.head.map(|head| head.uri.clone())
     }
 
-    pub fn protocol(&self) -> Option<Arc<str>> {
-        self.head.lock().extensions.get::<Arc<str>>().cloned()
+    pub fn protocol(&self) -> Result<Option<Arc<str>>> {
+        self.head.map(|head| head.extensions.get::<Arc<str>>().cloned())
     }
 
-    pub fn authority(&self) -> String {
-        self.head
-            .lock()
-            .uri
-            .authority()
-            .map_or("", http::uri::Authority::as_str)
-            .to_owned()
+    pub fn authority(&self) -> Result<String> {
+        self.head.map(|head| {
+            head.uri
+                .authority()
+                .map_or("", http::uri::Authority::as_str)
+                .to_owned()
+        })
     }
 
-    pub fn path(&self) -> String {
-        self.head
-            .lock()
-            .uri
-            .path_and_query()
-            .map_or("", http::uri::PathAndQuery::as_str)
-            .to_owned()
+    pub fn path(&self) -> Result<String> {
+        self.head.map(|head| {
+            head.uri
+                .path_and_query()
+                .map_or("", http::uri::PathAndQuery::as_str)
+                .to_owned()
+        })
     }
 
-    pub fn scheme(&self) -> String {
-        self.head.lock().uri.scheme_str().unwrap_or("").to_owned()
+    pub fn scheme(&self) -> Result<String> {
+        self.head.map(|head| head.uri.scheme_str().unwrap_or("").to_owned())
     }
 
-    pub fn headers(&self) -> HeaderMap {
-        self.head.lock().headers.clone()
+    pub fn headers(&self) -> Result<HeaderMap> {
+        self.head.map(|head| head.headers.clone())
     }
 
     /// Read pseudo-headers and regular fields under the same lock.
-    pub(crate) fn method_and_fields(&self) -> (Method, Vec<Field>) {
-        let head = self.head.lock();
-        let pseudo: [(&[u8], Option<&str>); 5] = [
-            (b":method", Some(head.method.as_str())),
-            (b":scheme", head.uri.scheme_str()),
-            (
-                b":authority",
-                head.uri.authority().map(http::uri::Authority::as_str),
-            ),
-            (
-                b":path",
-                head.uri
-                    .path_and_query()
-                    .map(http::uri::PathAndQuery::as_str),
-            ),
-            (
-                b":protocol",
-                head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
-            ),
-        ];
-        (head.method.clone(), head::fields(pseudo, &head.headers))
+    pub(crate) fn method_and_fields(&self) -> Result<(Method, Vec<Field>)> {
+        self.head.map(|head| {
+            let pseudo: [(&[u8], Option<&str>); 5] = [
+                (b":method", Some(head.method.as_str())),
+                (b":scheme", head.uri.scheme_str()),
+                (
+                    b":authority",
+                    head.uri.authority().map(http::uri::Authority::as_str),
+                ),
+                (
+                    b":path",
+                    head.uri
+                        .path_and_query()
+                        .map(http::uri::PathAndQuery::as_str),
+                ),
+                (
+                    b":protocol",
+                    head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
+                ),
+            ];
+            (head.method.clone(), head::fields(pseudo, &head.headers))
+        })
     }
 
     /// Borrow the body window while holding the message handle.
@@ -135,7 +134,6 @@ impl<IO> Request<IO> {
         Self {
             stream_id: self.stream_id,
             head: self.head.clone(),
-            head_ready: self.head_ready.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
             _io: PhantomData,
@@ -176,10 +174,10 @@ impl Request<Write> {
     }
 
     fn head_then(&self, update: impl FnOnce(&mut http::request::Parts)) -> &Self {
-        let mut head = self.head.lock();
-        update(&mut head);
-        Self::normalize_websocket_scheme(&mut head);
-        drop(head);
+        self.head.map_inplace(|head| {
+            update(head);
+            Self::normalize_websocket_scheme(head);
+        });
         self
     }
 
@@ -198,12 +196,16 @@ impl Request<Write> {
     }
 
     pub fn set_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
-        self.head.lock().headers.insert(name, value);
+        self.head.map_inplace(|head| {
+            head.headers.insert(name, value);
+        });
         self
     }
 
     pub fn append_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
-        self.head.lock().headers.append(name, value);
+        self.head.map_inplace(|head| {
+            head.headers.append(name, value);
+        });
         self
     }
 
@@ -318,9 +320,11 @@ impl Request<Read> {
     }
 }
 
-impl<IO> From<Request<IO>> for http::Request<ArcWndBuf> {
-    fn from(request: Request<IO>) -> Self {
-        let (head, body) = request.into_parts();
-        Self::from_parts(head, body)
+impl<IO> TryFrom<Request<IO>> for http::Request<ArcWndBuf> {
+    type Error = H3Error;
+
+    fn try_from(request: Request<IO>) -> Result<Self> {
+        let (head, body) = request.into_parts()?;
+        Ok(Self::from_parts(head, body))
     }
 }

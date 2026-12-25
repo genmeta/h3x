@@ -4,7 +4,7 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
 use crate::{
-    ArcHeadReady, ArcRequest, ArcResponse, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read,
+    ArcHead, ArcRequest, ArcResponse, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read,
     Result, Transport, Write,
     core::{request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
@@ -107,7 +107,7 @@ where
             .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         let (id, (writer, reader)) = self.client_streams.open_bi().await?;
         let mut message = http::Request::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES));
-        *message.method_mut() = method.clone();
+        *message.method_mut() = method;
         *message.uri_mut() = uri;
         let request = Request::from_http(id, message);
         let response = Response::from_parts(
@@ -117,7 +117,7 @@ where
         );
         let reading = reader
             .clone()
-            .read_response(response.clone(), method, self.qpack.clone());
+            .read_response(response.clone(), request.head.clone(), self.qpack.clone());
         let writing = writer.write_request(request.clone(), self.qpack.clone());
         self.start_tasks(
             &self.client_streams,
@@ -156,18 +156,7 @@ where
             let reading = reader
                 .clone()
                 .read_request(request.clone(), self.qpack.clone());
-            let writing = {
-                let head = request.head.clone();
-                let response = response.clone();
-                let qpack = self.qpack.clone();
-                async move {
-                    // Wait until the request method is available. Let write_response
-                    // handle submission errors so it resets the QUIC writer too.
-                    let _ = response.head_ready().await;
-                    let method = head.lock().method.clone();
-                    writer.write_response(response, method, qpack).await
-                }
-            };
+            let writing = writer.write_response(response.clone(), request.head.clone(), self.qpack.clone());
             self.start_tasks(
                 &self.server_streams,
                 id,
@@ -185,7 +174,7 @@ where
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {
-                    response.head_ready().error(error.clone());
+                    response.head.error(error.clone());
                     response.body.error(error);
                 }
             });
@@ -199,12 +188,12 @@ where
         (mut reader, reading, read_head, read_body): (
             ArcH3ReadStream<T>,
             impl Future<Output = Result<()>> + Send + 'static,
-            ArcHeadReady,
+            ArcHead<impl Send + 'static>,
             ArcWndBuf,
         ),
         (writing, write_head, write_body): (
             impl Future<Output = Result<()>> + Send + 'static,
-            ArcHeadReady,
+            ArcHead<impl Send + 'static>,
             ArcWndBuf,
         ),
     ) {
