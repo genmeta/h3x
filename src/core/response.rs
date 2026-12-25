@@ -62,17 +62,6 @@ impl<IO> Response<IO> {
         self.head.map(|head| head.headers.clone())
     }
 
-    /// Convert response metadata to QPACK fields.
-    pub(crate) fn status_and_fields(&self) -> Result<(StatusCode, Vec<Field>)> {
-        self.head.map(|head| {
-            let fields = head::fields(
-                [(b":status".as_slice(), Some(head.status.as_str()))],
-                &head.headers,
-            );
-            (head.status, fields)
-        })
-    }
-
     /// Borrow the body window while holding the message handle.
     pub fn body(&self) -> &ArcWndBuf {
         &self.body
@@ -95,6 +84,10 @@ impl<IO> Response<IO> {
             _io: PhantomData,
         }
     }
+}
+
+pub(crate) fn fields(head: &http::response::Parts) -> impl Iterator<Item = Field<&[u8]>> {
+    head::fields([(b":status".as_slice(), Some(head.status.as_str()))], &head.headers)
 }
 
 impl Response<Write> {
@@ -141,7 +134,7 @@ impl Response<Write> {
 }
 
 impl Response<Read> {
-    pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::response::Parts> {
+    pub(crate) fn parse_head(fields: &[Field]) -> Result<http::response::Parts> {
         let mut status = None;
 
         let mut response = http::Response::new(());

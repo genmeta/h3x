@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 
-use super::head;
 use crate::{H3ErrorCode, Result, qpack::Field};
 
 /// Shared HTTP trailer fields.
@@ -29,7 +28,7 @@ impl Trailers {
         self.lock().append(name, value);
     }
 
-    pub(crate) fn extend_fields(&self, fields: Vec<Field>) -> Result<()> {
+    pub(crate) fn extend_fields(&self, fields: &[Field]) -> Result<()> {
         let mut trailers = self.lock();
         for field in fields {
             if field.name.starts_with(b":") {
@@ -50,11 +49,7 @@ impl Trailers {
         Ok(())
     }
 
-    pub(crate) fn fields(&self) -> Vec<Field> {
-        head::fields([], &self.lock())
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HeaderMap> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HeaderMap> {
         self.fields
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -23,6 +23,7 @@ use crate::{
     ArcQpack, H3Error, H3ErrorCode, Role, Settings, Transport,
     qpack::{Field, codec::instruction::DecoderInstruction},
     stream::{ArcH3ReadStream, ArcH3Streams, ArcH3WriteStream, reader::NextFrame},
+    unit::borrow_field,
 };
 
 #[derive(Default)]
@@ -384,12 +385,17 @@ async fn cancellation_through_clones_reaches_only_the_target_half() {
     assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::NoError);
 }
 
-fn field(name: &'static [u8], value: &'static [u8]) -> Field {
+fn field(name: &'static [u8], value: &[u8]) -> Field {
     Field {
         name: Bytes::from_static(name),
-        value: Bytes::from_static(value),
+        value: Bytes::copy_from_slice(value),
         never_index: false,
     }
+}
+
+async fn write_headers(stream: &mut ArcH3WriteStream<Quic>, qpack: &ArcQpack, fields: &[Field]) {
+    let headers = stream.encode_headers(qpack, || fields.iter().map(borrow_field)).unwrap();
+    stream.write_header_frame(headers).await.unwrap();
 }
 
 #[tokio::test]
@@ -407,10 +413,7 @@ async fn qpack_acknowledges_the_writers_full_stream_id() {
     qpack.configure(settings, max_fields).unwrap();
     let client = Active::new(io, qpack.clone());
     let (_, (mut writer, _)) = client.open_bi().await.unwrap();
-    writer
-        .write_header_frame(&qpack, vec![field(b"x-test", b"value")])
-        .await
-        .unwrap();
+    write_headers(&mut writer, &qpack, &[field(b"x-test", b"value")]).await;
     qpack
         .with_state(|state| {
             state.encoder.record_insert_written();
@@ -437,15 +440,15 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     ) = client.open_bi().await.unwrap();
     let (peer_id, (mut reply, mut recv)) = server.accept_bi().await.unwrap();
     assert_eq!(id, peer_id);
-    let head = vec![field(b":method", b"GET"), field(b"x-test", b"value")];
-    let tail = vec![field(b"x-trailer", b"ok")];
+    let head = [field(b":method", b"GET"), field(b"x-test", b"value")];
+    let tail = [field(b"x-trailer", b"ok")];
     let data = vec![0x42; crate::frame::MAX_BUFFERED_FRAME_PAYLOAD + 1];
     send.write_all(&[0x21, 2, 0xaa, 0xbb]).await.unwrap();
-    send.write_header_frame(&qa, head.clone()).await.unwrap();
+    write_headers(&mut send, &qa, &head).await;
     send.write_data_frame(&data).await.unwrap();
-    send.write_trailer_frame(&qa, tail.clone()).await.unwrap();
+    write_headers(&mut send, &qa, &tail).await;
     send.shutdown().await.unwrap();
-    assert_eq!(recv.read_header_frame(&qb).await.unwrap(), Some(head));
+    assert_eq!(recv.read_header_frame(&qb).await.unwrap(), Some(head.into()));
     assert_eq!(
         recv.read_next_frame(&qb).await.unwrap(),
         Some(NextFrame::Data(data.len()))
@@ -455,14 +458,14 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     assert_eq!(payload, data);
     assert_eq!(
         recv.read_next_frame(&qb).await.unwrap(),
-        Some(NextFrame::Trailer(tail))
+        Some(NextFrame::Trailer(tail.into()))
     );
     assert_eq!(recv.read_next_frame(&qb).await.unwrap(), None);
-    let status = vec![field(b":status", b"200")];
-    reply.write_header_frame(&qb, status.clone()).await.unwrap();
-    reply.write_trailer_frame(&qb, vec![]).await.unwrap();
+    let status = [field(b":status", b"200")];
+    write_headers(&mut reply, &qb, &status).await;
+    reply.write_trailer_frame(&qb, &crate::Trailers::default()).await.unwrap();
     reply.shutdown().await.unwrap();
-    assert_eq!(response.read_header_frame(&qa).await.unwrap(), Some(status));
+    assert_eq!(response.read_header_frame(&qa).await.unwrap(), Some(status.into()));
     assert_eq!(response.read_next_frame(&qa).await.unwrap(), None);
     drop((send, response, reply, recv));
     assert!(feedback(&qa).is_empty() && feedback(&qb).is_empty());

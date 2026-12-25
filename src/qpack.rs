@@ -161,7 +161,10 @@ impl ArcQpack {
         true
     }
 
-    pub(crate) fn encode(&self, id: u64, fields: Vec<Field>) -> Result<Bytes> {
+    pub(crate) fn encode<'a, I>(&self, id: u64, fields: impl Fn() -> I) -> Result<Bytes>
+    where
+        I: IntoIterator<Item = Field<&'a [u8]>>,
+    {
         self.with_state(|state| state.encoder.encode(id, fields))
     }
 

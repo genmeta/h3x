@@ -8,7 +8,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Active, Passive, Quic, field, qpack, sid};
+use super::{Active, Passive, Quic, field, qpack, sid, write_headers};
 use crate::{
     ArcHead, ArcWndBuf, H3Error, H3ErrorCode, Role,
     core::{Read, request::Request, response::Response},
@@ -75,10 +75,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         assert_eq!(received, payload);
         assert_eq!(incoming.trailers()[header::ETAG], "done");
 
-        reply
-            .write_header_frame(&qb, vec![field(b":status", b"103")])
-            .await
-            .unwrap();
+        write_headers(&mut reply, &qb, &[field(b":status", b"103")]).await;
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::new(8)));
         let sending = tokio::spawn(reply.write_response(response.clone(), incoming.head.clone(), qb));
         response.set_status(StatusCode::CREATED);
@@ -165,7 +162,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     let decoder = qpack();
     assert_eq!(
         recv.read_header_frame(&decoder).await.unwrap(),
-        Some(request.method_and_fields().unwrap().1)
+        Some(vec![field(b":method", b"GET"), field(b":path", b"/")])
     );
     assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
 }
@@ -194,7 +191,7 @@ async fn options_and_informational_responses_send_only_headers() {
         let decoder = qpack();
         assert_eq!(
             recv.read_header_frame(&decoder).await.unwrap(),
-            Some(response.status_and_fields().unwrap().1)
+            Some(vec![field(b":status", status.as_str().as_bytes())])
         );
         assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
     }
@@ -254,16 +251,9 @@ async fn truncated_data_and_frames_after_trailers_fail_the_body() {
         server.push(write, read);
         let (_, (mut send, _)) = Active::new(client, qpack()).open_bi().await.unwrap();
         let (_, (_, recv)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
-        send.write_header_frame(
-            &qpack(),
-            vec![field(b":method", b"POST"), field(b":path", b"/")],
-        )
-        .await
-        .unwrap();
+        write_headers(&mut send, &qpack(), &[field(b":method", b"POST"), field(b":path", b"/")]).await;
         let expected = if after_trailers {
-            send.write_trailer_frame(&qpack(), vec![field(b"etag", b"done")])
-                .await
-                .unwrap();
+            write_headers(&mut send, &qpack(), &[field(b"etag", b"done")]).await;
             // An extension is skippable, but the next HEADERS must not wait on QPACK.
             send.write_all(&[0x21, 1, 42, 1, 3, 2, 0, 0x80])
                 .await

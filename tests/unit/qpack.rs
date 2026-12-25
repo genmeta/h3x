@@ -38,6 +38,7 @@ use crate::{
         },
         instruction_send_error, limits, should_never_index,
     },
+    unit::borrow_fields,
 };
 
 #[derive(Default)]
@@ -215,15 +216,16 @@ fn extracts_qpack_limits_and_classifies_sensitive_fields() {
 #[tokio::test]
 async fn static_and_literal_fields_round_trip_without_dynamic_state() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    let fields = vec![
+    let mut fields = [
         field(b":method", b"GET", false),
         field(b":path", b"/custom", false),
-        field(b"authorization", b"secret", true),
+        field(b"authorization", b"secret", false),
         field(b"x-test", b"value", false),
     ];
 
-    let encoded = qpack.encode(0, fields.clone()).unwrap();
+    let encoded = qpack.encode(0, borrow_fields(&fields)).unwrap();
     let decoded = qpack.decode(0, encoded).await.unwrap();
+    fields[2].never_index = true;
     assert_eq!(decoded, fields);
 }
 
@@ -239,7 +241,7 @@ async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
     assert!(!qpack.on_conn_error(second));
     assert_eq!(qpack.error(), Some(first.clone()));
     assert_eq!(waiting.await.unwrap_err(), first);
-    assert_eq!(qpack.encode(4, vec![]).unwrap_err(), first);
+    assert_eq!(qpack.encode(4, || []).unwrap_err(), first);
 }
 
 #[test]
@@ -409,7 +411,7 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
         )
         .unwrap();
     qpack
-        .encode(0, vec![field(b"x-interleaved", b"value", false)])
+        .encode(0, borrow_fields(&[field(b"x-interleaved", b"value", false)]))
         .unwrap();
 
     let (instruction_tx, instruction_rx) = tokio::sync::mpsc::channel(2);

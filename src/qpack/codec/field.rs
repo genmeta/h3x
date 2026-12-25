@@ -12,9 +12,9 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Field {
-    pub(crate) name: Bytes,
-    pub(crate) value: Bytes,
+pub(crate) struct Field<B = Bytes> {
+    pub(crate) name: B,
+    pub(crate) value: B,
     /// RFC 9204 section 7.1.3: preserve N when re-encoding this field line.
     pub(crate) never_index: bool,
 }
@@ -59,7 +59,7 @@ impl FieldSectionPrefix {
 /// The five field-line representations, in RFC section order. Dynamic `index` values
 /// are relative to the section's Base; encoder-instruction indices use a different origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FieldLine {
+pub(crate) enum FieldLineRepr<B> {
     /// 4.5.2: 1 T Index(6+); T=1 static, T=0 dynamic relative.
     Indexed { static_table: bool, index: u64 },
     /// 4.5.3: 0001 Index(4+), always dynamic post-Base.
@@ -69,17 +69,20 @@ pub(crate) enum FieldLine {
         never_index: bool,
         static_table: bool,
         index: u64,
-        value: Bytes,
+        value: B,
     },
     /// 4.5.5: 0000 N NameIndex(3+), followed by a value string.
     LiteralWithPostBaseNameReference {
         never_index: bool,
         index: u64,
-        value: Bytes,
+        value: B,
     },
     /// 4.5.6: 001 N H NameLength(3+), name bytes, then a value string.
-    Literal(Field),
+    Literal(Field<B>),
 }
+
+/// Decoding owns the bytes. Encoding borrows them from the input fields.
+pub(crate) type FieldLine = FieldLineRepr<Bytes>;
 
 impl FieldLine {
     /// Return the referenced dynamic absolute index, including name-only references.
@@ -156,7 +159,7 @@ pub(crate) trait WriteField {
         prefix: &FieldSectionPrefix,
         max_capacity: u64,
     ) -> Result<()>;
-    fn put_field_line(&mut self, line: &FieldLine) -> Result<()>;
+    fn put_field_line(&mut self, line: &FieldLineRepr<impl AsRef<[u8]>>) -> Result<()>;
 }
 
 impl<B: BufMut> WriteField for B {
@@ -192,14 +195,14 @@ impl<B: BufMut> WriteField for B {
         self.put_prefixed_integer(delta_base, 7, sign)
     }
 
-    fn put_field_line(&mut self, line: &FieldLine) -> Result<()> {
+    fn put_field_line(&mut self, line: &FieldLineRepr<impl AsRef<[u8]>>) -> Result<()> {
         match line {
-            FieldLine::Indexed {
+            FieldLineRepr::Indexed {
                 static_table,
                 index,
             } => self.put_prefixed_integer(*index, 6, 0x80 | (u8::from(*static_table) << 6)),
-            FieldLine::IndexedPostBase { index } => self.put_prefixed_integer(*index, 4, 0x10),
-            FieldLine::LiteralWithNameReference {
+            FieldLineRepr::IndexedPostBase { index } => self.put_prefixed_integer(*index, 4, 0x10),
+            FieldLineRepr::LiteralWithNameReference {
                 never_index,
                 static_table,
                 index,
@@ -210,19 +213,19 @@ impl<B: BufMut> WriteField for B {
                     4,
                     0x40 | (u8::from(*never_index) << 5) | (u8::from(*static_table) << 4),
                 )?;
-                self.put_string_literal(value, 8, 0)
+                self.put_string_literal(value.as_ref(), 8, 0)
             }
-            FieldLine::LiteralWithPostBaseNameReference {
+            FieldLineRepr::LiteralWithPostBaseNameReference {
                 never_index,
                 index,
                 value,
             } => {
                 self.put_prefixed_integer(*index, 3, u8::from(*never_index) << 3)?;
-                self.put_string_literal(value, 8, 0)
+                self.put_string_literal(value.as_ref(), 8, 0)
             }
-            FieldLine::Literal(field) => {
-                self.put_string_literal(&field.name, 4, 0x20 | (u8::from(field.never_index) << 4))?;
-                self.put_string_literal(&field.value, 8, 0)
+            FieldLineRepr::Literal(field) => {
+                self.put_string_literal(field.name.as_ref(), 4, 0x20 | (u8::from(field.never_index) << 4))?;
+                self.put_string_literal(field.value.as_ref(), 8, 0)
             }
         }
     }

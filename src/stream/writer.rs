@@ -10,7 +10,8 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::rejected;
 use crate::{
-    ArcQpack, Goaway, H3Error, H3ErrorCode, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Trailers, Transport,
+    core::head,
     frame::{Data, Frame, Headers, Write as _},
     qpack::Field,
 };
@@ -45,15 +46,17 @@ impl<T: Transport> ArcH3WriteStream<T> {
 }
 
 impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
-    pub(crate) async fn write_header_frame(
-        &mut self,
-        qpack: &ArcQpack,
-        fields: Vec<Field>,
-    ) -> crate::Result<()> {
-        let field_section =
-            self.with_writer(|writer| qpack.encode(writer.stream_id().into(), fields))??;
-        let mut encoded = Vec::new();
-        encoded.put_frame(&Frame::new(Headers { field_section })?);
+    pub(crate) fn encode_headers<'a, I>(&self, qpack: &ArcQpack, fields: impl Fn() -> I) -> crate::Result<Headers>
+    where
+        I: IntoIterator<Item = Field<&'a [u8]>>,
+    {
+        let field_section = self.with_writer(|writer| qpack.encode(writer.stream_id().into(), fields))??;
+        Ok(Headers { field_section })
+    }
+
+    pub(crate) async fn write_header_frame(&mut self, headers: Headers) -> crate::Result<()> {
+        let mut encoded = Vec::with_capacity(9 + headers.field_section.len());
+        encoded.put_frame(&Frame::new(headers)?);
         self.write_all(&encoded)
             .await
             .map_err(H3Error::from_stream_io)
@@ -68,15 +71,15 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
         self.write_all(chunk).await.map_err(H3Error::from_stream_io)
     }
 
-    pub(crate) async fn write_trailer_frame(
-        &mut self,
-        qpack: &ArcQpack,
-        fields: Vec<Field>,
-    ) -> crate::Result<()> {
-        if fields.is_empty() {
-            return Ok(());
-        }
-        self.write_header_frame(qpack, fields).await
+    pub(crate) async fn write_trailer_frame(&mut self, qpack: &ArcQpack, trailers: &Trailers) -> crate::Result<()> {
+        let headers = {
+            let trailers = trailers.lock();
+            if trailers.is_empty() {
+                return Ok(());
+            }
+            self.encode_headers(qpack, || head::fields([], &trailers))?
+        };
+        self.write_header_frame(headers).await
     }
 }
 

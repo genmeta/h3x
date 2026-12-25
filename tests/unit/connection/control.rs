@@ -9,6 +9,7 @@ use crate::{
     frame::{self, Control as ControlFrame, Frame, WriteControl as _},
     qpack::Field,
     stream::ArcH3Streams,
+    unit::borrow_fields,
 };
 
 fn vi(value: u64) -> VarInt {
@@ -40,12 +41,12 @@ fn control_writer_preserves_embedded_protocol_errors() {
 #[tokio::test]
 async fn peer_settings_limit_subsequent_encoding_only() {
     let qpack = ArcQpack::new(&Settings::default()).unwrap();
-    let fields = vec![Field {
+    let fields = [Field {
         name: "x-test".into(),
         value: "value".into(),
         never_index: false,
     }];
-    let encoded = qpack.encode(0, fields.clone()).unwrap();
+    let encoded = qpack.encode(0, borrow_fields(&fields)).unwrap();
     let mut wire = Vec::new();
     wire.put_control(&ControlFrame::Settings(
         Frame::new(Settings::new(vi(0), vi(0), vi(0))).unwrap(),
@@ -61,7 +62,7 @@ async fn peer_settings_limit_subsequent_encoding_only() {
     .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::ClosedCriticalStream);
     assert_eq!(
-        qpack.encode(4, fields.clone()).unwrap_err().code,
+        qpack.encode(4, borrow_fields(&fields)).unwrap_err().code,
         H3ErrorCode::ExcessiveLoad
     );
     assert_eq!(qpack.decode(0, encoded).await.unwrap(), fields);

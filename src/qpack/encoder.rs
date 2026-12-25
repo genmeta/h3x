@@ -1,20 +1,22 @@
 //! Outgoing headers, encoder-stream instructions, and feedback from the peer decoder.
 use std::collections::{HashMap, VecDeque};
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes, BytesMut};
 use qbase::varint::VARINT_MAX;
 use tokio::sync::mpsc;
 
 use super::{
     Field, Settings,
     codec::{
-        field::{FieldLine, FieldSectionPrefix, WriteField},
+        field::{FieldLineRepr, FieldSectionPrefix, WriteField},
         instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction},
     },
     should_never_index, table,
     table::DynamicTable,
 };
 use crate::{H3Error, H3ErrorCode, Result, frame::MAX_BUFFERED_FRAME_PAYLOAD};
+
+type FieldLine<'a> = FieldLineRepr<&'a [u8]>;
 
 pub(crate) type Batch = Vec<EncoderInstruction>;
 pub(crate) type Instructions = mpsc::Receiver<Batch>;
@@ -54,7 +56,11 @@ impl Encoder {
         self.state.configure(peer, max_fields)
     }
 
-    pub(crate) fn encode(&mut self, id: u64, fields: Vec<Field>) -> Result<Bytes> {
+    /// A full instruction queue retries the same fields without dynamic references.
+    pub(crate) fn encode<'a, I>(&mut self, id: u64, fields: impl Fn() -> I) -> Result<Bytes>
+    where
+        I: IntoIterator<Item = Field<&'a [u8]>>,
+    {
         self.state.encode(id, fields)
     }
 
@@ -140,7 +146,6 @@ impl State {
         Ok(())
     }
 
-    /// Encode a field section and retain its dynamic references; failure leaves state unchanged.
     /// Commit and queue an update; Ok(false) means eviction is blocked by retained references.
     fn queue_instruction(&mut self, instruction: EncoderInstruction) -> Result<bool> {
         let original_table = self.table.clone();
@@ -269,28 +274,13 @@ impl State {
 }
 
 impl State {
-    pub(super) fn encode(
-        &mut self,
-        stream_id: u64,
-        fields: impl IntoIterator<Item = Field>,
-    ) -> Result<Bytes> {
+    fn encode<'a, I>(&mut self, stream_id: u64, fields: impl Fn() -> I) -> Result<Bytes>
+    where
+        I: IntoIterator<Item = Field<&'a [u8]>>,
+    {
         if stream_id > VARINT_MAX {
             return Err(H3ErrorCode::InternalError
                 .stream("encoded stream ID exceeds the QUIC variable-integer range"));
-        }
-        let mut bounded = Vec::new();
-        let mut size = 0usize;
-        for mut field in fields {
-            size = size
-                .checked_add(field.name.len())
-                .and_then(|v| v.checked_add(field.value.len()))
-                .and_then(|v| v.checked_add(32))
-                .filter(|&v| v as u64 <= self.max_field_section_size)
-                .ok_or_else(|| {
-                    H3ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit")
-                })?;
-            field.never_index |= should_never_index(&field.name);
-            bounded.push(field);
         }
         // Keep rollback local to this synchronous call; Bytes clones share string storage.
         let original_table = self.table.clone();
@@ -301,7 +291,7 @@ impl State {
         let mut instructions = Vec::new();
         let mut queue_full = false;
         let result: Result<Bytes> = self
-            .encode_fields(stream_id, bounded.clone(), &mut instructions, true)
+            .encode_fields(stream_id, fields(), &mut instructions, true)
             .map_err(H3Error::stream)
             .and_then(|wire| {
                 if !instructions.is_empty()
@@ -323,7 +313,7 @@ impl State {
                     }
                 }
                 if queue_full {
-                    self.encode_fields(stream_id, bounded, &mut Vec::new(), false)
+                    self.encode_fields(stream_id, fields(), &mut Vec::new(), false)
                         .map_err(H3Error::stream)
                 } else {
                     Err(error)
@@ -332,15 +322,20 @@ impl State {
         }
     }
 
-    fn encode_fields(
+    fn encode_fields<'a>(
         &mut self,
         stream_id: u64,
-        fields: Vec<Field>,
+        fields: impl IntoIterator<Item = Field<&'a [u8]>>,
         instructions: &mut Vec<EncoderInstruction>,
         queue_available: bool,
     ) -> Result<Bytes> {
         let base = self.table.insert_count();
-        let mut lines = Vec::new();
+        // Reserve two prefixed integers. Without dynamic references both are one-byte zeros.
+        let dynamic = queue_available && self.table.capacity() != 0;
+        let prefix_space = if dynamic { 2 * 10 } else { 2 };
+        let mut wire = BytesMut::with_capacity(64);
+        wire.resize(prefix_space, 0);
+        let mut size = 0usize;
         let mut references = Vec::new();
         // Bound retained metadata even when a peer confirms insertions but withholds ACKs.
         let retained: usize = self
@@ -349,19 +344,28 @@ impl State {
             .flatten()
             .map(|section| 32 + section.references.capacity() * 8)
             .sum();
-        let allow_dynamic = queue_available
-            && retained + 32 + fields.len() * 8 <= MAX_UNACKED_SECTION_METADATA_BYTES;
-        for field in fields {
+        let max_references = MAX_UNACKED_SECTION_METADATA_BYTES.saturating_sub(retained + 32) / 8;
+        for mut field in fields {
+            size = size
+                .checked_add(field.name.len())
+                .and_then(|v| v.checked_add(field.value.len()))
+                .and_then(|v| v.checked_add(32))
+                .filter(|&v| v as u64 <= self.max_field_section_size)
+                .ok_or_else(|| {
+                    H3ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit")
+                })?;
+            field.never_index |= should_never_index(field.name);
             if !field.never_index
-                && let Some(index) = table::find_index(&field.name, &field.value)
+                && let Some(index) = table::find_index(field.name, field.value)
             {
-                lines.push(FieldLine::Indexed {
+                wire.put_field_line(&FieldLine::Indexed {
                     static_table: true,
                     index: index as u64,
-                });
+                })?;
                 continue;
             }
-            let existing = self.table.find_index(&field.name, &field.value);
+            let allow_dynamic = dynamic && references.len() < max_references;
+            let existing = self.table.find_index(field.name, field.value);
             let mut full_index = existing.filter(|&id| {
                 allow_dynamic && !field.never_index && self.can_reference(stream_id, id)
             });
@@ -371,22 +375,22 @@ impl State {
                 && field.name.len() as u64 + field.value.len() as u64 + 32 <= self.table.capacity()
                 && self.table.insert_count() < VARINT_MAX
             {
-                let instruction = if let Some(index) = table::find_name(&field.name) {
+                let instruction = if let Some(index) = table::find_name(field.name) {
                     EncoderInstruction::InsertWithNameReference {
                         static_table: true,
                         index: index as u64,
-                        value: field.value.clone(),
+                        value: Bytes::copy_from_slice(field.value),
                     }
-                } else if let Some(absolute) = self.table.find_name(&field.name) {
+                } else if let Some(absolute) = self.table.find_name(field.name) {
                     EncoderInstruction::InsertWithNameReference {
                         static_table: false,
                         index: self.table.insert_count() - 1 - absolute,
-                        value: field.value.clone(),
+                        value: Bytes::copy_from_slice(field.value),
                     }
                 } else {
                     EncoderInstruction::InsertWithLiteralName {
-                        name: field.name.clone(),
-                        value: field.value.clone(),
+                        name: Bytes::copy_from_slice(field.name),
+                        value: Bytes::copy_from_slice(field.value),
                     }
                 };
                 let absolute = self.table.insert_count();
@@ -408,7 +412,7 @@ impl State {
                         index: absolute - base,
                     }
                 }
-            } else if let Some(index) = table::find_name(&field.name) {
+            } else if let Some(index) = table::find_name(field.name) {
                 FieldLine::LiteralWithNameReference {
                     never_index: field.never_index,
                     static_table: true,
@@ -417,7 +421,7 @@ impl State {
                 }
             } else if let Some(absolute) = self
                 .table
-                .find_name(&field.name)
+                .find_name(field.name)
                 .filter(|&id| allow_dynamic && self.can_reference(stream_id, id))
             {
                 references.push(absolute);
@@ -438,7 +442,7 @@ impl State {
             } else {
                 FieldLine::Literal(field)
             };
-            lines.push(line);
+            wire.put_field_line(&line)?;
         }
         references.sort_unstable();
         references.dedup();
@@ -448,11 +452,12 @@ impl State {
             required_insert_count,
             base: if required_insert_count == 0 { 0 } else { base },
         };
-        let mut wire = Vec::new();
-        wire.put_field_section_prefix(&prefix, self.table.max_capacity())?;
-        for line in lines {
-            wire.put_field_line(&line)?;
-        }
+        // Right-align the prefix without moving the encoded field lines.
+        let mut space = &mut wire[..prefix_space];
+        space.put_field_section_prefix(&prefix, self.table.max_capacity())?;
+        let unused = space.len();
+        wire.copy_within(..prefix_space - unused, unused);
+        wire.advance(unused);
         if wire.len() > MAX_BUFFERED_FRAME_PAYLOAD {
             return Err(H3ErrorCode::ExcessiveLoad
                 .connection("encoded field section exceeds the buffer limit"));
@@ -466,6 +471,6 @@ impl State {
                     references,
                 });
         }
-        Ok(wire.into())
+        Ok(wire.freeze())
     }
 }
