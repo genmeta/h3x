@@ -36,6 +36,9 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
             self.write_data_frame(&chunk).await?;
         }
         length.finish()?;
+        if matches!(length, BodyLength::Tunnel) {
+            return check_tunnel_trailers(trailers);
+        }
         self.write_trailer_frame(qpack, trailers).await
     }
 
@@ -77,9 +80,12 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
                     length.finish()?;
                     length = BodyLength::NoBody;
                 }
-                // RFC 9220 §3: defer QPACK until the peer enables Extended CONNECT.
-                if head.method == Method::CONNECT && head.extensions.get::<Arc<str>>().is_some() {
-                    return Ok((length, None));
+                if matches!(length, BodyLength::Tunnel) {
+                    check_tunnel_trailers(&request.trailers)?;
+                    // RFC 9220 §3: defer QPACK until the peer enables Extended CONNECT.
+                    if head.extensions.get::<Arc<str>>().is_some() {
+                        return Ok((length, None));
+                    }
                 }
                 Ok((length, Some(encode(head)?)))
             })??;
@@ -97,6 +103,13 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
         .await
         .inspect_err(|error| self.fail(&request.body, error))
     }
+}
+
+fn check_tunnel_trailers(trailers: &Trailers) -> Result<()> {
+    if !trailers.lock().is_empty() {
+        return Err(H3ErrorCode::MessageError.stream("CONNECT tunnel cannot carry trailers"));
+    }
+    Ok(())
 }
 
 impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream<T> {
@@ -119,6 +132,9 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
                 if method == Method::OPTIONS {
                     length.finish()?;
                     length = BodyLength::NoBody;
+                }
+                if matches!(length, BodyLength::Tunnel) {
+                    check_tunnel_trailers(&response.trailers)?;
                 }
                 let headers = self.encode_headers(&qpack, || response::fields(head))?;
                 Ok((length, headers))

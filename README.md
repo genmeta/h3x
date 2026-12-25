@@ -202,7 +202,7 @@ task may still be sending data on QUIC. Native messages expose their window
 by reference through `body()`. Incoming HTTP bodies retain the reader until
 EOF or drop. Keep a native clone to stop or cancel with a specific code. The sender
 omits data and trailers for GET requests and for responses to HEAD or OPTIONS,
-as well as 204 and 304 responses. Both response writers accept one final status
+as well as 304 responses and 204 responses outside CONNECT. Both response writers accept one final status
 in the range 200–599. Readers skip informational responses before the final
 response and reject 101 (Switching Protocols).
 
@@ -272,8 +272,15 @@ An application can bridge AsyncRead/AsyncWrite with a streaming producer and
 consumer at its own boundary. There is no separate Tunnel type.
 
 CONNECT preserves all DATA payload bytes, including WebSocket masks,
-fragmentation, and negotiated compression. Unknown frames are skipped; trailing
-HEADERS and other prohibited frames produce a connection-level protocol error.
+fragmentation, and negotiated compression. After a successful CONNECT, both
+directions carry DATA, including for a 204 response. Unknown frames are skipped.
+A FIN ends only its own direction.
+
+h3x forbids trailers on CONNECT requests from the start, even before a reply,
+and on successful CONNECT responses. Receiving trailing HEADERS or another
+prohibited frame closes the connection with `H3_FRAME_UNEXPECTED`. Trying to
+send trailers locally fails the stream with `H3_MESSAGE_ERROR`. A failed
+CONNECT response follows the usual HTTP rules for content and trailers.
 Ordinary cancellation stays stream-local. GOAWAY leaves admitted
 requests below the boundary active.
 

@@ -110,7 +110,8 @@ impl WriteResponse for ArcResponse<Write> {
         let mut body = self.body().clone();
         if matches!(method, Method::HEAD | Method::OPTIONS)
             || status.is_informational()
-            || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+            || status == StatusCode::NOT_MODIFIED
+            || (status == StatusCode::NO_CONTENT && method != Method::CONNECT)
         {
             drop(source);
             return body.shutdown().await.map_err(H3Error::from_stream_io);

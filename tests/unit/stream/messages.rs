@@ -199,6 +199,54 @@ async fn outgoing_responses_reject_illegal_or_mismatched_content_length() {
 }
 
 #[tokio::test]
+async fn connect_request_trailers_are_rejected_before_encoding() {
+    for late in [false, true] {
+        let client = Quic::new(Role::Client);
+        let (_, wire) = client.queue(8);
+        let (_, (send, _)) = Active::new(client, qpack()).open_bi().await.unwrap();
+        let message = http::Request::connect("example.org:443").body(ArcWndBuf::with_capacity(8)).unwrap();
+        let mut request = Request::from_http(sid(8), message, http::uri::Authority::from_static("example.org"));
+        let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack(), Default::default()));
+        if late {
+            request.write_all(b"data").await.unwrap();
+            assert!(futures::poll!(&mut sending).is_pending());
+        }
+        let before = wire.0.bytes.lock().unwrap().len();
+        assert_eq!(before > 0, late);
+        request.set_trailer(header::ETAG, HeaderValue::from_static("invalid"));
+        request.shutdown().await.unwrap();
+        let error = sending.await.unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+        assert!(!error.is_connection());
+        assert_eq!(wire.0.bytes.lock().unwrap().len(), before);
+    }
+}
+
+#[tokio::test]
+async fn successful_connect_response_trailers_are_rejected_before_encoding() {
+    for late in [false, true] {
+        let server = Quic::new(Role::Server);
+        let (_, wire) = server.queue(8);
+        let (_, (reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
+        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(8)));
+        let mut sending =
+            std::pin::pin!(reply.write_response(response.clone(), request_head(Method::CONNECT), qpack()));
+        if late {
+            response.write_all(b"data").await.unwrap();
+            assert!(futures::poll!(&mut sending).is_pending());
+        }
+        let before = wire.0.bytes.lock().unwrap().len();
+        assert_eq!(before > 0, late);
+        response.set_trailer(header::ETAG, HeaderValue::from_static("invalid"));
+        response.shutdown().await.unwrap();
+        let error = sending.await.unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+        assert!(!error.is_connection());
+        assert_eq!(wire.0.bytes.lock().unwrap().len(), before);
+    }
+}
+
+#[tokio::test]
 async fn connect_response_length_is_ignored_only_for_successful_tunnels() {
     for status in [b"200", b"403"] {
         let client = Quic::new(Role::Client);

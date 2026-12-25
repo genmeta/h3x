@@ -43,6 +43,8 @@ pub(crate) trait WriteResponse {
 enum BodyLength {
     // Unlike Remaining(0), these messages cannot carry DATA or trailers.
     NoBody,
+    // CONNECT requests and successful responses carry uncounted tunnel DATA.
+    Tunnel,
     Unknown,
     Remaining(u64),
 }
@@ -69,9 +71,10 @@ impl BodyLength {
     fn request(head: &http::request::Parts) -> Result<Self> {
         let length = Self::parse(&head.headers)?;
         if head.method == Method::CONNECT {
-            // The request has no content. Subsequent DATA belongs to the tunnel.
+            // RFC 9114 §4.4 requires DATA-only framing after CONNECT succeeds.
+            // Apply it to requests from the start to keep the two I/O tasks independent.
             length.finish()?;
-            return Ok(Self::Unknown);
+            return Ok(Self::Tunnel);
         }
         Ok(length)
     }
@@ -82,7 +85,7 @@ impl BodyLength {
             if head.headers.contains_key(CONTENT_LENGTH) {
                 return Err(H3ErrorCode::MessageError.stream("Content-Length is forbidden in this response"));
             }
-            return Ok(if tunnel { Self::Unknown } else { Self::NoBody });
+            return Ok(if tunnel { Self::Tunnel } else { Self::NoBody });
         }
         let length = Self::parse(&head.headers)?;
         if method == Method::HEAD || head.status == StatusCode::NOT_MODIFIED {

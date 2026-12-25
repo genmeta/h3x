@@ -133,6 +133,19 @@ async fn request_and_response_trailers_follow_streamed_data() {
 }
 
 #[tokio::test]
+async fn connect_204_preserves_tunnel_data_after_request_fin() {
+    let (client, server) = connection_pair();
+    let (mut request, response) = client.connect("example.org:443").await.unwrap();
+    request.shutdown().await.unwrap();
+    let (_incoming, reply) = support::incoming(&server).await;
+    let accepted = http::Response::builder().status(StatusCode::NO_CONTENT).body(full(b"tunnel")).unwrap();
+    reply.write_response(accepted, Method::CONNECT).await.unwrap();
+    let response = response.read_response(Method::CONNECT).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(collect(response.into_body()).await, "tunnel");
+}
+
+#[tokio::test]
 async fn websocket_over_extended_connect() {
     const CLIENT: &[u8] = b"\x81\x82\x01\x02\x03\x04\x69\x6b";
     const SERVER: &[u8] = b"\x81\x02ok";
