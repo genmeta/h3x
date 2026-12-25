@@ -10,7 +10,7 @@ use tokio::{
 
 use super::{Active, Passive, Quic, field, qpack, sid};
 use crate::{
-    ArcWndBuf, H3Error, H3ErrorCode, Role,
+    ArcHead, ArcWndBuf, H3Error, H3ErrorCode, Role,
     core::{Read, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
     stream::{ReadRequest, ReadResponse, WriteRequest, WriteResponse},
@@ -22,6 +22,12 @@ fn incoming_request() -> Request<Read> {
         http::Request::new(()).into_parts().0,
         ArcWndBuf::new(32),
     )
+}
+
+fn request_head(method: Method) -> ArcHead<http::request::Parts> {
+    let mut request = http::Request::new(());
+    *request.method_mut() = method;
+    ArcHead::new(request.into_parts().0)
 }
 
 fn incoming_response() -> Response<Read> {
@@ -60,8 +66,8 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         let mut incoming = incoming_request();
         let reading = tokio::spawn(accept.read_request(incoming.clone(), qb.clone()));
         incoming.head_ready().await.unwrap();
-        assert_eq!(incoming.method(), Method::POST);
-        assert_eq!(incoming.path(), "/upload");
+        assert_eq!(incoming.method().unwrap(), Method::POST);
+        assert_eq!(incoming.path().unwrap(), "/upload");
         assert!(!reading.is_finished(), "body window should be full");
         let mut received = Vec::new();
         incoming.read_to_end(&mut received).await.unwrap();
@@ -74,7 +80,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
             .await
             .unwrap();
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::new(8)));
-        let sending = tokio::spawn(reply.write_response(response.clone(), incoming.method(), qb));
+        let sending = tokio::spawn(reply.write_response(response.clone(), incoming.head.clone(), qb));
         response.set_status(StatusCode::CREATED);
         response.write_all(b"ok").await.unwrap();
         response.set_trailer(header::ETAG, HeaderValue::from_static("created"));
@@ -82,9 +88,9 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         sending.await.unwrap().unwrap();
 
         let mut result = incoming_response();
-        let reading = tokio::spawn(recv.read_response(result.clone(), request.method(), qa));
+        let reading = tokio::spawn(recv.read_response(result.clone(), request.head.clone(), qa));
         result.head_ready().await.unwrap();
-        assert_eq!(result.status(), StatusCode::CREATED);
+        assert_eq!(result.status().unwrap(), StatusCode::CREATED);
         let mut received = Vec::new();
         result.read_to_end(&mut received).await.unwrap();
         reading.await.unwrap().unwrap();
@@ -159,7 +165,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     let decoder = qpack();
     assert_eq!(
         recv.read_header_frame(&decoder).await.unwrap(),
-        Some(request.method_and_fields().1)
+        Some(request.method_and_fields().unwrap().1)
     );
     assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
 }
@@ -181,14 +187,14 @@ async fn options_and_informational_responses_send_only_headers() {
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();
         reply
-            .write_response(response.clone(), method, qpack())
+            .write_response(response.clone(), request_head(method), qpack())
             .now_or_never()
             .expect("headers should finish without body EOF")
             .unwrap();
         let decoder = qpack();
         assert_eq!(
             recv.read_header_frame(&decoder).await.unwrap(),
-            Some(response.status_and_fields().1)
+            Some(response.status_and_fields().unwrap().1)
         );
         assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
     }
@@ -211,8 +217,9 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         response.set_status(status);
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();
+        let head = request_head(method);
         reply
-            .write_response(response, method.clone(), qpack())
+            .write_response(response, head.clone(), qpack())
             .now_or_never()
             .unwrap()
             .unwrap();
@@ -220,17 +227,17 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         let wire = read.0.bytes.lock().unwrap().clone();
         let mut result = incoming_response();
         recv.clone()
-            .read_response(result.clone(), method.clone(), qpack())
+            .read_response(result.clone(), head.clone(), qpack())
             .await
             .unwrap();
-        assert_eq!(result.status(), status);
+        assert_eq!(result.status().unwrap(), status);
         assert_eq!(result.read(&mut [0]).await.unwrap(), 0);
         assert!(result.trailers().is_empty());
 
         read.0.bytes.lock().unwrap().extend(wire);
         read.0.bytes.lock().unwrap().extend([0, 1, b'x']);
         let error = recv
-            .read_response(incoming_response(), method, qpack())
+            .read_response(incoming_response(), head, qpack())
             .await
             .unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
@@ -274,7 +281,7 @@ async fn truncated_data_and_frames_after_trailers_fail_the_body() {
             .unwrap_err();
         assert_eq!(error.code, expected);
         assert!(error.is_connection());
-        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.method().unwrap(), Method::POST);
         assert_eq!(
             H3Error::from_stream_io(request.read_u8().await.unwrap_err()),
             error

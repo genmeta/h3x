@@ -4,7 +4,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, WriteRequest, WriteResponse};
 use crate::{
-    ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
+    ArcHead, ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
     core::{Write, request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
 };
@@ -39,7 +39,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
         async {
             request.head_ready().await?;
-            let (method, fields) = request.method_and_fields();
+            let (method, fields) = request.method_and_fields()?;
             self.write_header_frame(&qpack, fields).await?;
             if method == Method::GET {
                 request
@@ -62,12 +62,14 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
     async fn write_response(
         mut self,
         mut response: Response<Write>,
-        method: Method,
+        request: ArcHead<http::request::Parts>,
         qpack: ArcQpack,
     ) -> Result<()> {
         async {
             response.head_ready().await?;
-            let (status, fields) = response.status_and_fields();
+            let method = request.map(|parts| parts.method.clone())?;
+            drop(request);
+            let (status, fields) = response.status_and_fields()?;
             self.write_header_frame(&qpack, fields).await?;
             if matches!(method, Method::HEAD | Method::OPTIONS)
                 || status.is_informational()

@@ -12,7 +12,7 @@ pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
-pub use core::{ArcRequest, ArcResponse, Read, Write, head::ArcHeadReady};
+pub use core::{ArcRequest, ArcResponse, Read, Write, head::ArcHead};
 pub use core::{ArcRequest as Request, ArcResponse as Response};
 
 pub use conn::H3Connection;

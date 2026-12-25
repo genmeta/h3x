@@ -50,7 +50,7 @@ pub trait WriteResponse: Sized + Send {
 impl ReadRequest for ArcRequest<Read> {
     async fn read_request(self) -> Result<http::Request<Body>> {
         self.head_ready().await?;
-        let head = self.head.lock().clone();
+        let head = self.head.map(Clone::clone)?;
         let trailers = self.trailers.clone();
         Ok(http::Request::from_parts(
             head,
@@ -71,12 +71,11 @@ where
         let (mut head, source) = request.into_parts();
         head.version = http::Version::HTTP_3;
         Request::normalize_websocket_scheme(&mut head);
-        let method = head.method.clone();
-        *self.head.lock() = head;
-        self.head_ready().submit();
+        self.head.map_inplace(|parts| *parts = head);
+        self.head.submit();
         let trailers = self.trailers.clone();
         let mut body = self.body().clone();
-        if method == Method::GET {
+        if self.method()? == Method::GET {
             drop(source);
             return body.shutdown().await.map_err(H3Error::from_stream_io);
         }
@@ -102,7 +101,7 @@ impl WriteRequest<ArcWndBuf> for ArcRequest<Write> {
 impl ReadResponse for ArcResponse<Read> {
     async fn read_response(self, _method: Method) -> Result<http::Response<Body>> {
         self.head_ready().await?;
-        let head = self.head.lock().clone();
+        let head = self.head.map(Clone::clone)?;
         let trailers = self.trailers.clone();
         Ok(http::Response::from_parts(
             head,
@@ -118,9 +117,9 @@ impl WriteResponse for ArcResponse<Write> {
     async fn write_response(self, response: http::Response<Body>, method: Method) -> Result<()> {
         let (mut head, source) = response.into_parts();
         head.version = http::Version::HTTP_3;
-        let status = head.status;
-        *self.head.lock() = head;
-        self.head_ready().submit();
+        self.head.map_inplace(|parts| *parts = head);
+        self.head.submit();
+        let status = self.status()?;
         let trailers = self.trailers.clone();
         let mut body = self.body().clone();
         if matches!(method, Method::HEAD | Method::OPTIONS)

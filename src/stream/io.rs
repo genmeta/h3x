@@ -3,7 +3,7 @@ mod read;
 mod write;
 
 use crate::{
-    ArcQpack, Result,
+    ArcHead, ArcQpack, Result,
     core::{Read, Write, request::Request, response::Response},
 };
 
@@ -19,7 +19,7 @@ pub(crate) trait ReadResponse {
     fn read_response(
         self,
         response: Response<Read>,
-        method: http::Method,
+        request: ArcHead<http::request::Parts>,
         qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send;
 }
@@ -36,7 +36,7 @@ pub(crate) trait WriteResponse {
     fn write_response(
         self,
         response: Response<Write>,
-        method: http::Method,
+        request: ArcHead<http::request::Parts>,
         qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send;
 }

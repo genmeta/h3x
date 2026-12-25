@@ -10,7 +10,7 @@ use futures::FutureExt;
 use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use self::{body::ArcWndBuf, head::ArcHeadReady};
+use self::{body::ArcWndBuf, head::ArcHead};
 use crate::H3ErrorCode;
 
 pub(crate) mod head;
@@ -26,17 +26,17 @@ pub struct Write;
 
 /// Behavior of the last application handle in each direction.
 pub trait Close {
-    fn close(head: &ArcHeadReady, body: &mut ArcWndBuf);
+    fn close<H>(head: &ArcHead<H>, body: &mut ArcWndBuf);
 }
 
 impl Close for Read {
-    fn close(head: &ArcHeadReady, body: &mut ArcWndBuf) {
+    fn close<H>(head: &ArcHead<H>, body: &mut ArcWndBuf) {
         head.error(ArcWndBuf::cancel(body, H3ErrorCode::NoError.into()));
     }
 }
 
 impl Close for Write {
-    fn close(head: &ArcHeadReady, body: &mut ArcWndBuf) {
+    fn close<H>(head: &ArcHead<H>, body: &mut ArcWndBuf) {
         match head.has_submitted() {
             Some(true) => {
                 // ArcWndBuf publishes EOF synchronously, even with queued bytes.
@@ -81,7 +81,7 @@ macro_rules! impl_message {
 
         impl<IO: Close> Drop for $message<IO> {
             fn drop(&mut self) {
-                IO::close(&self.0.head_ready, &mut self.0.body);
+                IO::close(&self.0.head, &mut self.0.body);
             }
         }
 
@@ -140,31 +140,31 @@ macro_rules! impl_message_io {
                 buf: &[u8],
             ) -> Poll<io::Result<usize>> {
                 if !buf.is_empty() {
-                    self.head_ready.submit();
+                    self.head.submit();
                 }
                 Pin::new(&mut self.body().clone()).poll_write(cx, buf)
             }
 
             fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-                self.head_ready.submit();
+                self.head.submit();
                 Pin::new(&mut self.body().clone()).poll_flush(cx)
             }
 
             fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-                self.head_ready.submit();
+                self.head.submit();
                 Pin::new(&mut self.body().clone()).poll_shutdown(cx)
             }
         }
 
         impl StopSending for $reader {
             fn stop(&mut self, error_code: VarInt) {
-                self.head_ready.error(self.body.cancel(error_code));
+                self.head.error(self.body.cancel(error_code));
             }
         }
 
         impl CancelStream for $writer {
             fn cancel(&mut self, error_code: VarInt) {
-                self.head_ready.error(self.body.cancel(error_code));
+                self.head.error(self.body.cancel(error_code));
             }
         }
     };

@@ -8,7 +8,7 @@ use super::{
     ReadRequest, ReadResponse, response_body_allowed,
 };
 use crate::{
-    ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
+    ArcHead, ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{Read, request::Request, response::Response},
     frame::{FrameType, MAX_DATA_CHUNK},
     qpack::Field,
@@ -140,11 +140,11 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T>
             .and_then(Request::parse_head)
             .map_err(|error| {
                 let error = self.fail(&qpack, &request.body, error);
-                request.head_ready().error(error.clone());
+                request.head.error(error.clone());
                 error
             })?;
-        *request.head.lock() = head;
-        request.head_ready().submit();
+        request.head.map_inplace(|parts| *parts = head);
+        request.head.submit();
         self.read_body(&qpack, &mut request.body, &request.trailers, true)
             .await
             .map_err(|error| self.fail(&qpack, &request.body, error))
@@ -155,27 +155,28 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
     async fn read_response(
         mut self,
         mut response: Response<Read>,
-        method: http::Method,
+        request: ArcHead<http::request::Parts>,
         qpack: ArcQpack,
     ) -> Result<()> {
-        let head = loop {
-            let head = self
-                .read_head(&qpack)
-                .await
-                .and_then(Response::parse_head)
-                .map_err(|error| {
-                    let error = self.fail(&qpack, &response.body, error);
-                    response.head_ready().error(error.clone());
-                    error
-                })?;
-            if !head.status.is_informational() {
-                break head;
+        let (head, allowed) = async {
+            loop {
+                let head = Response::parse_head(self.read_head(&qpack).await?)?;
+                if !head.status.is_informational() {
+                    let allowed = request.map(|parts| response_body_allowed(&parts.method, head.status))?;
+                    break Ok((head, allowed));
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        };
-        let allowed = response_body_allowed(&method, head.status);
-        *response.head.lock() = head;
-        response.head_ready().submit();
+        }
+        .await
+        .map_err(|error| {
+            let error = self.fail(&qpack, &response.body, error);
+            response.head.error(error.clone());
+            error
+        })?;
+        drop(request);
+        response.head.map_inplace(|parts| *parts = head);
+        response.head.submit();
         self.read_body(&qpack, &mut response.body, &response.trailers, allowed)
             .await
             .map_err(|error| self.fail(&qpack, &response.body, error))
