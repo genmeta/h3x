@@ -58,11 +58,11 @@ async fn merged_counts_and_every_section_ack_are_accepted_by_the_real_encoder() 
             encoder
                 .encode(
                     n * 4,
-                    vec![Field {
+                    borrow_fields(&[Field {
                         name: Bytes::from_static(b"x-merge"),
                         value: Bytes::from(n.to_string()),
                         never_index: false,
-                    }],
+                    }]),
                 )
                 .unwrap(),
         ));
@@ -551,7 +551,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         // Prior to SETTINGS, ordinary encoding cannot fill the instruction queue:
         // the dynamic table has zero capacity and no updates are generated.
         for n in 0..1000 {
-            qpack.encode(1_000_000+n*4, vec![field(b"x-before-settings",b"value",false)]).unwrap();
+            qpack.encode(1_000_000+n*4, borrow_fields(&[field(b"x-before-settings",b"value",false)])).unwrap();
         }
         assert_eq!(full.load(Ordering::SeqCst),0);
         qpack.configure(peer_settings,65536).unwrap();
@@ -560,7 +560,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         let mut cx=Context::from_waker(std::task::Waker::noop());
         for n in 0..100_000 {
             let expected=Field { name:Bytes::from_static(b"x-encoder-pressure"),value:Bytes::from(n.to_string()),never_index:false };
-            let wire=qpack.encode(n*4,vec![expected.clone()]).unwrap();
+            let wire=qpack.encode(n*4,borrow_fields(std::array::from_ref(&expected))).unwrap();
             if n < (MAX_PENDING_INSTRUCTION-1) as u64 {
                 dynamic.push((n*4,wire,expected));
             } else {
@@ -595,7 +595,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         }
         // Once the writer catches up, dynamic compression must remain usable.
         let expected=field(b"x-after-pressure",b"resumed",false);
-        let wire=qpack.encode(400_000,vec![expected.clone()]).unwrap();
+        let wire=qpack.encode(400_000,borrow_fields(std::array::from_ref(&expected))).unwrap();
         let instruction=codec::instruction::be_encoder_instruction(&mut reader).await.unwrap();
         peer.on_encoder_instruction(instruction).unwrap();
         let (offset,prefix)=peer.begin_decode(400_000,&wire).unwrap();

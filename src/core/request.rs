@@ -92,31 +92,6 @@ impl<IO> Request<IO> {
         self.head.map(|head| head.headers.clone())
     }
 
-    /// Read pseudo-headers and regular fields under the same lock.
-    pub(crate) fn method_and_fields(&self) -> Result<(Method, Vec<Field>)> {
-        self.head.map(|head| {
-            let pseudo: [(&[u8], Option<&str>); 5] = [
-                (b":method", Some(head.method.as_str())),
-                (b":scheme", head.uri.scheme_str()),
-                (
-                    b":authority",
-                    head.uri.authority().map(http::uri::Authority::as_str),
-                ),
-                (
-                    b":path",
-                    head.uri
-                        .path_and_query()
-                        .map(http::uri::PathAndQuery::as_str),
-                ),
-                (
-                    b":protocol",
-                    head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
-                ),
-            ];
-            (head.method.clone(), head::fields(pseudo, &head.headers))
-        })
-    }
-
     /// Borrow the body window while holding the message handle.
     pub fn body(&self) -> &ArcWndBuf {
         &self.body
@@ -139,6 +114,28 @@ impl<IO> Request<IO> {
             _io: PhantomData,
         }
     }
+}
+
+pub(crate) fn fields(head: &http::request::Parts) -> impl Iterator<Item = Field<&[u8]>> {
+    let pseudo: [(&[u8], Option<&str>); 5] = [
+        (b":method", Some(head.method.as_str())),
+        (b":scheme", head.uri.scheme_str()),
+        (
+            b":authority",
+            head.uri.authority().map(http::uri::Authority::as_str),
+        ),
+        (
+            b":path",
+            head.uri
+                .path_and_query()
+                .map(http::uri::PathAndQuery::as_str),
+        ),
+        (
+            b":protocol",
+            head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
+        ),
+    ];
+    head::fields(pseudo, &head.headers)
 }
 
 impl Request<Write> {
@@ -173,24 +170,24 @@ impl Request<Write> {
         head.uri = uri.build().expect("existing URI components remain valid");
     }
 
-    fn head_then(&self, update: impl FnOnce(&mut http::request::Parts)) -> &Self {
+    fn head_map_replace(&self, f: impl FnOnce(&mut http::request::Parts)) -> &Self {
         self.head.map_inplace(|head| {
-            update(head);
+            f(head);
             Self::normalize_websocket_scheme(head);
         });
         self
     }
 
     pub fn set_method(&self, method: Method) -> &Self {
-        self.head_then(|head| head.method = method)
+        self.head_map_replace(|head| head.method = method)
     }
 
     pub fn set_uri(&self, uri: Uri) -> &Self {
-        self.head_then(|head| head.uri = uri)
+        self.head_map_replace(|head| head.uri = uri)
     }
 
     pub fn set_protocol(&self, protocol: &str) -> &Self {
-        self.head_then(|head| {
+        self.head_map_replace(|head| {
             head.extensions.insert(Arc::<str>::from(protocol));
         })
     }
@@ -227,7 +224,7 @@ impl Request<Write> {
 }
 
 impl Request<Read> {
-    pub(crate) fn parse_head(fields: Vec<Field>) -> Result<http::request::Parts> {
+    pub(crate) fn parse_head(fields: &[Field]) -> Result<http::request::Parts> {
         let mut method = None;
         let mut scheme = None;
         let mut authority = None;

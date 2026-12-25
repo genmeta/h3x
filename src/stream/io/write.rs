@@ -5,7 +5,11 @@ use tokio::io::AsyncWriteExt;
 use super::{super::ArcH3WriteStream, WriteRequest, WriteResponse};
 use crate::{
     ArcHead, ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
-    core::{Write, request::Request, response::Response},
+    core::{
+        Write,
+        request::{self, Request},
+        response::{self, Response},
+    },
     frame::MAX_DATA_CHUNK,
 };
 
@@ -26,7 +30,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
             }
             self.write_data_frame(&chunk).await?;
         }
-        self.write_trailer_frame(qpack, trailers.fields()).await
+        self.write_trailer_frame(qpack, trailers).await
     }
 
     fn fail(&mut self, body: &ArcWndBuf, error: &H3Error) {
@@ -39,8 +43,10 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
         async {
             request.head_ready().await?;
-            let (method, fields) = request.method_and_fields()?;
-            self.write_header_frame(&qpack, fields).await?;
+            let (method, headers) = request.head.map(|head| {
+                (head.method.clone(), self.encode_headers(&qpack, || request::fields(head)))
+            })?;
+            self.write_header_frame(headers?).await?;
             if method == Method::GET {
                 request
                     .body
@@ -69,8 +75,10 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             response.head_ready().await?;
             let method = request.map(|parts| parts.method.clone())?;
             drop(request);
-            let (status, fields) = response.status_and_fields()?;
-            self.write_header_frame(&qpack, fields).await?;
+            let (status, headers) = response.head.map(|head| {
+                (head.status, self.encode_headers(&qpack, || response::fields(head)))
+            })?;
+            self.write_header_frame(headers?).await?;
             if matches!(method, Method::HEAD | Method::OPTIONS)
                 || status.is_informational()
                 || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
