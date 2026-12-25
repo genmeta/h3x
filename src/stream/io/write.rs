@@ -4,7 +4,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
 use crate::{
-    ArcHead, ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
+    ArcHead, ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{
         Write,
         head::Safe,
@@ -49,6 +49,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
             request.head_ready().await?;
             let (length, headers) = request.head.map(|head| -> Result<_> {
                 Safe::Request.validate(&head.headers)?;
+                request::validate_target(head, request.bound_authority.as_ref())?;
                 let mut length = BodyLength::request(head)?;
                 if head.method == Method::GET {
                     length.finish()?;
@@ -79,6 +80,9 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             drop(request);
             let (length, headers) = response.head.map(|head| -> Result<_> {
                 Safe::Response.validate(&head.headers)?;
+                if !(200..=599).contains(&head.status.as_u16()) {
+                    return Err(H3ErrorCode::MessageError.stream("expected a final response status"));
+                }
                 let mut length = BodyLength::response(&method, head)?;
                 if method == Method::OPTIONS {
                     length.finish()?;

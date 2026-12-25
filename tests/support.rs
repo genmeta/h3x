@@ -203,7 +203,10 @@ pub fn connection_pair() -> (H3Connection<Connection>, H3Connection<Connection>)
         incoming_uni: Mutex::new(server_uni),
     }));
 
-    (H3Connection::new(client, Settings::default()).unwrap(), H3Connection::new(server, Settings::default()).unwrap())
+    (
+        H3Connection::new(client, "example.com", Settings::default()).unwrap(),
+        H3Connection::new(server, "client.example", Settings::default()).unwrap(),
+    )
 }
 
 fn bi_stream(id: StreamId) -> ((Stream, Stream), (Stream, Stream)) {

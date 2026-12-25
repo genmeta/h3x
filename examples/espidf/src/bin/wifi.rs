@@ -118,18 +118,18 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     )?;
     let mut init = QuicEndpoint::from(init_identity.clone());
     serve::configure(&mut init, h3x::Role::Server)?;
-    init.listen(Scope::Loopback | Scope::Internal, |(_, _, native)| {
+    init.listen(Scope::Loopback | Scope::Internal, |accepted| {
         tokio::spawn(async move {
-            if let Err(error) = serve::serve_connection(native, provisioning::respond).await {
+            if let Err(error) = serve::serve_connection(accepted, provisioning::respond).await {
                 eprintln!("HTTP3 init: {error}");
             }
         });
     })?;
     let mut lamp = QuicEndpoint::from(lamp_identity.clone());
     serve::configure(&mut lamp, h3x::Role::Server)?;
-    lamp.listen(Scope::Loopback | Scope::Internal | Scope::External, |(_, _, native)| {
+    lamp.listen(Scope::Loopback | Scope::Internal | Scope::External, |accepted| {
         tokio::spawn(async move {
-            if let Err(error) = serve::serve_connection(native, |request| serve::lamp(request, set_lamp)).await {
+            if let Err(error) = serve::serve_connection(accepted, |request| serve::lamp(request, set_lamp)).await {
                 eprintln!("HTTP3 lamp: {error}");
             }
         });

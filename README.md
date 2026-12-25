@@ -19,11 +19,16 @@ h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dqui
 Check out dquic alongside h3x at `../dquic`. The library and ESP-IDF example
 use the same local checkout for their QUIC dependencies.
 
-After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` directly to
-`H3Connection::new` inside a Tokio runtime. Its role comes from the QUIC handshake.
+After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` and the
+HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the
+port for a non-default origin, for example `example.org:8443`. The caller
+must authenticate the peer for that origin. The QUIC handshake sets the role.
 
-```rust,ignore
-let connection = h3x::H3Connection::new(native, h3x::Settings::default())?;
+```rust,no_run
+# fn open(native: qtransport::ArcConnection) -> h3x::Result<()> {
+let connection = h3x::H3Connection::new(native, "example.org", h3x::Settings::default())?;
+# Ok(())
+# }
 ```
 
 The connection drives the control and QPACK streams in the background.
@@ -43,6 +48,7 @@ use std::sync::Arc;
 
 let connection = h3x::H3Connection::reusable(
     native,
+    "example.org",
     h3x::Settings::default(),
     Arc::new(|error| eprintln!("Connection closing: {error}")),
     Arc::new(|goaway| eprintln!("First rejected stream ID: {}", goaway.id.inner())),
@@ -62,10 +68,9 @@ Stream-local failures stay with the request. The first local or peer GOAWAY
 invokes the callback once across all clones. Later peer GOAWAY frames can
 still lower the admission boundary. Callbacks run outside internal locks.
 
-`get`, `post`, `head`, `put`, `delete`, `patch`, `options`, `trace` and `query` take
-a path or a full URI. Use a full URI when the peer needs the scheme and authority.
-`options("*")` targets the whole server. Use `connect("example.org:443")` for
-CONNECT and `execute(method, uri)` for custom methods. Each call awaits QUIC
+Use paths or same-origin HTTPS URIs with `get`, `post`, `head`, `put`, `delete`,
+`patch`, `options`, `trace` and `query`. Use `options("*")` for server-wide OPTIONS
+and `execute(method, uri)` for custom methods. Each call awaits QUIC
 stream credit, then returns an `ArcRequest<Write>` and an `ArcResponse<Read>`
 with the same stream ID. The names `Request` and `Response` remain available
 as aliases for these handles.
@@ -83,6 +88,15 @@ response.read_to_end(&mut bytes).await?;
 # Ok(())
 # }
 ```
+
+`connection.authority()` returns the authority used for locally initiated
+requests. `Pool::get` and `Pool::add` use the service name as this authority.
+Paths passed to `set_uri` or `write_request` resolve against the same origin.
+An explicit URI must match the host and HTTPS port, with 443 as the default.
+The background writer checks the submitted target before QPACK encoding.
+A mismatch can surface as `H3_MESSAGE_ERROR` on `response.head_ready()` after
+local shutdown succeeds. Incoming requests retain their own authority for
+routing by the handler.
 
 Submit outgoing headers with the first nonempty write, flush or shutdown.
 Flush can start an upload before body bytes are available. Shutdown signals EOF.
@@ -164,7 +178,7 @@ use bytes::Bytes;
 use h3x::polyfill::{ReadResponse, WriteRequest};
 use http_body_util::{BodyExt, Full};
 
-let upload = http::Request::post("https://example.com/upload")
+let upload = http::Request::post("/upload")
     .body(Full::new(Bytes::from_static(b"hello"))).unwrap();
 let (request, response) = connection.post(upload.uri().clone()).await?;
 let ((), response) = tokio::try_join!(
@@ -188,7 +202,9 @@ task may still be sending data on QUIC. Native messages expose their window
 by reference through `body()`. Incoming HTTP bodies retain the reader until
 EOF or drop. Keep a native clone to stop or cancel with a specific code. The sender
 omits data and trailers for GET requests and for responses to HEAD or OPTIONS,
-as well as 1xx, 204 and 304 responses.
+as well as 204 and 304 responses. Both response writers accept one final status
+in the range 200–599. Readers skip informational responses before the final
+response and reject 101 (Switching Protocols).
 
 ## Errors
 
@@ -224,6 +240,10 @@ h3x uses exactly these server-initiated bidirectional streams so that the "serve
 
 ## CONNECT and WebSocket tunnels
 
+For ordinary CONNECT, pass the tunnel destination, for example
+`connection.connect("other.org:443")`. The destination can differ from the
+proxy's authority. Extended CONNECT uses the connection's HTTPS origin.
+
 Extended CONNECT support is enabled and advertised automatically by both
 `Settings::default()` and `Settings::new(...)`; no opt-in is required.
 For CONNECT, drive `write_request` concurrently with response reception and use
@@ -231,7 +251,7 @@ a streaming Body whose data producer can wait for the successful response.
 Ordinary requests can start before peer SETTINGS arrive. Only send Extended
 CONNECT when the peer has enabled it. h3x currently provides no application
 API to query the peer's setting. With the native API, use
-`connection.connect("https://example.com/chat").await?` and call
+`connection.connect("/chat").await?` and call
 `request.set_protocol("websocket")` before flushing the request headers.
 The peer can still reject a specific protocol.
 The caller controls acceptance, rejection and
@@ -264,5 +284,5 @@ Extended CONNECT stores `:protocol` as an `Arc<str>` in request extensions
 (`http::Request::builder().extension(Arc::<str>::from("websocket"))`).
 That extension type is reserved for `:protocol`; read it through
 `request.extensions().get::<Arc<str>>()`.
-For WebSocket CONNECT requests, outgoing `ws://` and `wss://` URIs are normalized
-to the required `http://` and `https://` target schemes respectively.
+A same-origin `wss://` URI is normalized to `https://` for WebSocket CONNECT.
+A `ws://` URI maps to `http://` and fails the HTTPS origin check.

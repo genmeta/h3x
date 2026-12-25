@@ -77,11 +77,11 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
                 book.add_sock_addr(direct.addr());
             }
             if step == 2 { advance_idle(19).await; }
-            let (peer, _, native) = timeout(Duration::from_secs(5), rx.recv()).await?.unwrap();
+            let (peer, local, native) = timeout(Duration::from_secs(5), rx.recv()).await?.unwrap();
             if step == 1 { assert!(lease_sent.elapsed() < Duration::from_secs(15)); }
             if step == 2 { assert!(lease_sent.elapsed() >= Duration::from_secs(20)); }
             assert_eq!(peer.unwrap().name(), lamp.name());
-            let connection = H3Connection::new(native, Default::default())?;
+            let connection = H3Connection::new(native, local.name(), Default::default())?;
             let (tx, mut requests) = mpsc::channel(1);
             let listener = connection.listen(|request, response| {
                 tx.try_send((request, response)).unwrap();

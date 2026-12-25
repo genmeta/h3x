@@ -1,6 +1,10 @@
 use std::{marker::PhantomData, sync::Arc};
 
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Uri,
+    header::HOST,
+    uri::{self, Authority, PathAndQuery, Scheme},
+};
 use qtransport::{GetStreamId, StreamId};
 
 use super::{
@@ -13,6 +17,7 @@ use crate::{ArcWndBuf, H3Error, H3ErrorCode, Result, qpack::Field};
 #[derive(Debug)]
 pub struct Request<IO> {
     stream_id: StreamId,
+    pub(crate) bound_authority: Option<Authority>,
     pub(crate) head: ArcHead<http::request::Parts>,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
@@ -29,7 +34,7 @@ impl<IO> Request<IO> {
     /// Build a request from its metadata and shared streaming body.
     pub fn from_parts(stream_id: StreamId, mut head: http::request::Parts, body: ArcWndBuf) -> Self {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
-        Self { stream_id, head: ArcHead::new(head), body, trailers, _io: PhantomData }
+        Self { stream_id, bound_authority: None, head: ArcHead::new(head), body, trailers, _io: PhantomData }
     }
 
     /// Wait for this request's head to be submitted.
@@ -57,11 +62,11 @@ impl<IO> Request<IO> {
     }
 
     pub fn authority(&self) -> Result<String> {
-        self.head.map(|head| head.uri.authority().map_or("", http::uri::Authority::as_str).to_owned())
+        self.head.map(|head| head.uri.authority().map_or("", Authority::as_str).to_owned())
     }
 
     pub fn path(&self) -> Result<String> {
-        self.head.map(|head| head.uri.path_and_query().map_or("", http::uri::PathAndQuery::as_str).to_owned())
+        self.head.map(|head| head.uri.path_and_query().map_or("", PathAndQuery::as_str).to_owned())
     }
 
     pub fn scheme(&self) -> Result<String> {
@@ -88,6 +93,7 @@ impl<IO> Request<IO> {
     pub(crate) fn clone(&self) -> Self {
         Self {
             stream_id: self.stream_id,
+            bound_authority: self.bound_authority.clone(),
             head: self.head.clone(),
             body: self.body.clone(),
             trailers: self.trailers.clone(),
@@ -96,51 +102,150 @@ impl<IO> Request<IO> {
     }
 }
 
+// RFC 3986 §§3.3–3.4. PathAndQuery also accepts unescaped characters and a bare query.
+fn valid_path(path: &str) -> bool {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return false;
+    }
+    let mut bytes = path.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            if !(0..2).all(|_| bytes.next().is_some_and(|b| b.is_ascii_hexdigit())) {
+                return false;
+            }
+        } else if !byte.is_ascii_alphanumeric() && !b"-._~!$&'()*+,;=:@/?".contains(&byte) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_authority(authority: &Authority) -> bool {
+    if authority.as_str().contains('@') {
+        return false;
+    }
+    let host = authority.host();
+    if host.is_empty() {
+        return false;
+    }
+    if host.contains(['[', ']']) {
+        let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return false;
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+    }
+    // Authority::port() alone cannot distinguish an absent port from an invalid one.
+    let suffix = &authority.as_str()[host.len()..];
+    suffix.is_empty()
+        || suffix.strip_prefix(':').is_some_and(|port| !port.starts_with('+') && port.parse::<u16>().is_ok())
+}
+
+pub(crate) fn validate_target(head: &http::request::Parts, bound: Option<&Authority>) -> Result<()> {
+    let uri = &head.uri;
+    let authority = uri.authority().ok_or_else(|| H3ErrorCode::MessageError.stream("missing request authority"))?;
+    let mut hosts = head.headers.get_all(HOST).iter();
+    if let Some(host) = hosts.next()
+        && (hosts.next().is_some() || !host.as_bytes().eq_ignore_ascii_case(authority.as_str().as_bytes()))
+    {
+        return Err(H3ErrorCode::MessageError.stream("duplicate or conflicting Host"));
+    }
+    if !valid_authority(authority) {
+        return Err(H3ErrorCode::MessageError.stream("invalid request authority"));
+    }
+
+    let protocol = head.extensions.get::<Arc<str>>().map(AsRef::as_ref);
+    if head.method == Method::CONNECT && protocol.is_none() {
+        if authority.port().is_none() || uri.scheme().is_some() || uri.path_and_query().is_some() {
+            return Err(H3ErrorCode::MessageError.stream("CONNECT requires only host:port"));
+        }
+        return Ok(());
+    }
+    let scheme = uri.scheme_str().ok_or_else(|| H3ErrorCode::MessageError.stream("missing :scheme"))?;
+    if let Some(bound) = bound
+        && (scheme != "https"
+            || !authority.host().eq_ignore_ascii_case(bound.host())
+            || authority.port_u16().unwrap_or(443) != bound.port_u16().unwrap_or(443))
+    {
+        return Err(H3ErrorCode::MessageError.stream("request target outside the connection origin"));
+    }
+    if !scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return Err(H3ErrorCode::MessageError.stream("invalid :scheme"));
+    }
+    let path = uri.path_and_query().ok_or_else(|| H3ErrorCode::MessageError.stream("missing :path"))?.as_str();
+    if !valid_path(path) && !(head.method == Method::OPTIONS && path == "*") {
+        return Err(H3ErrorCode::MessageError.stream("invalid :path"));
+    }
+    if let Some(protocol) = protocol {
+        if head.method != Method::CONNECT
+            || protocol.is_empty()
+            || !protocol.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err(H3ErrorCode::MessageError.stream("invalid :protocol"));
+        }
+        if protocol == "websocket" && !matches!(scheme, "http" | "https") {
+            return Err(H3ErrorCode::MessageError.stream("invalid WebSocket :scheme"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn fields(head: &http::request::Parts) -> impl Iterator<Item = Field<&[u8]>> {
     let pseudo: [(&[u8], Option<&str>); 5] = [
         (b":method", Some(head.method.as_str())),
         (b":scheme", head.uri.scheme_str()),
-        (b":authority", head.uri.authority().map(http::uri::Authority::as_str)),
-        (b":path", head.uri.path_and_query().map(http::uri::PathAndQuery::as_str)),
+        (b":authority", head.uri.authority().map(Authority::as_str)),
+        (b":path", head.uri.path_and_query().map(PathAndQuery::as_str)),
         (b":protocol", head.extensions.get::<Arc<str>>().map(AsRef::as_ref)),
     ];
     head::fields(pseudo, &head.headers)
 }
 
 impl Request<Write> {
-    pub(crate) fn from_http(stream_id: StreamId, request: http::Request<ArcWndBuf>) -> Self {
+    pub(crate) fn from_http(stream_id: StreamId, request: http::Request<ArcWndBuf>, authority: Authority) -> Self {
         let (mut head, body) = request.into_parts();
         head.version = http::Version::HTTP_3;
-        Self::normalize_websocket_scheme(&mut head);
-        Self::from_parts(stream_id, head, body)
+        Self::normalize_target(&mut head, Some(&authority));
+        let mut request = Self::from_parts(stream_id, head, body);
+        request.bound_authority = Some(authority);
+        request
     }
 
-    pub(crate) fn normalize_websocket_scheme(head: &mut http::request::Parts) {
-        if head.method != Method::CONNECT || head.extensions.get::<Arc<str>>().map(AsRef::as_ref) != Some("websocket") {
-            return;
-        }
-        let Some(scheme) = head.uri.scheme_str() else {
-            return;
+    fn normalize_target(head: &mut http::request::Parts, bound: Option<&Authority>) {
+        let authority = bound.filter(|_| head.uri.authority().is_none());
+        let websocket =
+            head.method == Method::CONNECT && head.extensions.get::<Arc<str>>().map(AsRef::as_ref) == Some("websocket");
+        let scheme = match head.uri.scheme_str() {
+            Some("ws") if websocket => Some(Scheme::HTTP),
+            Some("wss") if websocket => Some(Scheme::HTTPS),
+            _ => None,
         };
-        let scheme = match scheme {
-            "ws" => "http",
-            "wss" => "https",
-            _ => return,
-        };
-        let mut uri = Uri::builder().scheme(scheme);
-        if let Some(authority) = head.uri.authority() {
-            uri = uri.authority(authority.clone());
+        // A URI like https://example.org?q=1 needs a leading slash in :path.
+        let path = head
+            .uri
+            .path_and_query()
+            .filter(|path| path.as_str().starts_with('?'))
+            .and_then(|path| PathAndQuery::try_from(format!("/{}", path.as_str())).ok());
+        if authority.is_some() || scheme.is_some() || path.is_some() {
+            let mut uri = std::mem::take(&mut head.uri).into_parts();
+            if let Some(authority) = authority {
+                uri.authority = Some(authority.clone());
+                uri.scheme = Some(Scheme::HTTPS);
+            } else if let Some(scheme) = scheme {
+                uri.scheme = Some(scheme);
+            }
+            uri.path_and_query = Some(path.or(uri.path_and_query).unwrap_or_else(|| PathAndQuery::from_static("/")));
+            head.uri = Uri::from_parts(uri).expect("existing URI components remain valid");
         }
-        if let Some(path) = head.uri.path_and_query() {
-            uri = uri.path_and_query(path.clone());
-        }
-        head.uri = uri.build().expect("existing URI components remain valid");
     }
 
-    fn head_map_replace(&self, f: impl FnOnce(&mut http::request::Parts)) -> &Self {
+    pub(crate) fn head_map_replace(&self, f: impl FnOnce(&mut http::request::Parts)) -> &Self {
         self.head.map_inplace(|head| {
             f(head);
-            Self::normalize_websocket_scheme(head);
+            Self::normalize_target(head, self.bound_authority.as_ref());
         });
         self
     }
@@ -193,10 +298,7 @@ impl Request<Write> {
 impl Request<Read> {
     pub(crate) fn parse_head(fields: &mut dyn Iterator<Item = Field>) -> Result<http::request::Parts> {
         let mut method = None;
-        let mut scheme = None;
-        let mut authority = None;
-        let mut path = None;
-        let mut protocol = None;
+        let mut uri = uri::Parts::default();
         let mut request = http::Request::new(());
 
         for field in fields {
@@ -212,34 +314,34 @@ impl Request<Read> {
                     }
                 }
                 b":scheme" => {
-                    let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :scheme"))?
-                        .to_owned();
-                    if scheme.replace(value).is_some() {
+                    let value = Scheme::try_from(field.value.as_ref())
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :scheme"))?;
+                    if uri.scheme.replace(value).is_some() {
                         return Err(H3ErrorCode::MessageError.stream("duplicate :scheme"));
                     }
                 }
                 b":authority" => {
-                    let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :authority"))?
-                        .to_owned();
-                    if authority.replace(value).is_some() {
+                    let value = Authority::from_maybe_shared(field.value)
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :authority"))?;
+                    if uri.authority.replace(value).is_some() {
                         return Err(H3ErrorCode::MessageError.stream("duplicate :authority"));
                     }
                 }
                 b":path" => {
-                    let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :path"))?
-                        .to_owned();
-                    if path.replace(value).is_some() {
+                    // PathAndQuery silently strips fragments.
+                    if field.value.contains(&b'#') {
+                        return Err(H3ErrorCode::MessageError.stream("fragment in :path"));
+                    }
+                    let value = PathAndQuery::from_maybe_shared(field.value)
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :path"))?;
+                    if uri.path_and_query.replace(value).is_some() {
                         return Err(H3ErrorCode::MessageError.stream("duplicate :path"));
                     }
                 }
                 b":protocol" => {
                     let value = std::str::from_utf8(&field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :protocol"))?
-                        .to_owned();
-                    if protocol.replace(value).is_some() {
+                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid :protocol"))?;
+                    if request.extensions_mut().insert(Arc::<str>::from(value)).is_some() {
                         return Err(H3ErrorCode::MessageError.stream("duplicate :protocol"));
                     }
                 }
@@ -252,23 +354,21 @@ impl Request<Read> {
 
         let method = method.ok_or_else(|| H3ErrorCode::MessageError.stream("missing or invalid :method"))?;
 
-        let mut uri = Uri::builder();
-        if let Some(scheme) = &scheme {
-            uri = uri.scheme(scheme.as_str());
-        }
-        if let Some(authority) = &authority {
-            uri = uri.authority(authority.as_str());
-        }
-        if let Some(path) = &path {
-            uri = uri.path_and_query(path.as_str());
+        if method != Method::CONNECT
+            && uri.authority.is_none()
+            && let Some(host) = request.headers().get(HOST)
+        {
+            uri.authority = Some(
+                Authority::try_from(host.as_bytes()).map_err(|_| H3ErrorCode::MessageError.stream("invalid Host"))?,
+            );
         }
         *request.method_mut() = method;
-        *request.uri_mut() = uri.build().map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
+        *request.uri_mut() =
+            Uri::from_parts(uri).map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         *request.version_mut() = http::Version::HTTP_3;
-        if let Some(protocol) = protocol {
-            request.extensions_mut().insert(Arc::<str>::from(protocol));
-        }
-        Ok(request.into_parts().0)
+        let (head, _) = request.into_parts();
+        validate_target(&head, None)?;
+        Ok(head)
     }
 }
 

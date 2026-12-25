@@ -236,6 +236,7 @@ async fn terminate_after_first_response_chunk(payload: &[u8], end: ResponseEnd) 
             }))),
             progress: progress.clone(),
         },
+        "example.com",
         Settings::default(),
     )
     .unwrap();
@@ -314,6 +315,7 @@ async fn accept_error_fails_later_goaway_and_releases_idle_critical_writers() {
     let writers = Arc::new(std::sync::Mutex::new(Vec::new()));
     let connection = H3Connection::new(
         IoFailureTransport { failure: failure.clone(), writers: writers.clone() },
+        "example.com",
         Settings::default(),
     )
     .unwrap();

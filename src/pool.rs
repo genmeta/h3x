@@ -1,4 +1,4 @@
-//! Outbound and accepted HTTP/3 connections grouped by service name.
+//! Outbound and accepted HTTP/3 connections grouped by HTTPS authority.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -92,6 +92,7 @@ pub struct Pool<T: Transport> {
 }
 
 impl<T: Transport + Clone> Pool<T> {
+    /// The service name is the HTTPS authority, including any non-default port.
     /// The factory connects QUIC. The pool sets up HTTP/3 and handles eviction.
     pub fn new<Fut>(factory: impl Fn(String) -> Fut + Send + Sync + 'static) -> Self
     where
@@ -106,6 +107,7 @@ impl<T: Transport + Clone> Pool<T> {
         id: u32,
         quic_conn: T,
     ) -> Result<H3Connection<T>> {
+        let authority = servname.clone();
         let evict = move || {
             if let Some(connections) = connections.upgrade() {
                 ArcConnections(connections).remove(&servname, id);
@@ -114,6 +116,7 @@ impl<T: Transport + Clone> Pool<T> {
         let on_error = evict.clone();
         H3Connection::reusable(
             quic_conn,
+            authority.as_ref(),
             Settings::default(),
             Arc::new(move |_| on_error()),
             Arc::new(move |_| evict()),

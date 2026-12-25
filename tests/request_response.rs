@@ -43,6 +43,25 @@ async fn content_length_request_and_response() {
 }
 
 #[tokio::test]
+async fn adapter_resolves_relative_paths_and_rejects_cross_origin_replacements() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = connection_pair();
+        let (writer, response) = client.get("/").await.unwrap();
+        writer.write_request(http::Request::get("https://other.org/").body(Body::default()).unwrap()).await.unwrap();
+        assert_eq!(response.head_ready().await.unwrap_err().code, h3x::H3ErrorCode::MessageError);
+
+        let (writer, response) = client.post("/").await.unwrap();
+        writer.write_request(http::Request::post("/items").body(Body::default()).unwrap()).await.unwrap();
+        let (request, mut reply) = support::incoming(&server).await;
+        assert_eq!(request.uri().unwrap(), "https://example.com/items");
+        reply.shutdown().await.unwrap();
+        response.head_ready().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn adapters_keep_submitted_heads_when_sending_bodies() {
     let (client, server) = connection_pair();
     let (mut ws, rs) = client.post("/echo").await.unwrap();
