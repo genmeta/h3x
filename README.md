@@ -248,9 +248,12 @@ Extended CONNECT support is enabled and advertised automatically by both
 `Settings::default()` and `Settings::new(...)`; no opt-in is required.
 For CONNECT, drive `write_request` concurrently with response reception and use
 a streaming Body whose data producer can wait for the successful response.
-Ordinary requests can start before peer SETTINGS arrive. Only send Extended
-CONNECT when the peer has enabled it. h3x currently provides no application
-API to query the peer's setting. With the native API, use
+Ordinary requests, including ordinary CONNECT, can start before peer SETTINGS
+arrive. The background writer waits for peer SETTINGS before encoding an
+Extended CONNECT request. If the peer omits or disables the setting, only
+that stream fails with `H3_REQUEST_CANCELLED`. Check `response.head_ready()`
+or `read_response` even if the local flush succeeded. Cancel the request if
+the peer does not send SETTINGS before your deadline. With the native API, use
 `connection.connect("/chat").await?` and call
 `request.set_protocol("websocket")` before flushing the request headers.
 The peer can still reject a specific protocol.

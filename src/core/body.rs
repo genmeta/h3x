@@ -184,6 +184,18 @@ impl ArcWndBuf {
         poll_fn(|cx| self.poll_read_chunk(cx, limit)).await
     }
 
+    /// Wait in place of the body reader, leaving queued data and EOF untouched.
+    pub(crate) async fn cancelled(&self) -> H3Error {
+        poll_fn(|cx| match &mut *self.0.lock().unwrap() {
+            Err(error) => Poll::Ready(error.clone()),
+            Ok(window) => {
+                window.read_waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
     /// Transfer as many bytes as currently fit into the bounded queue. Only
     /// the accepted prefix is removed from `bytes`; Pending leaves it intact.
     /// Accepted bytes share their backing allocations. A later write of the

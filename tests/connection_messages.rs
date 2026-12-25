@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use h3x::{H3ErrorCode, Role};
+use h3x::{H3Connection, H3ErrorCode, Role, Settings, Transport};
 use http::{HeaderValue, Method, StatusCode, header};
 use qtransport::{GetStreamId, StreamId};
 use tokio::{
@@ -139,6 +139,106 @@ async fn path_replacements_and_extended_connect_use_the_bound_authority() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn extended_connect_waits_for_settings_without_blocking_other_streams() {
+    use h3x::CancelStream;
+
+    let (client, peer) = support::transport_pair();
+    let conn = H3Connection::new(client, "example.com", Settings::default()).unwrap();
+    let (mut cancelled, response) = conn.connect("/cancel").await.unwrap();
+    cancelled.set_protocol("websocket");
+    cancelled.flush().await.unwrap();
+    let (_, _cancelled_stream) = peer.accept_bi().await.unwrap();
+
+    let mut streams = Vec::new();
+    for path in ["/chat", "/other"] {
+        let (mut request, response) = conn.get(path).await.unwrap();
+        request.set_method(Method::CONNECT).set_protocol("websocket");
+        request.write_all(b"early").await.unwrap();
+        request.shutdown().await.unwrap();
+        let (_, stream) = peer.accept_bi().await.unwrap();
+        streams.push((stream, response));
+    }
+    let (mut plain, _reply) = conn.connect("proxy.example:443").await.unwrap();
+    plain.flush().await.unwrap();
+    let (_, (mut wire, _writer)) = peer.accept_bi().await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(1), wire.read_u8()).await.unwrap().unwrap(), 1);
+    for ((wire, _), _) in &mut streams {
+        assert!(timeout(Duration::from_millis(10), wire.read_u8()).await.is_err());
+    }
+
+    cancelled.cancel(H3ErrorCode::RequestCancelled.into());
+    let error = timeout(Duration::from_secs(1), response.head_ready()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::RequestCancelled);
+
+    let (_, mut control) = peer.open_uni().await.unwrap().unwrap();
+    control.write_all(&[0, 4, 2, 8, 1]).await.unwrap();
+    for ((mut wire, _writer), _response) in streams {
+        let mut bytes = Vec::new();
+        timeout(Duration::from_secs(1), wire.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        assert_eq!(bytes[0], 1);
+        assert!(bytes.ends_with(b"\x00\x05early"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn extended_connect_disabled_or_omitted_only_cancels_the_request() {
+    for settings in [&[0, 4, 0][..], &[0, 4, 2, 8, 0]] {
+        let (client, peer) = support::transport_pair();
+        let conn = H3Connection::new(client, "example.com", Settings::default()).unwrap();
+        let (_, mut control) = peer.open_uni().await.unwrap().unwrap();
+        control.write_all(settings).await.unwrap();
+        for _ in 0..2 {
+            let (mut request, response) = conn.connect("/chat").await.unwrap();
+            request.set_protocol("websocket");
+            request.flush().await.unwrap();
+            let (_, (mut wire, _writer)) = peer.accept_bi().await.unwrap();
+            let error = timeout(Duration::from_secs(1), response.head_ready()).await.unwrap().unwrap_err();
+            assert!(matches!(error, h3x::H3Error::Stream(_)));
+            assert_eq!(error.code, H3ErrorCode::RequestCancelled);
+            assert!(error.reason.contains("Extended CONNECT"));
+            assert_eq!(h3x::H3Error::from_stream_io(wire.read_u8().await.unwrap_err()).code, error.code);
+        }
+        let (mut request, _response) = conn.get("/ok").await.unwrap();
+        request.shutdown().await.unwrap();
+        let (_, (mut wire, _writer)) = peer.accept_bi().await.unwrap();
+        assert_eq!(timeout(Duration::from_secs(1), wire.read_u8()).await.unwrap().unwrap(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn goaway_rejects_a_waiting_extended_connect_before_it_can_send() {
+    let (client, peer) = support::transport_pair();
+    let conn = H3Connection::new(client, "example.com", Settings::default()).unwrap();
+    let (mut request, response) = conn.connect("/chat").await.unwrap();
+    request.set_protocol("websocket");
+    request.flush().await.unwrap();
+    let (_, (mut wire, _writer)) = peer.accept_bi().await.unwrap();
+    assert!(timeout(Duration::from_millis(10), wire.read_u8()).await.is_err());
+    let (_, mut control) = peer.open_uni().await.unwrap().unwrap();
+    // Both frames are available before the waiting writer runs again.
+    control.write_all(&[0, 4, 2, 8, 1, 7, 1, 0]).await.unwrap();
+    let error = timeout(Duration::from_secs(1), response.head_ready()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::RequestRejected);
+    assert_eq!(h3x::H3Error::from_stream_io(wire.read_u8().await.unwrap_err()).code, error.code);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_extended_connect_uses_the_peer_field_limit_before_encoding() {
+    let (peer, server) = support::transport_pair();
+    let conn = H3Connection::new(server, "client.example", Settings::default()).unwrap();
+    let (mut request, response) = conn.connect("/chat").await.unwrap();
+    request.set_protocol("websocket");
+    request.flush().await.unwrap();
+    let (_, (mut wire, _writer)) = peer.accept_bi().await.unwrap();
+    assert!(timeout(Duration::from_millis(10), wire.read_u8()).await.is_err());
+    let (_, mut control) = peer.open_uni().await.unwrap().unwrap();
+    // ENABLE_CONNECT_PROTOCOL = 1, MAX_FIELD_SECTION_SIZE = 0.
+    control.write_all(&[0, 4, 4, 8, 1, 6, 0]).await.unwrap();
+    let error = timeout(Duration::from_secs(1), response.head_ready()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::ExcessiveLoad);
 }
 
 #[tokio::test]
@@ -282,8 +382,6 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
 
 #[tokio::test]
 async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() {
-    use h3x::Transport;
-
     timeout(Duration::from_secs(3), async {
         let (client, server) = support::connection_pair();
         let listening = tokio::spawn(async move {

@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    ArcQpack, Goaway, H3Error, H3ErrorCode, Result, Role, Settings, Transport,
+    ArcQpack, FutureValue, Goaway, H3Error, H3ErrorCode, Result, Role, Settings, Transport,
     frame::{self, Control as ControlFrame, Frame, StreamType, WriteControl as _, be_control},
     qpack::{
         MAX_PENDING_INSTRUCTION,
@@ -24,7 +24,10 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Control(mpsc::Sender<StreamId>);
+pub(crate) struct Control {
+    goaway: mpsc::Sender<StreamId>,
+    pub(crate) extended_connect: FutureValue<bool>,
+}
 
 impl Control {
     pub(crate) fn new<T: Transport + Clone>(
@@ -57,17 +60,22 @@ impl Control {
                 std::future::pending::<()>().await;
             }
         });
+        let control = Self { goaway: tx, extended_connect: FutureValue::default() };
+        let extended_connect = control.extended_connect.clone();
         tokio::spawn(async move {
-            let error = Self::always_accept_uni(quic_conn, qpack, client_streams, goaway_cb).await;
+            let error = Self::always_accept_uni(quic_conn, qpack, client_streams, extended_connect, goaway_cb).await;
             // The sender may be idle waiting for GOAWAY.
             sender.abort();
             error_cb(error);
         });
-        Self(tx)
+        control
     }
 
     pub(crate) async fn goaway(&self, max_sid: StreamId) -> Result<()> {
-        self.0.send(max_sid).await.map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
+        self.goaway
+            .send(max_sid)
+            .await
+            .map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
     }
 
     async fn send_control(
@@ -92,6 +100,7 @@ impl Control {
         quic_conn: T,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
+        extended_connect: FutureValue<bool>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> H3Error {
         let critical = Arc::new(AtomicU8::new(0));
@@ -102,6 +111,7 @@ impl Control {
                     let error = H3Error::from(error);
                     // Idle QPACK writers are waiting on queues.
                     qpack.on_conn_error(error.clone());
+                    extended_connect.set_error(error.clone());
                     return error;
                 }
             };
@@ -109,11 +119,20 @@ impl Control {
             let quic_conn = quic_conn.clone();
             let qpack = qpack.clone();
             let client_streams = client_streams.clone();
+            let extended_connect = extended_connect.clone();
             let critical = critical.clone();
             let goaway_cb = goaway_cb.clone();
             tokio::spawn(async move {
-                if let Err(error) =
-                    Self::process_uni(recv, quic_conn.role(), &qpack, &client_streams, &critical, &*goaway_cb).await
+                if let Err(error) = Self::process_uni(
+                    recv,
+                    quic_conn.role(),
+                    &qpack,
+                    &client_streams,
+                    &critical,
+                    &extended_connect,
+                    &*goaway_cb,
+                )
+                .await
                     && !error.is_transport()
                 {
                     drop(quic_conn.close(error.code.into(), &error.reason));
@@ -128,6 +147,7 @@ impl Control {
         qpack: &ArcQpack,
         client_streams: &ArcH3Streams<T, Client>,
         critical: &AtomicU8,
+        extended_connect: &FutureValue<bool>,
         goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
     ) -> Result<()> {
         let Some(stream_type) = frame::be_stream_type(&mut recv).await? else {
@@ -139,7 +159,9 @@ impl Control {
             return Err(H3ErrorCode::StreamCreationError.connection(format!("duplicate peer {stream_type:?} stream")));
         }
         match stream_type {
-            StreamType::Control => Self::recv_control_stream(&mut recv, role, qpack, client_streams, goaway_cb).await,
+            StreamType::Control => {
+                Self::recv_control_stream(&mut recv, role, qpack, client_streams, extended_connect, goaway_cb).await
+            }
             StreamType::QpackEncoder => Self::recv_encoder_stream(&mut recv, qpack).await,
             StreamType::QpackDecoder => Self::recv_decoder_stream(&mut recv, qpack).await,
             StreamType::Push => Err(reject_push_stream(role)),
@@ -151,10 +173,14 @@ impl Control {
         role: Role,
         qpack: &ArcQpack,
         client_streams: &ArcH3Streams<T, Client>,
+        extended_connect: &FutureValue<bool>,
         goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
     ) -> Result<()> {
         match be_control(recv).await {
-            Ok(ControlFrame::Settings(frame)) => qpack.on_settings(&frame.payload)?,
+            Ok(ControlFrame::Settings(frame)) => {
+                qpack.on_settings(&frame.payload)?;
+                extended_connect.set(frame.payload.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1));
+            }
             Err(error) if error.code != H3ErrorCode::FrameUnexpected => return Err(error),
             Err(error) => {
                 return Err(H3ErrorCode::MissingSettings

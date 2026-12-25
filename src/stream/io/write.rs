@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use http::Method;
 use qtransport::{CancelStream, GetStreamId};
 use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
 use crate::{
-    ArcHead, ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
+    ArcHead, ArcQpack, ArcWndBuf, FutureValue, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{
         Write,
         head::Safe,
@@ -43,10 +45,30 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
     }
 }
 
+async fn wait_for_extended_connect(extended_connect: FutureValue<bool>, body: &ArcWndBuf) -> Result<()> {
+    let enabled = tokio::select! {
+        biased;
+        error = body.cancelled() => return Err(error),
+        result = extended_connect => result,
+    };
+    match enabled {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(H3ErrorCode::RequestCancelled.stream("peer did not enable Extended CONNECT")),
+        Err(Ok(error)) => Err(error),
+        Err(Err(_)) => Err(H3ErrorCode::RequestCancelled.stream("SETTINGS wait cancelled")),
+    }
+}
+
 impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<T> {
-    async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
+    async fn write_request(
+        mut self,
+        mut request: Request<Write>,
+        qpack: ArcQpack,
+        extended_connect: FutureValue<bool>,
+    ) -> Result<()> {
         async {
             request.head_ready().await?;
+            let encode = |head: &http::request::Parts| self.encode_headers(&qpack, || request::fields(head));
             let (length, headers) = request.head.map(|head| -> Result<_> {
                 Safe::Request.validate(&head.headers)?;
                 request::validate_target(head, request.bound_authority.as_ref())?;
@@ -55,9 +77,19 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
                     length.finish()?;
                     length = BodyLength::NoBody;
                 }
-                let headers = self.encode_headers(&qpack, || request::fields(head))?;
-                Ok((length, headers))
+                // RFC 9220 §3: defer QPACK until the peer enables Extended CONNECT.
+                if head.method == Method::CONNECT && head.extensions.get::<Arc<str>>().is_some() {
+                    return Ok((length, None));
+                }
+                Ok((length, Some(encode(head)?)))
             })??;
+            let headers = match headers {
+                Some(headers) => headers,
+                None => {
+                    wait_for_extended_connect(extended_connect, &request.body).await?;
+                    request.head.map(encode)??
+                }
+            };
             self.write_header_frame(headers).await?;
             self.write_body(&qpack, &mut request.body, &request.trailers, length).await?;
             self.shutdown().await.map_err(H3Error::from_stream_io)

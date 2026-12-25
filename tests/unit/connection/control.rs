@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use qbase::{role::Client, varint::VarInt};
 
-use super::TestTransport;
+use super::{Io, TestTransport, connection};
 use crate::{
     ArcQpack, H3Error, H3ErrorCode, Role, Settings,
     control::Control,
@@ -18,6 +18,25 @@ fn vi(value: u64) -> VarInt {
 
 fn streams(qpack: &ArcQpack) -> ArcH3Streams<TestTransport, Client> {
     ArcH3Streams::new(TestTransport::new(None, None), qpack.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn extended_connect_waiter_preserves_the_connection_error_before_settings() {
+    use tokio::{
+        io::AsyncWriteExt,
+        time::{Duration, timeout},
+    };
+
+    let id = qbase::sid::StreamId::from(vi(0));
+    let reader = Io { pending_read: true, ..Io::default() };
+    let conn = connection(TestTransport::new(Some((id, (reader, Io::default()))), None));
+    let (mut request, response) = conn.connect("/chat").await.unwrap();
+    request.set_protocol("websocket");
+    request.flush().await.unwrap();
+    tokio::task::yield_now().await;
+    let expected = H3ErrorCode::SettingsError.connection("invalid settings");
+    conn.close(expected.code.into(), &expected.reason).await;
+    assert_eq!(timeout(Duration::from_secs(1), response.head_ready()).await.unwrap(), Err(expected));
 }
 
 #[test]
@@ -38,9 +57,16 @@ async fn peer_settings_limit_subsequent_encoding_only() {
     let encoded = qpack.encode(0, borrow_fields(&fields)).unwrap();
     let mut wire = Vec::new();
     wire.put_control(&ControlFrame::Settings(Frame::new(Settings::new(vi(0), vi(0), vi(0))).unwrap()));
-    let error = Control::recv_control_stream(&mut wire.as_slice(), Role::Client, &qpack, &streams(&qpack), &|_| {})
-        .await
-        .unwrap_err();
+    let error = Control::recv_control_stream(
+        &mut wire.as_slice(),
+        Role::Client,
+        &qpack,
+        &streams(&qpack),
+        &Default::default(),
+        &|_| {},
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::ClosedCriticalStream);
     assert_eq!(qpack.encode(4, borrow_fields(&fields)).unwrap_err().code, H3ErrorCode::ExcessiveLoad);
     assert!(qpack.decode(0, encoded, |decoded| Ok(decoded.eq(fields.iter().cloned()))).await.unwrap());
@@ -57,9 +83,14 @@ async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
     for id in [8, 8, 4] {
         wire.put_control(&ControlFrame::Goaway(Frame::new(frame::Goaway { id: vi(id) }).unwrap()));
     }
-    let error = Control::recv_control_stream(&mut wire.as_slice(), Role::Client, &qpack, &client, &|frame| {
-        observed.lock().unwrap().push(frame.id.inner())
-    })
+    let error = Control::recv_control_stream(
+        &mut wire.as_slice(),
+        Role::Client,
+        &qpack,
+        &client,
+        &Default::default(),
+        &|frame| observed.lock().unwrap().push(frame.id.inner()),
+    )
     .await
     .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::ClosedCriticalStream);
@@ -84,9 +115,16 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
         (&[4, 0, 42, 2, 1][..], H3ErrorCode::ClosedCriticalStream),
     ] {
         let qpack = ArcQpack::new(&Settings::default()).unwrap();
-        let error = Control::recv_control_stream(&mut &*wire, Role::Client, &qpack, &streams(&qpack), &|_| {})
-            .await
-            .unwrap_err();
+        let error = Control::recv_control_stream(
+            &mut &*wire,
+            Role::Client,
+            &qpack,
+            &streams(&qpack),
+            &Default::default(),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, expected, "{wire:?}");
     }
 }
