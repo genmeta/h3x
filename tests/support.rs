@@ -177,8 +177,8 @@ impl Transport for Connection {
     }
 }
 
-/// Build the client and server halves of one in-memory HTTP/3 connection.
-pub fn connection_pair() -> (H3Connection<Connection>, H3Connection<Connection>) {
+/// Leave the control streams to the test when it needs to supply peer SETTINGS.
+pub fn transport_pair() -> (Connection, Connection) {
     let (client_bi, server_bi) = mpsc::unbounded_channel();
     let (server_bi_reply, client_bi_reply) = mpsc::unbounded_channel();
     let (client_uni, server_uni) = mpsc::unbounded_channel();
@@ -203,6 +203,12 @@ pub fn connection_pair() -> (H3Connection<Connection>, H3Connection<Connection>)
         incoming_uni: Mutex::new(server_uni),
     }));
 
+    (client, server)
+}
+
+/// Build the client and server halves of one in-memory HTTP/3 connection.
+pub fn connection_pair() -> (H3Connection<Connection>, H3Connection<Connection>) {
+    let (client, server) = transport_pair();
     (
         H3Connection::new(client, "example.com", Settings::default()).unwrap(),
         H3Connection::new(server, "client.example", Settings::default()).unwrap(),

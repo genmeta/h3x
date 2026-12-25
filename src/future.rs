@@ -55,6 +55,10 @@ impl<T, E> FutureValue<T, E> {
         self.finish(FutureValueInner::Ready(Ok(value)))
     }
 
+    pub(crate) fn set_error(&self, error: E) -> bool {
+        self.finish(FutureValueInner::Ready(Err(error)))
+    }
+
     fn finish(&self, result: FutureValueInner<Result<T, E>>) -> bool {
         let wakers = {
             let mut state = self.inner.write().unwrap();

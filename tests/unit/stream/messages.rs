@@ -46,7 +46,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
             http::Request::new(ArcWndBuf::with_capacity(128)),
             http::uri::Authority::from_static("example.com"),
         );
-        let mut sending = Box::pin(send.write_request(request.clone(), qa.clone()));
+        let mut sending = Box::pin(send.write_request(request.clone(), qa.clone(), Default::default()));
         assert!(futures::poll!(&mut sending).is_pending());
         assert!(write.0.bytes.lock().unwrap().is_empty());
         let sending = tokio::spawn(sending);
@@ -152,7 +152,7 @@ async fn outgoing_content_length_is_checked_before_headers_data_and_trailers() {
         request.write_all(b"ab").await.unwrap();
         request.set_trailer(header::ETAG, HeaderValue::from_static("done"));
         request.shutdown().await.unwrap();
-        let error = send.write_request(request, qpack()).await.unwrap_err();
+        let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         let bytes = std::mem::take(&mut *wire.0.bytes.lock().unwrap());
@@ -249,7 +249,7 @@ async fn invalid_outgoing_targets_never_reach_the_wire() {
             request.set_header(header::HOST, HeaderValue::from_static(host));
         }
         request.shutdown().await.unwrap();
-        let error = send.write_request(request, qpack()).await.unwrap_err();
+        let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         assert!(wire.0.bytes.lock().unwrap().is_empty());
@@ -285,7 +285,7 @@ async fn invalid_outgoing_fields_never_reach_the_wire() {
     request.set_header(header::TE, HeaderValue::from_static("trailers"));
     request.append_header(header::TE, HeaderValue::from_static("gzip"));
     request.shutdown().await.unwrap();
-    let error = send.write_request(request, qpack()).await.unwrap_err();
+    let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::MessageError);
     assert!(!error.is_connection());
     assert!(wire.0.bytes.lock().unwrap().is_empty());
@@ -337,7 +337,7 @@ async fn cancellation_before_submission_wakes_the_writer_without_sending_headers
         http::Request::new(ArcWndBuf::with_capacity(1)),
         http::uri::Authority::from_static("example.org"),
     );
-    let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack()));
+    let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack(), Default::default()));
     assert!(futures::poll!(&mut sending).is_pending());
     request.cancel(H3ErrorCode::RequestCancelled.into());
     let error = sending.now_or_never().unwrap().unwrap_err();
@@ -378,7 +378,10 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     let mut blocked = std::pin::pin!(producer.write(b"y"));
     assert!(futures::poll!(&mut blocked).is_pending());
 
-    send.write_request(request.clone(), qpack()).now_or_never().expect("GET should finish without body EOF").unwrap();
+    send.write_request(request.clone(), qpack(), Default::default())
+        .now_or_never()
+        .expect("GET should finish without body EOF")
+        .unwrap();
     assert_eq!(blocked.now_or_never().unwrap().unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
     let decoder = qpack();
     assert_eq!(

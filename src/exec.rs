@@ -79,7 +79,7 @@ where
         let response =
             Response::from_parts(id, http::Response::new(()).into_parts().0, ArcWndBuf::with_capacity(MAX_DATA_CHUNK));
         let reading = reader.clone().read_response(response.clone(), request.head.clone(), self.qpack.clone());
-        let writing = writer.write_request(request.clone(), self.qpack.clone());
+        let writing = writer.write_request(request.clone(), self.qpack.clone(), self.control.extended_connect.clone());
         self.start_tasks(
             &self.client_streams,
             id,
