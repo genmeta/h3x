@@ -36,9 +36,10 @@ pub use goaway::Goaway;
 pub(crate) use headers::Headers;
 pub(crate) use max_push_id::MaxPushId;
 pub(crate) use push_promise::PushPromise;
+pub use settings::Settings;
 pub(crate) use settings::{
     SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_MAX_FIELD_SECTION_SIZE,
-    SETTINGS_QPACK_BLOCKED_STREAMS, SETTINGS_QPACK_MAX_TABLE_CAPACITY, Settings,
+    SETTINGS_QPACK_BLOCKED_STREAMS, SETTINGS_QPACK_MAX_TABLE_CAPACITY,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

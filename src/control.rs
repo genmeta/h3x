@@ -92,7 +92,7 @@ impl Control {
             return Err(H3ErrorCode::InternalError.connection("missing local SETTINGS"));
         };
         let mut bytes = vec![StreamType::Control as u8];
-        bytes.put_control(&ControlFrame::Settings(Frame::new(settings.0)?));
+        bytes.put_control(&ControlFrame::Settings(Frame::new(settings)?));
         // Writes drive transmission. Only GOAWAY waits for acknowledgement.
         writer.write_all(&bytes).await.map_err(write_error)?;
         while let Some(command) = rx.recv().await {

@@ -14,16 +14,50 @@ pub(crate) const SETTINGS_MAX_FIELD_SECTION_SIZE: u32 = 0x06;
 pub(crate) const SETTINGS_QPACK_BLOCKED_STREAMS: u32 = 0x07;
 pub(crate) const SETTINGS_ENABLE_CONNECT_PROTOCOL: u32 = 0x08;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Settings {
+/// HTTP/3 settings advertised locally or received from a peer.
+/// Local constructors always advertise Extended CONNECT support.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
     pub(crate) values: HashMap<VarInt, VarInt>,
 }
 
 impl Settings {
-    pub(crate) fn get(&self, id: u32, default: u64) -> u64 {
-        self.values
-            .get(&VarInt::from_u32(id))
-            .map_or(default, |value| value.inner())
+    pub fn new(
+        max_field_section_size: VarInt,
+        max_table_capacity: VarInt,
+        blocked_streams: VarInt,
+    ) -> Self {
+        Self {
+            values: HashMap::from([
+                (SETTINGS_ENABLE_CONNECT_PROTOCOL.into(), 1u32.into()),
+                (SETTINGS_QPACK_MAX_TABLE_CAPACITY.into(), max_table_capacity),
+                (
+                    SETTINGS_MAX_FIELD_SECTION_SIZE.into(),
+                    max_field_section_size,
+                ),
+                (SETTINGS_QPACK_BLOCKED_STREAMS.into(), blocked_streams),
+            ]),
+        }
+    }
+
+    /// Return the advertised value for a SETTINGS identifier, without applying defaults.
+    /// Missing identifiers and IDs outside the QUIC variable-integer range return `None`.
+    /// Unknown extension identifiers can be queried in the same way as known settings.
+    pub fn get(&self, id: u64) -> Option<u64> {
+        let id = VarInt::try_from(id).ok()?;
+        self.values.get(&id).map(|value| value.inner())
+    }
+}
+
+impl Default for Settings {
+    #[cfg(target_os = "espidf")]
+    fn default() -> Self {
+        Self::new(VarInt::from_u32(2 * 1024), 0u32.into(), 0u32.into())
+    }
+
+    #[cfg(not(target_os = "espidf"))]
+    fn default() -> Self {
+        Self::new(VarInt::from_u32(64 * 1024), 4096u32.into(), 16u32.into())
     }
 }
 

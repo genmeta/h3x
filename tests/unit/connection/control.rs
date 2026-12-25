@@ -48,7 +48,7 @@ async fn peer_settings_limit_subsequent_encoding_only() {
     let encoded = qpack.encode(0, fields.clone()).unwrap();
     let mut wire = Vec::new();
     wire.put_control(&ControlFrame::Settings(
-        Frame::new(Settings::new(0, 0, 0).unwrap().0).unwrap(),
+        Frame::new(Settings::new(vi(0), vi(0), vi(0))).unwrap(),
     ));
     let error = Control::recv_and_deliver_control_stream(
         &mut wire.as_slice(),
