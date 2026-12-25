@@ -5,7 +5,7 @@ mod write;
 use http::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH};
 
 use crate::{
-    ArcHead, ArcQpack, FutureValue, H3ErrorCode, Result,
+    ArcHead, ArcQpack, FutureResult, H3ErrorCode, Result,
     core::{Read, Write, request::Request, response::Response},
 };
 
@@ -27,7 +27,7 @@ pub(crate) trait WriteRequest {
         self,
         request: Request<Write>,
         qpack: ArcQpack,
-        extended_connect: FutureValue<bool>,
+        extended_connect: FutureResult<bool>,
     ) -> impl Future<Output = Result<()>> + Send;
 }
 

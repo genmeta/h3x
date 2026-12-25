@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
 use crate::{
-    ArcHead, ArcQpack, ArcWndBuf, FutureValue, H3Error, H3ErrorCode, Result, Trailers, Transport,
+    ArcHead, ArcQpack, ArcWndBuf, FutureResult, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{
         Write,
         head::Safe,
@@ -45,7 +45,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
     }
 }
 
-async fn wait_for_extended_connect(extended_connect: FutureValue<bool>, body: &ArcWndBuf) -> Result<()> {
+async fn wait_for_extended_connect(extended_connect: FutureResult<bool>, body: &ArcWndBuf) -> Result<()> {
     let enabled = tokio::select! {
         biased;
         error = body.cancelled() => return Err(error),
@@ -64,7 +64,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
         mut self,
         mut request: Request<Write>,
         qpack: ArcQpack,
-        extended_connect: FutureValue<bool>,
+        extended_connect: FutureResult<bool>,
     ) -> Result<()> {
         async {
             request.head_ready().await?;

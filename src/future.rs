@@ -13,50 +13,38 @@ enum FutureValueInner<T> {
 }
 
 /// Await a clone for each reader of the same asynchronous result.
-/// Factory errors are `Err(Ok(error))`, cancellation is `Err(Err(Cancelled))`.
-pub struct FutureValue<T, E = crate::H3Error> {
+/// Published errors are `Err(Ok(error))`, cancellation is `Err(Err(Cancelled))`.
+pub struct FutureResult<T, E = crate::H3Error> {
     inner: Arc<RwLock<FutureValueInner<Result<T, E>>>>,
     // Index of this clone's waker, cleared on drop even if another clone shares the task.
     slot: Option<usize>,
 }
 
-impl<T, E> Clone for FutureValue<T, E> {
+impl<T, E> Clone for FutureResult<T, E> {
     fn clone(&self) -> Self {
         Self { inner: self.inner.clone(), slot: None }
     }
 }
 
-impl<T, E> Default for FutureValue<T, E> {
+impl<T, E> Default for FutureResult<T, E> {
     fn default() -> Self {
         Self { inner: Arc::new(RwLock::new(FutureValueInner::Pending(Vec::new()))), slot: None }
     }
 }
 
-impl<T, E> FutureValue<T, E> {
-    pub(crate) fn failed(error: E) -> Self {
-        Self { inner: Arc::new(RwLock::new(FutureValueInner::Ready(Err(error)))), slot: None }
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-
-    /// Inspect completion without cloning the value or the error.
-    pub(crate) fn status(&self) -> Poll<Result<(), ()>> {
-        match &*self.inner.read().unwrap() {
-            FutureValueInner::Pending(_) => Poll::Pending,
-            FutureValueInner::Ready(Ok(_)) => Poll::Ready(Ok(())),
-            FutureValueInner::Ready(Err(_)) | FutureValueInner::Cancelled => Poll::Ready(Err(())),
-        }
-    }
-
-    /// Publish a reserved value. Only the first completion or cancellation wins.
-    pub fn set(&self, value: T) -> bool {
-        self.finish(FutureValueInner::Ready(Ok(value)))
-    }
-
-    pub(crate) fn set_error(&self, error: E) -> bool {
-        self.finish(FutureValueInner::Ready(Err(error)))
+impl<T, E> FutureResult<T, E> {
+    /// Publish a result. Only the first completion or cancellation wins.
+    ///
+    /// ```
+    /// # futures::executor::block_on(async {
+    /// let value = h3x::FutureResult::<u32, &str>::default();
+    /// assert!(value.set(Err("unavailable")));
+    /// assert!(!value.set(Ok(42)));
+    /// assert!(matches!(value.await, Err(Ok("unavailable"))));
+    /// # });
+    /// ```
+    pub fn set(&self, result: Result<T, E>) -> bool {
+        self.finish(FutureValueInner::Ready(result))
     }
 
     fn finish(&self, result: FutureValueInner<Result<T, E>>) -> bool {
@@ -81,7 +69,7 @@ impl<T, E> FutureValue<T, E> {
     }
 }
 
-impl<T: Clone, E: Clone> FutureValue<T, E> {
+impl<T: Clone, E: Clone> FutureResult<T, E> {
     pub(crate) fn try_get(&self) -> Option<Result<T, Result<E, Cancelled>>> {
         match &*self.inner.read().unwrap() {
             FutureValueInner::Pending(_) => None,
@@ -91,7 +79,7 @@ impl<T: Clone, E: Clone> FutureValue<T, E> {
     }
 }
 
-impl<T: Clone, E: Clone> Future for FutureValue<T, E> {
+impl<T: Clone, E: Clone> Future for FutureResult<T, E> {
     type Output = Result<T, Result<E, Cancelled>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -122,7 +110,7 @@ impl<T: Clone, E: Clone> Future for FutureValue<T, E> {
     }
 }
 
-impl<T, E> Drop for FutureValue<T, E> {
+impl<T, E> Drop for FutureResult<T, E> {
     fn drop(&mut self) {
         let Some(slot) = self.slot else { return };
         let mut state = self.inner.write().unwrap();
@@ -134,7 +122,7 @@ impl<T, E> Drop for FutureValue<T, E> {
     }
 }
 
-impl<T, E> FutureValue<T, E>
+impl<T, E> FutureResult<T, E>
 where
     T: Clone + Send + Sync + 'static,
     E: Clone + Send + Sync + 'static,
@@ -151,7 +139,7 @@ where
         }
 
         // A panic or runtime shutdown must not leave readers waiting forever.
-        struct Producer<T, E>(FutureValue<T, E>);
+        struct Producer<T, E>(FutureResult<T, E>);
         impl<T, E> Drop for Producer<T, E> {
             fn drop(&mut self) {
                 self.0.cancel();
@@ -164,7 +152,7 @@ where
                 biased;
                 _ = &mut producer.0 => {}
                 result = async { factory().await } => {
-                    producer.0.finish(FutureValueInner::Ready(result));
+                    producer.0.set(result);
                 }
             }
         });

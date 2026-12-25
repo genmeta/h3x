@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    ArcQpack, FutureValue, Goaway, H3Error, H3ErrorCode, Result, Role, Settings, Transport,
+    ArcQpack, FutureResult, Goaway, H3Error, H3ErrorCode, Result, Role, Settings, Transport,
     frame::{self, Control as ControlFrame, Frame, StreamType, WriteControl as _, be_control},
     qpack::{
         MAX_PENDING_INSTRUCTION,
@@ -26,7 +26,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Control {
     goaway: mpsc::Sender<StreamId>,
-    pub(crate) extended_connect: FutureValue<bool>,
+    pub(crate) extended_connect: FutureResult<bool>,
 }
 
 impl Control {
@@ -60,7 +60,7 @@ impl Control {
                 std::future::pending::<()>().await;
             }
         });
-        let control = Self { goaway: tx, extended_connect: FutureValue::default() };
+        let control = Self { goaway: tx, extended_connect: FutureResult::default() };
         let extended_connect = control.extended_connect.clone();
         tokio::spawn(async move {
             let error = Self::always_accept_uni(quic_conn, qpack, client_streams, extended_connect, goaway_cb).await;
@@ -100,7 +100,7 @@ impl Control {
         quic_conn: T,
         qpack: ArcQpack,
         client_streams: ArcH3Streams<T, Client>,
-        extended_connect: FutureValue<bool>,
+        extended_connect: FutureResult<bool>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> H3Error {
         let critical = Arc::new(AtomicU8::new(0));
@@ -111,7 +111,7 @@ impl Control {
                     let error = H3Error::from(error);
                     // Idle QPACK writers are waiting on queues.
                     qpack.on_conn_error(error.clone());
-                    extended_connect.set_error(error.clone());
+                    extended_connect.set(Err(error.clone()));
                     return error;
                 }
             };
@@ -147,7 +147,7 @@ impl Control {
         qpack: &ArcQpack,
         client_streams: &ArcH3Streams<T, Client>,
         critical: &AtomicU8,
-        extended_connect: &FutureValue<bool>,
+        extended_connect: &FutureResult<bool>,
         goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
     ) -> Result<()> {
         let Some(stream_type) = frame::be_stream_type(&mut recv).await? else {
@@ -173,13 +173,13 @@ impl Control {
         role: Role,
         qpack: &ArcQpack,
         client_streams: &ArcH3Streams<T, Client>,
-        extended_connect: &FutureValue<bool>,
+        extended_connect: &FutureResult<bool>,
         goaway_cb: &(dyn Fn(Goaway) + Send + Sync),
     ) -> Result<()> {
         match be_control(recv).await {
             Ok(ControlFrame::Settings(frame)) => {
                 qpack.on_settings(&frame.payload)?;
-                extended_connect.set(frame.payload.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1));
+                extended_connect.set(Ok(frame.payload.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1)));
             }
             Err(error) if error.code != H3ErrorCode::FrameUnexpected => return Err(error),
             Err(error) => {

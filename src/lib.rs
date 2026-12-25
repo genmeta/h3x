@@ -17,7 +17,7 @@ pub use core::{ArcRequest, ArcRequest as Request, ArcResponse, ArcResponse as Re
 pub use conn::H3Connection;
 pub use error::{Error, H3Error, H3ErrorCode, Result};
 pub use frame::{Goaway, Settings};
-pub use future::{Cancelled, FutureValue};
+pub use future::{Cancelled, FutureResult};
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
