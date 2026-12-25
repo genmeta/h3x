@@ -16,8 +16,8 @@ h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dqui
 
 ## Connection Lifecycle
 
-Check out dquic alongside h3x at `../dquic`. The library and ESP-IDF example
-use the same local checkout for their QUIC dependencies.
+Use `h3x = "0.10"` with `dquic = "0.12"`. Both use qbase 0.11 and
+qtransport 0.6 from crates.io. Applications on dquic 0.10 can keep h3x 0.9.
 
 After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` and the
 HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the
@@ -37,6 +37,7 @@ Clone the connection to run `listen` in a spawned task. Calling `close(&self, ..
 on any handle starts closing the shared QUIC connection for every clone.
 Custom transports implement `Clone` and provide readers and writers implementing
 `qtransport::GetStreamId` in addition to their usual transport traits.
+`StopSending::stop` and `CancelStream::cancel` take a `qtransport::VarInt`.
 Transport shutdown must wake pending stream opens, accepts and I/O.
 
 Use `reusable` to observe connection termination and the first GOAWAY in either

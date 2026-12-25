@@ -3,7 +3,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -21,14 +21,19 @@ use qbase::{
 use qtransport::{CancelStream, StopSending, StreamError, StreamId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
-    sync::watch,
+    sync::{mpsc, watch},
 };
 
-struct Writer(watch::Sender<bool>);
+enum Writer {
+    Critical(watch::Sender<bool>),
+    Request(Arc<ReadProgress>),
+}
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.0.send_replace(true);
+        if let Self::Critical(dropped) = self {
+            dropped.send_replace(true);
+        }
     }
 }
 
@@ -46,6 +51,10 @@ impl AsyncWrite for Writer {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if let Self::Request(progress) = &*self {
+            progress.request_finished.store(true, Ordering::SeqCst);
+            progress.reader.wake();
+        }
         Poll::Ready(Ok(()))
     }
 }
@@ -59,6 +68,7 @@ enum ResponseEnd {
 
 #[derive(Default)]
 struct ReadProgress {
+    request_finished: AtomicBool,
     bytes_read: AtomicUsize,
     end_polls: AtomicUsize,
     reader: AtomicWaker,
@@ -80,6 +90,11 @@ impl StopSending for Reader {
 
 impl AsyncRead for Reader {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        // The mock peer sends its response only after receiving the request FIN.
+        self.progress.reader.register(cx.waker());
+        if !self.progress.request_finished.load(Ordering::SeqCst) {
+            return Poll::Pending;
+        }
         if !self.wire.is_empty() {
             let count = self.wire.len().min(buf.remaining());
             buf.put_slice(&self.wire.split_to(count));
@@ -87,7 +102,6 @@ impl AsyncRead for Reader {
             return Poll::Ready(Ok(()));
         }
 
-        self.progress.reader.register(cx.waker());
         self.progress.end_polls.fetch_add(1, Ordering::SeqCst);
         match self.end {
             ResponseEnd::Fin => Poll::Ready(Ok(())),
@@ -147,7 +161,7 @@ impl Transport for IoFailureTransport {
     async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
         let (dropped, receiver) = watch::channel(false);
         self.writers.lock().unwrap().push(receiver);
-        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Uni, 0), Writer(dropped))))
+        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Uni, 0), Writer::Critical(dropped))))
     }
 
     async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
@@ -190,7 +204,8 @@ impl Transport for ResponseTransport {
 
     async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
         let reader = self.reader.lock().unwrap().take().unwrap();
-        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Bi, 0), (reader, Writer(watch::channel(false).0)))))
+        let writer = Writer::Request(self.progress.clone());
+        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Bi, 0), (reader, writer))))
     }
 
     async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
@@ -224,8 +239,9 @@ async fn terminate_after_first_response_chunk(payload: &[u8], end: ResponseEnd) 
     }
     let wire_len = wire.len();
     let (failure, failure_rx) = watch::channel(None);
+    let (tx, mut errors) = mpsc::unbounded_channel();
     let progress = Arc::new(ReadProgress::default());
-    let connection = H3Connection::new(
+    let connection = H3Connection::reusable(
         ResponseTransport {
             io: IoFailureTransport { failure: failure.clone(), writers: Arc::default() },
             reader: Arc::new(Mutex::new(Some(Reader {
@@ -238,9 +254,13 @@ async fn terminate_after_first_response_chunk(payload: &[u8], end: ResponseEnd) 
         },
         "example.com",
         Settings::default(),
+        Arc::new(move |error| tx.send(error).unwrap()),
+        Arc::new(|_| {}),
     )
     .unwrap();
     let (mut writer, reader) = connection.post("/").await.unwrap();
+    writer.write_all(b"request").await.unwrap();
+    writer.shutdown().await.unwrap();
     let response = reader.read_response(http::Method::POST).await.unwrap();
     assert_eq!(response.status(), http::StatusCode::OK);
     let mut body = response.into_body();
@@ -255,9 +275,8 @@ async fn terminate_after_first_response_chunk(payload: &[u8], end: ResponseEnd) 
 
     let expected = H3ErrorCode::InternalError.connection("connection idle timeout");
     failure.send_replace(Some(connection_failure("connection idle timeout")));
-    assert_eq!(writer.head_ready().await.unwrap_err(), expected);
+    assert_eq!(errors.recv().await.unwrap(), expected);
     assert_eq!(connection.goaway().await.unwrap_err(), expected);
-    assert_eq!(H3Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()), expected);
     if matches!(end, ResponseEnd::Fin) {
         // Only one chunk was consumed, so the window still leaves bytes in the transport.
         let bytes_read = progress.bytes_read.load(Ordering::SeqCst);

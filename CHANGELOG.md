@@ -1,18 +1,37 @@
 # Changelog
 
-## [0.10.0] - 2026-12-23
+## [0.10.0] - 2026-12-25
 
 ### Breaking changes
 
-- Upgrade h3x and dquic together. h3x 0.10 uses qbase 0.10 and qtransport
-  0.5, matching dquic 0.11. Update any direct dependencies on these crates
-  so custom transports share the same `Transport`, `Role` and `StreamId` types.
-  Applications using dquic 0.10 should keep `h3x = "0.9"`.
+- Pair h3x 0.10 with dquic 0.12, qbase 0.11 and qtransport 0.6. Custom
+  transports must implement `Clone` and both stream halves must implement
+  `GetStreamId`. Pass a `VarInt` to `stop`, `cancel` and `Settings::new`.
+  Applications using dquic 0.10 can keep `h3x = "0.9"`.
+- Construct connections with `H3Connection::new(native, authority, settings)`.
+  Use `reusable` for separate termination and GOAWAY callbacks. Call
+  `close(code, reason)` to start closing and await it to observe termination.
+- Replace `open_bi` with a method helper such as `get` or `post`, or use
+  `execute(method, uri)`. Replace `accept_bi` with `listen(handler)`.
+  Request and response handles share headers and body data across clones.
+  The first nonempty write, flush or shutdown freezes outgoing headers.
+- Migrate `Error` and `ErrorCode` to `H3Error` and `H3ErrorCode`. Header
+  accessors now return a result. Await `head_ready()` before reading a reply.
+- `Pool<T>` now takes a QUIC factory keyed by HTTPS authority. Use `get` to
+  share a dial, `add` for accepted connections and `remove` with the returned
+  ID to evict one connection.
 
 ### Changed
 
-- Update the ESP-IDF example to dquic 0.11.0 and qtls 0.3.1. Continue passing
-  `dquic::ArcConnection` directly to `H3Connection::new`.
+- Encode and decode HTTP fields directly in QPACK. Use the standard HTTP
+  message adapters to stream bodies and trailers through bounded windows.
+- Update the ESP-IDF example to dquic 0.12.0 and qtls 0.4.0.
+
+### Fixed
+
+- Validate request authority, pseudo-headers, headers, trailers and streamed
+  Content-Length. Wait for peer permission before encoding Extended CONNECT
+  and enforce DATA-only framing for successful tunnels.
 
 ### Release versions
 
