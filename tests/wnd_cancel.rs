@@ -20,7 +20,7 @@ async fn cancellation_affects_all_clones_and_preserves_first_error() {
             VarInt::from_u32(0xdead),
             VarInt::MAX,
         ] {
-            let mut window = ArcWndBuf::new(8);
+            let mut window = ArcWndBuf::with_capacity(8);
             let mut reader = window.clone();
             let mut writer = window.clone();
             match mode {
