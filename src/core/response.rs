@@ -5,7 +5,7 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{ArcHead, ArcHeadReady},
+    head::{self, ArcHead, ArcHeadReady},
     trailers::Trailers,
 };
 use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
@@ -67,7 +67,7 @@ impl<IO> Response<IO> {
     /// Convert response metadata to QPACK fields.
     pub(crate) fn status_and_fields(&self) -> (StatusCode, Vec<Field>) {
         let head = self.head.lock();
-        let fields = super::fields(
+        let fields = head::fields(
             [(b":status".as_slice(), Some(head.status.as_str()))],
             &head.headers,
         );

@@ -5,7 +5,7 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{ArcHead, ArcHeadReady},
+    head::{self, ArcHead, ArcHeadReady},
     trailers::Trailers,
 };
 use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
@@ -115,7 +115,7 @@ impl<IO> Request<IO> {
                 head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
             ),
         ];
-        (head.method.clone(), super::fields(pseudo, &head.headers))
+        (head.method.clone(), head::fields(pseudo, &head.headers))
     }
 
     /// Borrow the body window while holding the message handle.
