@@ -60,11 +60,7 @@ impl Decoder {
         })
     }
 
-    pub(crate) fn begin_decode(
-        &mut self,
-        id: u64,
-        payload: &[u8],
-    ) -> Result<(usize, FieldSectionPrefix)> {
+    pub(crate) fn begin_decode(&mut self, id: u64, payload: &[u8]) -> Result<(usize, FieldSectionPrefix)> {
         if id > VARINT_MAX {
             return Err(H3ErrorCode::InternalError.stream("invalid stream ID"));
         }
@@ -86,9 +82,7 @@ impl Decoder {
         parse: impl FnOnce(&mut dyn Iterator<Item = Field>) -> T,
     ) -> Poll<Result<T>> {
         if !self.decoding_stream.contains(&id) {
-            return Poll::Ready(Err(
-                H3ErrorCode::RequestCancelled.stream("request cancelled")
-            ));
+            return Poll::Ready(Err(H3ErrorCode::RequestCancelled.stream("request cancelled")));
         }
         let result = self.poll_decode(cx, id, prefix, payload, parse);
         if result.is_ready() {
@@ -107,16 +101,10 @@ impl Decoder {
 
     fn read_prefix<'a>(&self, payload: &'a [u8]) -> Result<(&'a [u8], FieldSectionPrefix)> {
         if payload.len() > MAX_BUFFERED_FRAME_PAYLOAD {
-            return Err(
-                H3ErrorCode::ExcessiveLoad.stream("encoded field section exceeds the buffer limit")
-            );
+            return Err(H3ErrorCode::ExcessiveLoad.stream("encoded field section exceeds the buffer limit"));
         }
-        let (bytes, prefix) = be_field_section_prefix(
-            payload,
-            self.table.max_capacity(),
-            self.table.insert_count(),
-        )
-        .map_err(H3Error::connection)?;
+        let (bytes, prefix) = be_field_section_prefix(payload, self.table.max_capacity(), self.table.insert_count())
+            .map_err(H3Error::connection)?;
         if prefix.required_insert_count != 0 && bytes.is_empty() {
             return Err(H3ErrorCode::QpackDecompressionFailed
                 .connection("nonzero Required Insert Count in an empty field section"));
@@ -152,13 +140,8 @@ impl Decoder {
 
         // Admit a newly blocked section within the advertised and local budgets.
         let insert_count = self.table.insert_count();
-        let blocked = self
-            .waiting
-            .values()
-            .filter(|(required, _, _)| *required > insert_count)
-            .count();
-        if prefix.required_insert_count > insert_count && blocked as u64 >= self.max_blocked_streams
-        {
+        let blocked = self.waiting.values().filter(|(required, _, _)| *required > insert_count).count();
+        if prefix.required_insert_count > insert_count && blocked as u64 >= self.max_blocked_streams {
             return Poll::Ready(Err(H3ErrorCode::QpackDecompressionFailed
                 .connection("peer exceeded the advertised QPACK blocked-stream limit")));
         }
@@ -167,26 +150,15 @@ impl Decoder {
                 H3ErrorCode::ExcessiveLoad.stream("blocked field sections exceed the memory limit")
             ));
         }
-        self.waiting.insert(
-            id,
-            (
-                prefix.required_insert_count,
-                bytes.len(),
-                cx.waker().clone(),
-            ),
-        );
+        self.waiting.insert(id, (prefix.required_insert_count, bytes.len(), cx.waker().clone()));
         self.blocked_bytes += bytes.len();
         Poll::Pending
     }
 
-    pub(crate) fn on_encoder_instruction(
-        &mut self,
-        instruction: EncoderInstruction,
-    ) -> Result<Vec<Waker>> {
+    pub(crate) fn on_encoder_instruction(&mut self, instruction: EncoderInstruction) -> Result<Vec<Waker>> {
         if self.table.max_capacity() == 0 {
-            return Err(H3ErrorCode::QpackEncoderStreamError.connection(
-                "dynamic-table instruction received with zero maximum table capacity",
-            ));
+            return Err(H3ErrorCode::QpackEncoderStreamError
+                .connection("dynamic-table instruction received with zero maximum table capacity"));
         }
         self.table.apply(instruction)?;
         // Progress occupies one derived count, regardless of burst length.
@@ -209,16 +181,12 @@ impl Decoder {
 
     pub(crate) fn cancel(&mut self, ids: Vec<u64>) -> Result<Vec<Waker>> {
         if ids.iter().any(|id| *id > VARINT_MAX) {
-            return Err(H3ErrorCode::InternalError
-                .connection("cancelled stream ID exceeds the QUIC variable-integer range"));
+            return Err(
+                H3ErrorCode::InternalError.connection("cancelled stream ID exceeds the QUIC variable-integer range")
+            );
         }
         if self.table.max_capacity() != 0 && !ids.is_empty() {
-            self.send_feedback(
-                ids.iter()
-                    .copied()
-                    .map(DecoderInstruction::StreamCancellation)
-                    .collect(),
-            )?;
+            self.send_feedback(ids.iter().copied().map(DecoderInstruction::StreamCancellation).collect())?;
         }
         let mut wakes = Vec::new();
         wakes.extend(self.take_feedback_waker());
@@ -233,11 +201,7 @@ impl Decoder {
     }
 
     pub(crate) fn take_waiters(&mut self) -> Vec<Waker> {
-        self.waiting
-            .drain()
-            .map(|(_, (_, _, waker))| waker)
-            .chain(self.feedback_waker.take())
-            .collect()
+        self.waiting.drain().map(|(_, (_, _, waker))| waker).chain(self.feedback_waker.take()).collect()
     }
 
     fn can_acknowledge(&self, required_insert_count: u64) -> bool {
@@ -250,17 +214,13 @@ impl Decoder {
         let progress = usize::from(count != self.reported_insert_count);
         // Keep one slot for progress drained by take_feedback. ACK production
         // stops earlier, leaving bounded space for synchronous cancellation.
-        if instructions.len()
-            > (MAX_PENDING_FEEDBACK - 1).saturating_sub(self.feedback.len() + progress)
-        {
-            return Err(H3ErrorCode::ExcessiveLoad
-                .connection("unsent QPACK cancellation feedback exceeds the memory limit"));
+        if instructions.len() > (MAX_PENDING_FEEDBACK - 1).saturating_sub(self.feedback.len() + progress) {
+            return Err(
+                H3ErrorCode::ExcessiveLoad.connection("unsent QPACK cancellation feedback exceeds the memory limit")
+            );
         }
         if progress != 0 {
-            self.feedback
-                .push_back(DecoderInstruction::InsertCountIncrement(
-                    count - self.reported_insert_count,
-                ));
+            self.feedback.push_back(DecoderInstruction::InsertCountIncrement(count - self.reported_insert_count));
             self.reported_insert_count = count;
         }
         self.feedback.extend(instructions);
@@ -287,18 +247,13 @@ impl Decoder {
         let mut instructions: Batch = self.feedback.drain(..).collect();
         let count = self.table.insert_count();
         if count != self.reported_insert_count {
-            instructions.push(DecoderInstruction::InsertCountIncrement(
-                count - self.reported_insert_count,
-            ));
+            instructions.push(DecoderInstruction::InsertCountIncrement(count - self.reported_insert_count));
             self.reported_insert_count = count;
         }
         let wakes = if instructions.is_empty() {
             Vec::new()
         } else {
-            self.waiting
-                .values()
-                .map(|(_, _, waker)| waker.clone())
-                .collect()
+            self.waiting.values().map(|(_, _, waker)| waker.clone()).collect()
         };
         (instructions, wakes)
     }
@@ -319,9 +274,7 @@ impl Decoder {
             if let Some(absolute) = line.dynamic_index(prefix).map_err(H3Error::connection)? {
                 required_insert_count = required_insert_count.max(absolute + 1);
             }
-            let field = line
-                .resolve(prefix, &self.table)
-                .map_err(H3Error::connection)?;
+            let field = line.resolve(prefix, &self.table).map_err(H3Error::connection)?;
             // Use HTTP/3 field-section accounting (name + value + 32 per field) to bound
             // both decompressed strings and field count, including repeated table indices.
             decoded_size = decoded_size
@@ -330,8 +283,7 @@ impl Decoder {
                 .and_then(|size| size.checked_add(32))
                 .filter(|&size| size as u64 <= self.max_field_section_size)
                 .ok_or_else(|| {
-                    H3ErrorCode::ExcessiveLoad
-                        .stream("decoded field section exceeds the advertised size limit")
+                    H3ErrorCode::ExcessiveLoad.stream("decoded field section exceeds the advertised size limit")
                 })?;
             input = rest;
             Ok(Some(field))
@@ -344,7 +296,8 @@ impl Decoder {
                 error = Some(cause);
                 None
             }
-        }).fuse();
+        })
+        .fuse();
         let parsed = parse(&mut fields);
         // HTTP may reject a field early. QPACK must still validate the rest before any ACK.
         fields.for_each(drop);

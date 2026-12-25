@@ -13,13 +13,9 @@ pub(crate) fn fields<'a>(
     pseudo: impl IntoIterator<Item = (&'static [u8], Option<&'a str>)>,
     headers: &'a HeaderMap,
 ) -> impl Iterator<Item = Field<&'a [u8]>> {
-    let pseudo = pseudo.into_iter().filter_map(|(name, value)| {
-        Some(Field {
-            name,
-            value: value?.as_bytes(),
-            never_index: false,
-        })
-    });
+    let pseudo = pseudo
+        .into_iter()
+        .filter_map(|(name, value)| Some(Field { name, value: value?.as_bytes(), never_index: false }));
     pseudo.chain(headers.iter().map(|(name, value)| Field {
         name: name.as_str().as_bytes(),
         value: value.as_bytes(),
@@ -41,11 +37,7 @@ pub struct ArcHead<H>(Arc<Mutex<Result<Head<H>>>>);
 
 impl<H> ArcHead<H> {
     pub(crate) fn new(parts: H) -> Self {
-        Self(Arc::new(Mutex::new(Ok(Head {
-            parts,
-            has_submitted: false,
-            waker: None,
-        }))))
+        Self(Arc::new(Mutex::new(Ok(Head { parts, has_submitted: false, waker: None }))))
     }
 
     pub(crate) fn map<T>(&self, f: impl FnOnce(&H) -> T) -> Result<T> {

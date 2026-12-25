@@ -37,11 +37,7 @@ impl CancelStream for Writer {
 }
 
 impl AsyncWrite for Writer {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, bytes: &[u8]) -> Poll<std::io::Result<usize>> {
         Poll::Ready(Ok(bytes.len()))
     }
 
@@ -83,11 +79,7 @@ impl StopSending for Reader {
 }
 
 impl AsyncRead for Reader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         if !self.wire.is_empty() {
             let count = self.wire.len().min(buf.remaining());
             buf.put_slice(&self.wire.split_to(count));
@@ -102,10 +94,7 @@ impl AsyncRead for Reader {
             ResponseEnd::ConnectionError if self.failure.borrow().is_some() => {
                 let code = VarInt::try_from(H3ErrorCode::InternalError.as_u64()).unwrap();
                 let error = AppError::new(code, "connection closed during stream read");
-                Poll::Ready(Err(StreamError::Connection(qbase::error::Error::App(
-                    error,
-                ))
-                .into()))
+                Poll::Ready(Err(StreamError::Connection(qbase::error::Error::App(error)).into()))
             }
             ResponseEnd::Pending | ResponseEnd::ConnectionError => Poll::Pending,
         }
@@ -115,17 +104,15 @@ impl AsyncRead for Reader {
 #[test]
 fn stream_io_preserves_quic_reset_and_connection_errors() {
     let code = VarInt::try_from(H3ErrorCode::RequestCancelled.as_u64()).unwrap();
-    let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(
-        code,
-        VarInt::from_u32(0),
-    )));
+    let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(code, VarInt::from_u32(0))));
     let reset = H3Error::from_stream_io(reset);
     assert!(matches!(reset, H3Error::Stream(_)));
     assert_eq!(reset.code, H3ErrorCode::RequestCancelled);
 
-    let connection = std::io::Error::from(StreamError::Connection(qbase::error::Error::App(
-        AppError::new(code, "connection closed"),
-    )));
+    let connection = std::io::Error::from(StreamError::Connection(qbase::error::Error::App(AppError::new(
+        code,
+        "connection closed",
+    ))));
     let connection = H3Error::from_stream_io(connection);
     assert!(matches!(connection, H3Error::Connection(_)));
     assert_eq!(connection.code, H3ErrorCode::RequestCancelled);
@@ -160,28 +147,16 @@ impl Transport for IoFailureTransport {
     async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
         let (dropped, receiver) = watch::channel(false);
         self.writers.lock().unwrap().push(receiver);
-        Ok(Some((
-            StreamId::new(self.role(), qbase::sid::Dir::Uni, 0),
-            Writer(dropped),
-        )))
+        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Uni, 0), Writer(dropped))))
     }
 
     async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
         let mut failure = self.failure.subscribe();
-        let error = failure
-            .wait_for(Option::is_some)
-            .await
-            .unwrap()
-            .clone()
-            .unwrap();
+        let error = failure.wait_for(Option::is_some).await.unwrap().clone().unwrap();
         Err(error)
     }
 
-    fn close(
-        &self,
-        code: VarInt,
-        reason: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
@@ -215,10 +190,7 @@ impl Transport for ResponseTransport {
 
     async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
         let reader = self.reader.lock().unwrap().take().unwrap();
-        Ok(Some((
-            StreamId::new(self.role(), qbase::sid::Dir::Bi, 0),
-            (reader, Writer(watch::channel(false).0)),
-        )))
+        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Bi, 0), (reader, Writer(watch::channel(false).0)))))
     }
 
     async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
@@ -231,17 +203,10 @@ impl Transport for ResponseTransport {
 
     async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
         // QUIC termination also wakes a pending stream read.
-        self.io
-            .accept_uni()
-            .await
-            .inspect_err(|_| self.progress.reader.wake())
+        self.io.accept_uni().await.inspect_err(|_| self.progress.reader.wake())
     }
 
-    fn close(
-        &self,
-        code: VarInt,
-        reason: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.io.close(code, reason)
     }
 }
@@ -249,10 +214,7 @@ impl Transport for ResponseTransport {
 const BODY_CHUNK: usize = 8 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 
-async fn terminate_after_first_response_chunk(
-    payload: &[u8],
-    end: ResponseEnd,
-) -> (Body, H3Error, Arc<ReadProgress>) {
+async fn terminate_after_first_response_chunk(payload: &[u8], end: ResponseEnd) -> (Body, H3Error, Arc<ReadProgress>) {
     // HEADERS with a QPACK static-table reference to :status: 200 (index 25).
     let mut wire = vec![0x01, 0x03, 0x00, 0x00, 0xd9];
     for chunk in payload.chunks(BODY_CHUNK) {
@@ -265,10 +227,7 @@ async fn terminate_after_first_response_chunk(
     let progress = Arc::new(ReadProgress::default());
     let connection = H3Connection::new(
         ResponseTransport {
-            io: IoFailureTransport {
-                failure: failure.clone(),
-                writers: Arc::default(),
-            },
+            io: IoFailureTransport { failure: failure.clone(), writers: Arc::default() },
             reader: Arc::new(Mutex::new(Some(Reader {
                 wire: wire.into(),
                 end,
@@ -297,10 +256,7 @@ async fn terminate_after_first_response_chunk(
     failure.send_replace(Some(connection_failure("connection idle timeout")));
     assert_eq!(writer.head_ready().await.unwrap_err(), expected);
     assert_eq!(connection.goaway().await.unwrap_err(), expected);
-    assert_eq!(
-        H3Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()),
-        expected
-    );
+    assert_eq!(H3Error::from_stream_io(writer.write_all(b"request").await.unwrap_err()), expected);
     if matches!(end, ResponseEnd::Fin) {
         // Only one chunk was consumed, so the window still leaves bytes in the transport.
         let bytes_read = progress.bytes_read.load(Ordering::SeqCst);
@@ -313,8 +269,7 @@ async fn terminate_after_first_response_chunk(
 async fn transport_close_drains_response_with_local_fin_through_backpressure() {
     tokio::time::timeout(IO_TIMEOUT, async {
         let payload: Vec<_> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
-        let (body, _, progress) =
-            terminate_after_first_response_chunk(&payload, ResponseEnd::Fin).await;
+        let (body, _, progress) = terminate_after_first_response_chunk(&payload, ResponseEnd::Fin).await;
         let remaining = body.collect().await.unwrap().to_bytes();
         assert_eq!(&remaining[..], &payload[BODY_CHUNK..]);
         assert_eq!(progress.end_polls.load(Ordering::SeqCst), 1);
@@ -328,8 +283,7 @@ async fn transport_close_drains_response_with_local_fin_through_backpressure() {
 async fn transport_close_fails_response_when_reader_stays_pending() {
     tokio::time::timeout(IO_TIMEOUT, async {
         let payload = vec![b'x'; BODY_CHUNK];
-        let (mut body, expected, progress) =
-            terminate_after_first_response_chunk(&payload, ResponseEnd::Pending).await;
+        let (mut body, expected, progress) = terminate_after_first_response_chunk(&payload, ResponseEnd::Pending).await;
         let error = body.frame().await.unwrap().unwrap_err();
         assert_eq!(error.downcast_ref::<H3Error>(), Some(&expected));
         assert_eq!(progress.end_polls.load(Ordering::SeqCst), 2);
@@ -359,10 +313,7 @@ async fn accept_error_fails_later_goaway_and_releases_idle_critical_writers() {
     let (failure, _) = watch::channel(None);
     let writers = Arc::new(std::sync::Mutex::new(Vec::new()));
     let connection = H3Connection::new(
-        IoFailureTransport {
-            failure: failure.clone(),
-            writers: writers.clone(),
-        },
+        IoFailureTransport { failure: failure.clone(), writers: writers.clone() },
         Settings::default(),
     )
     .unwrap();
@@ -375,23 +326,10 @@ async fn accept_error_fails_later_goaway_and_releases_idle_critical_writers() {
     .unwrap();
     let goaway = connection.clone().goaway();
     let expected = H3ErrorCode::InternalError.connection("accept observed connection failure");
-    failure.send_replace(Some(connection_failure(
-        "accept observed connection failure",
-    )));
+    failure.send_replace(Some(connection_failure("accept observed connection failure")));
     let receivers = std::mem::take(&mut *writers.lock().unwrap());
     for mut receiver in receivers {
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            receiver.wait_for(|dropped| *dropped),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), receiver.wait_for(|dropped| *dropped)).await.unwrap().unwrap();
     }
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), goaway)
-            .await
-            .unwrap(),
-        Err(expected)
-    );
+    assert_eq!(tokio::time::timeout(Duration::from_secs(1), goaway).await.unwrap(), Err(expected));
 }

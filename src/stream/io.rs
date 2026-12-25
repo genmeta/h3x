@@ -8,11 +8,7 @@ use crate::{
 };
 
 pub(crate) trait ReadRequest {
-    fn read_request(
-        self,
-        request: Request<Read>,
-        qpack: ArcQpack,
-    ) -> impl Future<Output = Result<()>> + Send;
+    fn read_request(self, request: Request<Read>, qpack: ArcQpack) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub(crate) trait ReadResponse {
@@ -25,11 +21,7 @@ pub(crate) trait ReadResponse {
 }
 
 pub(crate) trait WriteRequest {
-    fn write_request(
-        self,
-        request: Request<Write>,
-        qpack: ArcQpack,
-    ) -> impl Future<Output = Result<()>> + Send;
+    fn write_request(self, request: Request<Write>, qpack: ArcQpack) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub(crate) trait WriteResponse {

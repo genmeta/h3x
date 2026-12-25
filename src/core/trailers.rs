@@ -32,9 +32,7 @@ impl Trailers {
         let mut trailers = HeaderMap::new();
         for field in fields {
             if field.name.starts_with(b":") {
-                return Err(
-                    H3ErrorCode::MessageError.stream("pseudo-header is not allowed in trailers")
-                );
+                return Err(H3ErrorCode::MessageError.stream("pseudo-header is not allowed in trailers"));
             }
             if field.name.iter().any(u8::is_ascii_uppercase) {
                 return Err(H3ErrorCode::MessageError.stream("uppercase field name"));
@@ -50,8 +48,6 @@ impl Trailers {
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HeaderMap> {
-        self.fields
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.fields.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }

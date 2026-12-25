@@ -67,11 +67,7 @@ impl AsyncWrite for FailingWriter {
 }
 
 impl AsyncWrite for FeedbackInterleavingWriter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.writes += 1;
         if self.writes == 3 {
             self.insertion_visible.take().unwrap().send(()).unwrap();
@@ -93,21 +89,13 @@ impl AsyncWrite for FeedbackInterleavingWriter {
 }
 
 impl AsyncRead for TestIo {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        _: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
 }
 
 impl AsyncWrite for TestIo {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -136,10 +124,7 @@ pub(crate) struct TestTransport {
 
 impl TestTransport {
     pub(crate) fn new(mode: u8) -> Self {
-        Self {
-            mode,
-            closes: Arc::default(),
-        }
+        Self { mode, closes: Arc::default() }
     }
 }
 
@@ -171,43 +156,21 @@ impl crate::Transport for TestTransport {
         Err(AppError::new(H3ErrorCode::InternalError.into(), "unused").into())
     }
 
-    fn close(
-        &self,
-        code: VarInt,
-        reason: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.closes.fetch_add(1, Ordering::SeqCst);
         std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
 
 fn field(name: &'static [u8], value: &'static [u8], never_index: bool) -> Field {
-    Field {
-        name: Bytes::from_static(name),
-        value: Bytes::from_static(value),
-        never_index,
-    }
+    Field { name: Bytes::from_static(name), value: Bytes::from_static(value), never_index }
 }
 
 #[test]
 fn extracts_qpack_limits_and_classifies_sensitive_fields() {
     let settings = crate::Settings::new(1234u32.into(), 5678u32.into(), 9u32.into());
-    assert_eq!(
-        limits(&settings),
-        (
-            Settings {
-                max_table_capacity: 5678,
-                blocked_streams: 9,
-            },
-            1234
-        )
-    );
-    for name in [
-        b"authorization".as_slice(),
-        b"proxy-authorization",
-        b"cookie",
-        b"set-cookie",
-    ] {
+    assert_eq!(limits(&settings), (Settings { max_table_capacity: 5678, blocked_streams: 9 }, 1234));
+    for name in [b"authorization".as_slice(), b"proxy-authorization", b"cookie", b"set-cookie"] {
         assert!(should_never_index(name));
     }
     assert!(!should_never_index(b"content-type"));
@@ -234,10 +197,12 @@ async fn early_http_error_still_checks_the_remaining_fields_before_ack() {
 
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     qpack.recv_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128)).unwrap();
-    qpack.recv_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
-        name: Bytes::from_static(b"x-test"),
-        value: Bytes::from_static(b"ok"),
-    }).unwrap();
+    qpack
+        .recv_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
+            name: Bytes::from_static(b"x-test"),
+            value: Bytes::from_static(b"ok"),
+        })
+        .unwrap();
 
     // Two :method fields, a dynamic reference, then a truncated static index.
     let wire = Bytes::from_static(&[2, 0, 0xd1, 0xd1, 0x80, 0xff]);
@@ -274,15 +239,9 @@ async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
 fn instruction_queue_errors_map_to_connection_errors() {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     sender.try_send(1).unwrap();
-    assert_eq!(
-        instruction_send_error(sender.try_send(2).unwrap_err()).code,
-        H3ErrorCode::ExcessiveLoad
-    );
+    assert_eq!(instruction_send_error(sender.try_send(2).unwrap_err()).code, H3ErrorCode::ExcessiveLoad);
     drop(receiver);
-    assert_eq!(
-        instruction_send_error(sender.try_send(3).unwrap_err()).code,
-        H3ErrorCode::ClosedCriticalStream
-    );
+    assert_eq!(instruction_send_error(sender.try_send(3).unwrap_err()).code, H3ErrorCode::ClosedCriticalStream);
 }
 
 #[test]
@@ -311,50 +270,30 @@ async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
             let qpack = qpack.clone();
             tokio::spawn(async move { qpack.write_decoder(&mut writer).await })
         };
-        assert_eq!(
-            reader.read_u8().await.unwrap(),
-            StreamType::QpackDecoder as u8
-        );
+        assert_eq!(reader.read_u8().await.unwrap(), StreamType::QpackDecoder as u8);
 
-        qpack
-            .recv_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128))
-            .unwrap();
+        qpack.recv_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128)).unwrap();
         qpack
             .recv_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
                 name: Bytes::from_static(b"x"),
                 value: Bytes::from_static(b"value"),
             })
             .unwrap();
-        assert_eq!(
-            be_decoder_instruction(&mut reader).await.unwrap(),
-            DecoderInstruction::InsertCountIncrement(1)
-        );
+        assert_eq!(be_decoder_instruction(&mut reader).await.unwrap(), DecoderInstruction::InsertCountIncrement(1));
 
         tokio::task::yield_now().await;
-        qpack
-            .decode(0, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(()))
-            .await
-            .unwrap();
-        assert_eq!(
-            be_decoder_instruction(&mut reader).await.unwrap(),
-            DecoderInstruction::SectionAcknowledgment(0)
-        );
+        qpack.decode(0, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(())).await.unwrap();
+        assert_eq!(be_decoder_instruction(&mut reader).await.unwrap(), DecoderInstruction::SectionAcknowledgment(0));
 
         tokio::task::yield_now().await;
         qpack.cancel_decode(vec![4]).unwrap();
-        assert_eq!(
-            be_decoder_instruction(&mut reader).await.unwrap(),
-            DecoderInstruction::StreamCancellation(4)
-        );
+        assert_eq!(be_decoder_instruction(&mut reader).await.unwrap(), DecoderInstruction::StreamCancellation(4));
 
         tokio::task::yield_now().await;
         let mut blocked = Box::pin(qpack.decode(8, Bytes::from_static(&[3, 0, 0x80]), |_| Ok(())));
         assert!(futures::poll!(&mut blocked).is_pending());
         drop(blocked);
-        assert_eq!(
-            be_decoder_instruction(&mut reader).await.unwrap(),
-            DecoderInstruction::StreamCancellation(8)
-        );
+        assert_eq!(be_decoder_instruction(&mut reader).await.unwrap(), DecoderInstruction::StreamCancellation(8));
 
         tokio::task::yield_now().await;
         let error = H3ErrorCode::NoError.connection("finished");
@@ -381,11 +320,7 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
         .unwrap();
     drop(encoder_tx);
     assert_eq!(
-        qpack
-            .write_encoder(encoder_rx, &mut tokio::io::sink())
-            .await
-            .unwrap_err()
-            .code,
+        qpack.write_encoder(encoder_rx, &mut tokio::io::sink()).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     );
 
@@ -396,21 +331,13 @@ async fn instruction_writers_process_batches_and_report_critical_close() {
         tokio::spawn(async move { qpack.write_decoder(&mut writer).await })
     };
     let mut wire = [0; 2];
-    tokio::io::AsyncReadExt::read_exact(&mut reader, &mut wire)
-        .await
-        .unwrap();
+    tokio::io::AsyncReadExt::read_exact(&mut reader, &mut wire).await.unwrap();
     assert_eq!(wire, [StreamType::QpackDecoder as u8, 0x44]);
     let failed = H3ErrorCode::InternalError.connection("already failed");
     qpack.on_conn_error(failed.clone());
     assert_eq!(writing.await.unwrap().unwrap_err(), failed);
     let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
-    assert_eq!(
-        qpack
-            .write_encoder(encoder_rx, &mut tokio::io::sink())
-            .await
-            .unwrap_err(),
-        failed
-    );
+    assert_eq!(qpack.write_encoder(encoder_rx, &mut tokio::io::sink()).await.unwrap_err(), failed);
 }
 
 #[tokio::test]
@@ -427,18 +354,8 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
             Ok(())
         })
         .unwrap();
-    qpack
-        .configure(
-            Settings {
-                max_table_capacity: 128,
-                blocked_streams: 1,
-            },
-            4096,
-        )
-        .unwrap();
-    qpack
-        .encode(0, borrow_fields(&[field(b"x-interleaved", b"value", false)]))
-        .unwrap();
+    qpack.configure(Settings { max_table_capacity: 128, blocked_streams: 1 }, 4096).unwrap();
+    qpack.encode(0, borrow_fields(&[field(b"x-interleaved", b"value", false)])).unwrap();
 
     let (instruction_tx, instruction_rx) = tokio::sync::mpsc::channel(2);
     let batches = std::mem::take(&mut *queued.lock().unwrap());
@@ -454,12 +371,8 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
     let feedback = thread::spawn(move || {
         visible_rx.recv().unwrap();
         let apply = |state: &mut Qpack| {
-            state
-                .encoder
-                .on_decoder_instruction(DecoderInstruction::InsertCountIncrement(1))?;
-            state
-                .encoder
-                .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(0))
+            state.encoder.on_decoder_instruction(DecoderInstruction::InsertCountIncrement(1))?;
+            state.encoder.on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(0))
         };
         match feedback_qpack.try_lock() {
             Ok(mut shared) => {
@@ -473,18 +386,11 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
             Err(TryLockError::Poisoned(_)) => panic!("QPACK state lock was poisoned"),
         }
     });
-    let mut writer = FeedbackInterleavingWriter {
-        writes: 0,
-        insertion_visible: Some(visible_tx),
-        feedback_saw_lock: lock_rx,
-    };
+    let mut writer =
+        FeedbackInterleavingWriter { writes: 0, insertion_visible: Some(visible_tx), feedback_saw_lock: lock_rx };
 
     assert_eq!(
-        qpack
-            .write_encoder(instruction_rx, &mut writer)
-            .await
-            .unwrap_err()
-            .code,
+        qpack.write_encoder(instruction_rx, &mut writer).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     );
     feedback.join().unwrap().unwrap();
@@ -495,9 +401,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
     let settings = crate::Settings::new(4096u32.into(), 128u32.into(), 1u32.into());
     let qpack = ArcQpack::new(&settings).unwrap();
     let mut encoder_wire = Vec::new();
-    encoder_wire
-        .put_encoder_instruction(&EncoderInstruction::SetDynamicTableCapacity(128))
-        .unwrap();
+    encoder_wire.put_encoder_instruction(&EncoderInstruction::SetDynamicTableCapacity(128)).unwrap();
     encoder_wire
         .put_encoder_instruction(&EncoderInstruction::InsertWithLiteralName {
             name: Bytes::from_static(b"x-received"),
@@ -505,35 +409,24 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         })
         .unwrap();
     assert_eq!(
-        crate::control::Control::recv_and_deliver_encoder_stream(
-            &mut encoder_wire.as_slice(),
-            &qpack
-        )
-        .await
-        .unwrap_err()
-        .code,
+        crate::control::Control::recv_and_deliver_encoder_stream(&mut encoder_wire.as_slice(), &qpack)
+            .await
+            .unwrap_err()
+            .code,
         H3ErrorCode::ClosedCriticalStream
     );
     assert!(matches!(
-        qpack
-            .with_state(|state| Ok(state.decoder.take_feedback().0))
-            .unwrap()
-            .as_slice(),
+        qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap().as_slice(),
         [DecoderInstruction::InsertCountIncrement(1)]
     ));
 
     let mut decoder_wire = Vec::new();
-    decoder_wire
-        .put_decoder_instruction(&DecoderInstruction::StreamCancellation(7))
-        .unwrap();
+    decoder_wire.put_decoder_instruction(&DecoderInstruction::StreamCancellation(7)).unwrap();
     assert_eq!(
-        crate::control::Control::recv_and_deliver_decoder_stream(
-            &mut decoder_wire.as_slice(),
-            &qpack
-        )
-        .await
-        .unwrap_err()
-        .code,
+        crate::control::Control::recv_and_deliver_decoder_stream(&mut decoder_wire.as_slice(), &qpack)
+            .await
+            .unwrap_err()
+            .code,
         H3ErrorCode::ClosedCriticalStream
     );
 }
@@ -541,10 +434,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
 #[tokio::test]
 async fn malformed_field_section_returns_a_connection_error() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    let error = qpack
-        .decode(0, Bytes::from_static(&[0xff]), |_| Ok(()))
-        .await
-        .unwrap_err();
+    let error = qpack.decode(0, Bytes::from_static(&[0xff]), |_| Ok(())).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
     assert!(error.is_connection());
     assert!(qpack.error().is_none());
@@ -559,15 +449,8 @@ async fn qpack_stream_sync_returns_failures_to_the_connection() {
     assert!(smoke.accept_uni().await.is_err());
     let mut io = TestIo;
     let mut byte = [0];
-    assert_eq!(
-        tokio::io::AsyncReadExt::read(&mut io, &mut byte)
-            .await
-            .unwrap(),
-        0
-    );
-    tokio::io::AsyncWriteExt::write_all(&mut io, b"x")
-        .await
-        .unwrap();
+    assert_eq!(tokio::io::AsyncReadExt::read(&mut io, &mut byte).await.unwrap(), 0);
+    tokio::io::AsyncWriteExt::write_all(&mut io, b"x").await.unwrap();
     tokio::io::AsyncWriteExt::flush(&mut io).await.unwrap();
     tokio::io::AsyncWriteExt::shutdown(&mut io).await.unwrap();
     io.stop(VarInt::from_u32(1));
@@ -577,12 +460,7 @@ async fn qpack_stream_sync_returns_failures_to_the_connection() {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         let transport = TestTransport::new(mode);
         let (_, encoder_rx) = tokio::sync::mpsc::channel(1);
-        assert!(
-            qpack
-                .sync_encoder_with(transport.clone(), encoder_rx)
-                .await
-                .is_err()
-        );
+        assert!(qpack.sync_encoder_with(transport.clone(), encoder_rx).await.is_err());
         assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     }
     for mode in [0, 1, 2] {
@@ -606,72 +484,26 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
             Ok(())
         })
         .unwrap();
-    qpack
-        .configure(
-            Settings {
-                max_table_capacity: 128,
-                blocked_streams: 1,
-            },
-            4096,
-        )
-        .unwrap();
+    qpack.configure(Settings { max_table_capacity: 128, blocked_streams: 1 }, 4096).unwrap();
 
     let mut wire = Vec::new();
-    wire.put_field_section_prefix(
-        &FieldSectionPrefix {
-            required_insert_count: 1,
-            base: 0,
-        },
-        128,
-    )
-    .unwrap();
-    wire.put_field_line(&FieldLine::IndexedPostBase { index: 0 })
-        .unwrap();
+    wire.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: 1, base: 0 }, 128).unwrap();
+    wire.put_field_line(&FieldLine::IndexedPostBase { index: 0 }).unwrap();
     let decoding = {
         let qpack = qpack.clone();
         tokio::spawn(async move { qpack.decode(4, wire.into(), |_| Ok(())).await })
     };
     tokio::task::yield_now().await;
     qpack.cancel_decode(vec![4]).unwrap();
-    assert_eq!(
-        decoding.await.unwrap().unwrap_err().code,
-        H3ErrorCode::RequestCancelled
-    );
+    assert_eq!(decoding.await.unwrap().unwrap_err().code, H3ErrorCode::RequestCancelled);
 
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     drop(tx);
-    assert_eq!(
-        qpack
-            .write_encoder(rx, &mut FailingWriter)
-            .await
-            .unwrap_err()
-            .code,
-        H3ErrorCode::ClosedCriticalStream
-    );
-    assert_eq!(
-        qpack
-            .write_decoder(&mut FailingWriter)
-            .await
-            .unwrap_err()
-            .code,
-        H3ErrorCode::ClosedCriticalStream
-    );
-    assert!(
-        tokio::io::AsyncWriteExt::flush(&mut FailingWriter)
-            .await
-            .is_err()
-    );
-    assert!(
-        tokio::io::AsyncWriteExt::shutdown(&mut FailingWriter)
-            .await
-            .is_err()
-    );
+    assert_eq!(qpack.write_encoder(rx, &mut FailingWriter).await.unwrap_err().code, H3ErrorCode::ClosedCriticalStream);
+    assert_eq!(qpack.write_decoder(&mut FailingWriter).await.unwrap_err().code, H3ErrorCode::ClosedCriticalStream);
+    assert!(tokio::io::AsyncWriteExt::flush(&mut FailingWriter).await.is_err());
+    assert!(tokio::io::AsyncWriteExt::shutdown(&mut FailingWriter).await.is_err());
 
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    assert_eq!(
-        qpack
-            .on_stream_error(0, H3ErrorCode::NoError.connection("cancel"))
-            .code,
-        H3ErrorCode::NoError
-    );
+    assert_eq!(qpack.on_stream_error(0, H3ErrorCode::NoError.connection("cancel")).code, H3ErrorCode::NoError);
 }

@@ -29,13 +29,11 @@ pub(crate) struct DynamicTable {
 impl DynamicTable {
     pub(crate) fn new(max_capacity: u64) -> Result<Self> {
         if max_capacity > VARINT_MAX {
-            return Err(H3ErrorCode::SettingsError
-                .connection("QPACK table capacity exceeds the QUIC variable-integer range"));
+            return Err(
+                H3ErrorCode::SettingsError.connection("QPACK table capacity exceeds the QUIC variable-integer range")
+            );
         }
-        Ok(Self {
-            max_capacity,
-            ..Self::default()
-        })
+        Ok(Self { max_capacity, ..Self::default() })
     }
 
     pub(crate) fn insert_count(&self) -> u64 {
@@ -54,9 +52,8 @@ impl DynamicTable {
     /// Reject values outside 62 bits or below the current capacity.
     pub(crate) fn set_max_capacity(&mut self, max_capacity: u64) -> Result<()> {
         if max_capacity > VARINT_MAX || max_capacity < self.capacity {
-            return Err(H3ErrorCode::SettingsError.connection(
-                "QPACK maximum capacity is out of range or below the current capacity",
-            ));
+            return Err(H3ErrorCode::SettingsError
+                .connection("QPACK maximum capacity is out of range or below the current capacity"));
         }
         self.max_capacity = max_capacity;
         Ok(())
@@ -77,10 +74,7 @@ impl DynamicTable {
 
     /// Newest name match's absolute index; caller still checks can_reference.
     pub(crate) fn find_name(&self, name: &[u8]) -> Option<u64> {
-        self.entries
-            .iter()
-            .rposition(|entry| entry.name == name)
-            .map(|index| self.oldest_index() + index as u64)
+        self.entries.iter().rposition(|entry| entry.name == name).map(|index| self.oldest_index() + index as u64)
     }
 
     fn evict_to(&mut self, size: u64) {
@@ -92,8 +86,7 @@ impl DynamicTable {
 
     pub(crate) fn get(&self, absolute: u64) -> Option<&Field> {
         let oldest = self.oldest_index();
-        self.entries
-            .get(usize::try_from(absolute.checked_sub(oldest)?).ok()?)
+        self.entries.get(usize::try_from(absolute.checked_sub(oldest)?).ok()?)
     }
 
     fn relative(&self, index: u64) -> Result<Field> {
@@ -103,8 +96,7 @@ impl DynamicTable {
             .and_then(|id| self.get(id))
             .cloned()
             .ok_or_else(|| {
-                H3ErrorCode::QpackEncoderStreamError
-                    .connection("dynamic table index is missing or has been evicted")
+                H3ErrorCode::QpackEncoderStreamError.connection("dynamic table index is missing or has been evicted")
             })
     }
 
@@ -119,22 +111,13 @@ impl DynamicTable {
                 self.capacity = capacity;
                 return Ok(());
             }
-            EncoderInstruction::InsertWithLiteralName { name, value } => Field {
-                name,
-                value,
-                never_index: false,
-            },
-            EncoderInstruction::InsertWithNameReference {
-                static_table: is_static,
-                index,
-                value,
-            } => {
+            EncoderInstruction::InsertWithLiteralName { name, value } => Field { name, value, never_index: false },
+            EncoderInstruction::InsertWithNameReference { static_table: is_static, index, value } => {
                 let name = if is_static {
                     Bytes::from_static(
                         get(index)
                             .ok_or_else(|| {
-                                H3ErrorCode::QpackEncoderStreamError
-                                    .connection("static name index is out of range")
+                                H3ErrorCode::QpackEncoderStreamError.connection("static name index is out of range")
                             })?
                             .0
                             .as_bytes(),
@@ -142,11 +125,7 @@ impl DynamicTable {
                 } else {
                     self.relative(index)?.name
                 };
-                Field {
-                    name,
-                    value,
-                    never_index: false,
-                }
+                Field { name, value, never_index: false }
             }
             EncoderInstruction::Duplicate(index) => self.relative(index)?,
         };
@@ -222,14 +201,8 @@ pub(super) const STATIC_TABLE: [(&str, &str); 99] = [
     ("content-type", "text/plain;charset=utf-8"),
     ("range", "bytes=0-"),
     ("strict-transport-security", "max-age=31536000"),
-    (
-        "strict-transport-security",
-        "max-age=31536000; includesubdomains",
-    ),
-    (
-        "strict-transport-security",
-        "max-age=31536000; includesubdomains; preload",
-    ),
+    ("strict-transport-security", "max-age=31536000; includesubdomains"),
+    ("strict-transport-security", "max-age=31536000; includesubdomains; preload"),
     ("vary", "accept-encoding"),
     ("vary", "origin"),
     ("x-content-type-options", "nosniff"),
@@ -256,10 +229,7 @@ pub(super) const STATIC_TABLE: [(&str, &str); 99] = [
     ("access-control-request-method", "post"),
     ("alt-svc", "clear"),
     ("authorization", ""),
-    (
-        "content-security-policy",
-        "script-src 'none'; object-src 'none'; base-uri 'none'",
-    ),
+    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"),
     ("early-data", "1"),
     ("expect-ct", ""),
     ("forwarded", ""),
@@ -278,9 +248,7 @@ pub(super) const STATIC_TABLE: [(&str, &str); 99] = [
 // Appendix C: staticTable.findIndex and staticTable.findName.
 //  scan 99 entries; add an index only if profiling warrants it.
 pub(crate) fn find_index(name: &[u8], value: &[u8]) -> Option<usize> {
-    STATIC_TABLE
-        .iter()
-        .position(|&(n, v)| n.as_bytes() == name && v.as_bytes() == value)
+    STATIC_TABLE.iter().position(|&(n, v)| n.as_bytes() == name && v.as_bytes() == value)
 }
 
 pub(crate) fn find_name(name: &[u8]) -> Option<usize> {

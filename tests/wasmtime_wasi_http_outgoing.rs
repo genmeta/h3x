@@ -19,8 +19,7 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{
-    Error as WasiHttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
-    WasiHttpView,
+    Error as WasiHttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
     p2::bindings::{Proxy, http::types},
 };
 
@@ -31,19 +30,13 @@ fn fixture() -> &'static (Engine, Component) {
     static FIXTURE: OnceLock<(Engine, Component)> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let engine = Engine::default();
-        let component = Component::from_binary(
-            &engine,
-            include_bytes!("fixtures/wasi-http-outgoing-client.wasm"),
-        )
-        .unwrap();
+        let component =
+            Component::from_binary(&engine, include_bytes!("fixtures/wasi-http-outgoing-client.wasm")).unwrap();
         (engine, component)
     })
 }
 
-type UploadJob = (
-    tokio::task::JoinHandle<h3x::Result<()>>,
-    h3x::Response<h3x::Read>,
-);
+type UploadJob = (tokio::task::JoinHandle<h3x::Result<()>>, h3x::Response<h3x::Read>);
 type HttpFuture<T> = Box<dyn Future<Output = Result<T, WasiHttpError>> + Send>;
 
 struct H3Hooks {
@@ -73,27 +66,17 @@ impl WasiHttpHooks for H3Hooks {
         let connection = self.connection.clone();
         let uploads = self.uploads.clone();
         Box::new(async move {
-            let (writer, reader) = connection
-                .execute(request.method().clone(), request.uri().clone())
-                .await
-                .map_err(body_error)?;
+            let (writer, reader) =
+                connection.execute(request.method().clone(), request.uri().clone()).await.map_err(body_error)?;
             let method = request.method().clone();
             let request = request.map(|source| {
                 source
-                    .map_err(|error| -> h3x::BoxError {
-                        std::io::Error::other(error.to_string()).into()
-                    })
+                    .map_err(|error| -> h3x::BoxError { std::io::Error::other(error.to_string()).into() })
                     .boxed_unsync()
             });
-            uploads
-                .lock()
-                .unwrap()
-                .push((tokio::spawn(writer.write_request(request)), reader.clone()));
+            uploads.lock().unwrap().push((tokio::spawn(writer.write_request(request)), reader.clone()));
             let response = reader.read_response(method).await.map_err(body_error)?;
-            Ok((
-                response.map(|source| source.map_err(body_error).boxed_unsync()),
-                response_done,
-            ))
+            Ok((response.map(|source| source.map_err(body_error).boxed_unsync()), response_done))
         })
     }
 }
@@ -107,20 +90,13 @@ struct State {
 
 impl WasiView for State {
     fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
+        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
     }
 }
 
 impl WasiHttpView for State {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView {
-            ctx: &mut self.http,
-            table: &mut self.table,
-            hooks: &mut self.hooks,
-        }
+        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: &mut self.hooks }
     }
 }
 
@@ -135,42 +111,21 @@ async fn guest(client: h3x::H3Connection<Connection>, path: &str) {
             table: ResourceTable::new(),
             wasi: WasiCtx::builder().build(),
             http: WasiHttpCtx::new(),
-            hooks: H3Hooks {
-                connection: client,
-                uploads: uploads.clone(),
-            },
+            hooks: H3Hooks { connection: client, uploads: uploads.clone() },
         },
     );
-    let proxy = Proxy::instantiate_async(&mut store, component, &linker)
-        .await
-        .unwrap();
+    let proxy = Proxy::instantiate_async(&mut store, component, &linker).await.unwrap();
     let request = http::Request::builder()
         .uri(format!("https://trigger.test{path}"))
         .body(Empty::<Bytes>::new().map_err(|error| -> WasiHttpError { match error {} }))
         .unwrap();
-    let request = store
-        .data_mut()
-        .http()
-        .new_incoming_request(types::Scheme::Https, request)
-        .unwrap();
+    let request = store.data_mut().http().new_incoming_request(types::Scheme::Https, request).unwrap();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let out = store
-        .data_mut()
-        .http()
-        .new_response_outparam(sender)
-        .unwrap();
-    proxy
-        .wasi_http_incoming_handler()
-        .call_handle(&mut store, request, out)
-        .await
-        .unwrap();
+    let out = store.data_mut().http().new_response_outparam(sender).unwrap();
+    proxy.wasi_http_incoming_handler().call_handle(&mut store, request, out).await.unwrap();
     assert_eq!(receiver.await.unwrap().unwrap().status(), 204);
     let jobs = std::mem::take(&mut *uploads.lock().unwrap());
-    assert_eq!(
-        jobs.len(),
-        2,
-        "scenario and healthy follow-up must both use h3x"
-    );
+    assert_eq!(jobs.len(), 2, "scenario and healthy follow-up must both use h3x");
     for (index, (job, _)) in jobs.into_iter().enumerate() {
         let writing = job.await.unwrap();
         if index == 0 && path.starts_with("/stopped-no-error/") {
@@ -185,11 +140,7 @@ async fn guest(client: h3x::H3Connection<Connection>, path: &str) {
 
 async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
     let modes: Vec<_> = path.trim_start_matches('/').split('/').collect();
-    let (upload, download, order) = (
-        modes[0].to_owned(),
-        modes[1].to_owned(),
-        modes[2].to_owned(),
-    );
+    let (upload, download, order) = (modes[0].to_owned(), modes[1].to_owned(), modes[2].to_owned());
     let (mut reader, writer) = support::incoming(server).await;
     let request = reader.clone().read_request().await.unwrap();
     assert_eq!(
@@ -200,29 +151,17 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
             Method::POST
         }
     );
-    assert_eq!(
-        request.uri().to_string(),
-        format!("https://example.com:443{path}")
-    );
+    assert_eq!(request.uri().to_string(), format!("https://example.com:443{path}"));
     assert_eq!(request.headers()["x-guest"], "wasm");
     assert_eq!(
-        request
-            .headers()
-            .get_all("x-repeat")
-            .iter()
-            .map(|v| v.to_str().unwrap())
-            .collect::<Vec<_>>(),
+        request.headers().get_all("x-repeat").iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>(),
         ["one", "two"]
     );
     if upload == "fixed" {
-        assert_eq!(
-            request.headers()["content-length"],
-            (CHUNK_SIZE * CHUNKS).to_string()
-        );
+        assert_eq!(request.headers()["content-length"], (CHUNK_SIZE * CHUNKS).to_string());
     }
     let method = request.method().clone();
-    let (consumed, consumption) =
-        tokio::sync::oneshot::channel::<Result<Option<h3x::Body>, h3x::BoxError>>();
+    let (consumed, consumption) = tokio::sync::oneshot::channel::<Result<Option<h3x::Body>, h3x::BoxError>>();
     let read_upload = upload.clone();
     let duplex = order == "duplex";
     let reading = async move {
@@ -241,10 +180,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
             match source.collect().await {
                 Err(error) => {
                     assert_eq!(read_upload, "abort");
-                    assert_eq!(
-                        error.downcast_ref::<h3x::H3Error>().unwrap().code,
-                        h3x::H3ErrorCode::RequestCancelled
-                    );
+                    assert_eq!(error.downcast_ref::<h3x::H3Error>().unwrap().code, h3x::H3ErrorCode::RequestCancelled);
                     Err(error)
                 }
                 Ok(received) => {
@@ -279,10 +215,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
             .status(if download == "no-content" { 204 } else { 200 })
             .header("x-server", "h3x");
         if download == "fixed" || download == "head" {
-            response = response.header(
-                http::header::CONTENT_LENGTH,
-                (CHUNK_SIZE * CHUNKS).to_string(),
-            );
+            response = response.header(http::header::CONTENT_LENGTH, (CHUNK_SIZE * CHUNKS).to_string());
         }
         let mut consumption = Some(consumption);
         let ready = if order == "normal" {
@@ -290,8 +223,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
         } else {
             None
         };
-        let fails =
-            download == "cancel" || download == "reset" || upload == "abort" || upload == "stopped";
+        let fails = download == "cancel" || download == "reset" || upload == "abort" || upload == "stopped";
         let frames = async_stream::try_stream! {
             let request = match ready {
                 Some(result) => result?,
@@ -327,9 +259,7 @@ async fn serve_one(server: &h3x::H3Connection<Connection>, path: &str) {
             }
         };
         let source: h3x::Body = http_body_util::StreamBody::new(frames).boxed_unsync();
-        let result = writer
-            .write_response(response.body(source).unwrap(), method)
-            .await;
+        let result = writer.write_response(response.body(source).unwrap(), method).await;
         if fails {
             assert!(result.is_err());
         } else {
@@ -356,23 +286,8 @@ async fn scenario(path: &str) {
 
 #[tokio::test]
 async fn outgoing_body_combinations() {
-    for upload in [
-        "absent",
-        "empty",
-        "small",
-        "stream",
-        "fixed",
-        "trailers",
-        "trailers-only",
-    ] {
-        for download in [
-            "empty",
-            "small",
-            "stream",
-            "fixed",
-            "trailers",
-            "trailers-only",
-        ] {
+    for upload in ["absent", "empty", "small", "stream", "fixed", "trailers", "trailers-only"] {
+        for download in ["empty", "small", "stream", "fixed", "trailers", "trailers-only"] {
             scenario(&format!("/{upload}/{download}/normal")).await;
         }
     }
@@ -421,15 +336,7 @@ async fn outgoing_no_error_stop_preserves_response() {
     // In both cases it must observe the stopped writer, then read a complete
     // response (including trailers), and reuse the same connection.
     for order in ["normal", "early"] {
-        for download in [
-            "empty",
-            "small",
-            "stream",
-            "fixed",
-            "trailers",
-            "trailers-only",
-            "no-content",
-        ] {
+        for download in ["empty", "small", "stream", "fixed", "trailers", "trailers-only", "no-content"] {
             scenario(&format!("/stopped-no-error/{download}/{order}")).await;
         }
     }

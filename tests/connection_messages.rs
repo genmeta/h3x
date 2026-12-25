@@ -33,10 +33,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
                         assert!(data.is_empty());
                     }
                     response.set_status(StatusCode::CREATED);
-                    response.set_header(
-                        header::ALLOW,
-                        HeaderValue::from_str(method.as_str()).unwrap(),
-                    );
+                    response.set_header(header::ALLOW, HeaderValue::from_str(method.as_str()).unwrap());
                     response.write_all(b"ok").await?;
                     response.shutdown().await?;
                     Ok(())
@@ -72,10 +69,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             }
             .unwrap();
             assert_eq!(req.method().unwrap(), method);
-            assert_eq!(
-                req.stream_id(),
-                StreamId::new(Role::Client, qbase::sid::Dir::Bi, i as u64)
-            );
+            assert_eq!(req.stream_id(), StreamId::new(Role::Client, qbase::sid::Dir::Bi, i as u64));
             assert_eq!(req.stream_id(), resp.stream_id());
             req.set_header(header::ACCEPT, HeaderValue::from_static("text/plain"));
             if matches!(method, Method::POST | Method::QUERY) {
@@ -226,10 +220,7 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
                 })
                 .await
         });
-        assert_eq!(
-            client.get("bad path").await.unwrap_err().code,
-            H3ErrorCode::MessageError
-        );
+        assert_eq!(client.get("bad path").await.unwrap_err().code, H3ErrorCode::MessageError);
         let _waiting = client.get("/waiting").await.unwrap();
         let (mut slow, _response) = client.get("/slow").await.unwrap();
         slow.shutdown().await.unwrap();
@@ -266,8 +257,7 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
                 .await
         });
 
-        let (_, (mut reader, mut writer)) =
-            client.quic_connection().open_bi().await.unwrap().unwrap();
+        let (_, (mut reader, mut writer)) = client.quic_connection().open_bi().await.unwrap().unwrap();
         // Empty QPACK field section, missing :method.
         writer.write_all(&[1, 2, 0, 0]).await.unwrap();
         let error = h3x::H3Error::from_stream_io(reader.read_u8().await.unwrap_err());
@@ -275,10 +265,7 @@ async fn invalid_headers_skip_the_handler_and_handler_failure_is_stream_local() 
 
         let (mut request, response) = client.get("/fail").await.unwrap();
         request.shutdown().await.unwrap();
-        assert_eq!(
-            response.head_ready().await.unwrap_err().code,
-            H3ErrorCode::RequestRejected
-        );
+        assert_eq!(response.head_ready().await.unwrap_err().code, H3ErrorCode::RequestRejected);
 
         let (mut request, response) = client.get("/ok").await.unwrap();
         request.shutdown().await.unwrap();

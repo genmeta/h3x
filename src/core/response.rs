@@ -27,19 +27,9 @@ impl<IO> GetStreamId for Response<IO> {
 
 impl<IO> Response<IO> {
     /// Build a response from its metadata and shared streaming body.
-    pub fn from_parts(
-        stream_id: StreamId,
-        mut head: http::response::Parts,
-        body: ArcWndBuf,
-    ) -> Self {
+    pub fn from_parts(stream_id: StreamId, mut head: http::response::Parts, body: ArcWndBuf) -> Self {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
-        Self {
-            stream_id,
-            head: ArcHead::new(head),
-            body,
-            trailers,
-            _io: PhantomData,
-        }
+        Self { stream_id, head: ArcHead::new(head), body, trailers, _io: PhantomData }
     }
 
     /// Wait for this response's head to be submitted.
@@ -144,9 +134,7 @@ impl Response<Read> {
                 return Err(H3ErrorCode::MessageError.stream("uppercase field name"));
             }
             if !response.headers().is_empty() && field.name.starts_with(b":") {
-                return Err(
-                    H3ErrorCode::MessageError.stream("pseudo-header after regular header field")
-                );
+                return Err(H3ErrorCode::MessageError.stream("pseudo-header after regular header field"));
             }
             match field.name.as_ref() {
                 b":status" => {
@@ -157,9 +145,7 @@ impl Response<Read> {
                     }
                 }
                 name if name.starts_with(b":") => {
-                    return Err(
-                        H3ErrorCode::MessageError.stream("undefined response pseudo-header")
-                    );
+                    return Err(H3ErrorCode::MessageError.stream("undefined response pseudo-header"));
                 }
                 name => {
                     let name = HeaderName::from_bytes(name)

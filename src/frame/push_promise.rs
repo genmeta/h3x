@@ -3,8 +3,7 @@ use qbase::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{
-    EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType,
-    read_payload,
+    EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType, read_payload,
 };
 use crate::H3ErrorCode;
 
@@ -19,26 +18,15 @@ pub(crate) async fn be_push_promise_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<PushPromise>> {
     if length.inner() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(H3ErrorCode::ExcessiveLoad
-            .connection("configured resource limit exceeded")
-            .into());
+        return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded").into());
     }
     let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
-        std::io::Error::other(
-            H3ErrorCode::FrameError
-                .connection("PUSH_PROMISE payload is missing a complete push ID"),
-        )
+        std::io::Error::other(H3ErrorCode::FrameError.connection("PUSH_PROMISE payload is missing a complete push ID"))
     })?;
     let remaining = payload.limit();
     let fields = read_payload(&mut payload, remaining).await?;
-    Ok(Frame {
-        length,
-        payload: PushPromise {
-            push_id: id,
-            field_section: fields,
-        },
-    })
+    Ok(Frame { length, payload: PushPromise { push_id: id, field_section: fields } })
 }
 
 impl GetFrameType for PushPromise {

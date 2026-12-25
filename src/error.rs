@@ -36,20 +36,12 @@ pub enum H3ErrorCode {
 impl H3ErrorCode {
     /// Create an error that aborts only the affected request stream.
     pub fn stream(self, reason: impl Into<String>) -> H3Error {
-        H3Error::Stream(Error {
-            code: self,
-            reason: reason.into(),
-            source: None,
-        })
+        H3Error::Stream(Error { code: self, reason: reason.into(), source: None })
     }
 
     /// Create an error that terminates the HTTP/3 connection.
     pub fn connection(self, reason: impl Into<String>) -> H3Error {
-        H3Error::Connection(Error {
-            code: self,
-            reason: reason.into(),
-            source: None,
-        })
+        H3Error::Connection(Error { code: self, reason: reason.into(), source: None })
     }
 
     pub const fn as_u64(self) -> u64 {
@@ -147,9 +139,7 @@ impl H3Error {
     }
 
     pub(crate) fn is_transport(&self) -> bool {
-        self.source
-            .as_deref()
-            .is_some_and(|source| source.is::<qtransport::Error>())
+        self.source.as_deref().is_some_and(|source| source.is::<qtransport::Error>())
     }
 }
 
@@ -192,9 +182,7 @@ impl From<qtransport::Error> for H3Error {
             qtransport::Error::App(error) => H3ErrorCode::try_from(error.error_code())
                 .unwrap_or(H3ErrorCode::InternalError)
                 .connection(error.reason()),
-            qtransport::Error::Quic(error) => {
-                H3ErrorCode::InternalError.connection(error.to_string())
-            }
+            qtransport::Error::Quic(error) => H3ErrorCode::InternalError.connection(error.to_string()),
         }
         .with_source(Box::new(error))
     }
@@ -209,26 +197,17 @@ impl H3Error {
     /// A peer reset affects only this stream. Preserve the scope of embedded
     /// HTTP/3 errors and QUIC connection failures.
     pub fn from_stream_io(error: io::Error) -> Self {
-        Self::from_io_with(error, |error| {
-            match error
-                .get_ref()
-                .and_then(|e| e.downcast_ref::<StreamError>())
-            {
-                Some(StreamError::Reset(reset)) => {
-                    H3ErrorCode::try_from(reset.error_code().inner())
-                        .unwrap_or(H3ErrorCode::InternalError)
-                        .stream(reset.to_string())
-                }
-                _ => H3ErrorCode::InternalError.stream(error.to_string()),
-            }
+        Self::from_io_with(error, |error| match error.get_ref().and_then(|e| e.downcast_ref::<StreamError>()) {
+            Some(StreamError::Reset(reset)) => H3ErrorCode::try_from(reset.error_code().inner())
+                .unwrap_or(H3ErrorCode::InternalError)
+                .stream(reset.to_string()),
+            _ => H3ErrorCode::InternalError.stream(error.to_string()),
         })
     }
 
     fn from_io_with(error: io::Error, fallback: impl FnOnce(&io::Error) -> Self) -> Self {
-        let error = error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<Arc<io::Error>>())
-            .map_or(&error, Arc::as_ref);
+        let error =
+            error.get_ref().and_then(|error| error.downcast_ref::<Arc<io::Error>>()).map_or(&error, Arc::as_ref);
         if let Some(source) = error.get_ref() {
             if let Some(error) = source.downcast_ref::<Self>() {
                 return error.clone();

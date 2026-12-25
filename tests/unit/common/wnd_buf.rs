@@ -22,10 +22,7 @@ async fn dropping_window_clones_does_not_change_io_or_terminal_state() {
     let failed = ArcWndBuf::new(1);
     failed.error(H3ErrorCode::MessageError.stream("invalid message"));
     drop(failed.clone());
-    assert_eq!(
-        H3Error::from_stream_io(failed.read_chunk(1).await.unwrap_err()).code,
-        H3ErrorCode::MessageError
-    );
+    assert_eq!(H3Error::from_stream_io(failed.read_chunk(1).await.unwrap_err()).code, H3ErrorCode::MessageError);
 }
 
 #[tokio::test]
@@ -37,11 +34,7 @@ async fn owned_bytes_are_shared_and_backpressure_subsequent_writes() {
     window.write_bytes(initial).await.unwrap();
     let mut writer = window.clone();
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(
-        Pin::new(&mut writer)
-            .poll_write(&mut cx, b"tail")
-            .is_pending()
-    );
+    assert!(Pin::new(&mut writer).poll_write(&mut cx, b"tail").is_pending());
     let prefix = window.read_chunk(2).await.unwrap();
     assert_eq!(prefix.as_ptr(), address);
     assert_eq!(prefix.as_ref(), &[42; 2]);
@@ -62,16 +55,9 @@ async fn mixed_writes_preserve_order_across_chunk_and_async_reads() {
     window.write_all(b"ef").await.unwrap();
 
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(
-        Pin::new(&mut window)
-            .poll_write(&mut cx, b"gh")
-            .is_pending()
-    );
+    assert!(Pin::new(&mut window).poll_write(&mut cx, b"gh").is_pending());
     assert_eq!(window.read_chunk(1).await.unwrap(), "a");
-    assert!(matches!(
-        Pin::new(&mut window).poll_write(&mut cx, b"gh"),
-        Poll::Ready(Ok(1))
-    ));
+    assert!(matches!(Pin::new(&mut window).poll_write(&mut cx, b"gh"), Poll::Ready(Ok(1))));
 
     let mut prefix = [0; 3];
     window.read_exact(&mut prefix).await.unwrap();
@@ -141,10 +127,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
             written += count;
         }
         if written == payload.len() && !closed {
-            assert!(matches!(
-                Pin::new(&mut window).poll_shutdown(&mut cx),
-                Poll::Ready(Ok(()))
-            ));
+            assert!(matches!(Pin::new(&mut window).poll_shutdown(&mut cx), Poll::Ready(Ok(()))));
             closed = true;
         }
 
@@ -152,10 +135,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
         let buffered = state.as_ref().unwrap();
         assert_eq!(buffered.len, written - read);
         assert!(buffered.len <= capacity);
-        assert_eq!(
-            buffered.chunks.iter().map(|chunk| chunk.len).sum::<usize>(),
-            buffered.len
-        );
+        assert_eq!(buffered.chunks.iter().map(|chunk| chunk.len).sum::<usize>(), buffered.len);
         peak_fragments = peak_fragments.max(buffered.chunks.len());
         drop(state);
 
@@ -165,10 +145,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
             }
             let count = if copy_read {
                 let mut buf = ReadBuf::new(&mut output[..limit]);
-                assert!(matches!(
-                    Pin::new(&mut window).poll_read(&mut cx, &mut buf),
-                    Poll::Ready(Ok(()))
-                ));
+                assert!(matches!(Pin::new(&mut window).poll_read(&mut cx, &mut buf), Poll::Ready(Ok(()))));
                 let count = buf.filled().len();
                 assert_eq!(count, limit.min(written - read));
                 assert_eq!(buf.filled(), &payload[read..read + count]);
@@ -185,9 +162,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
         }
     }
 
-    assert!(
-        matches!(window.poll_read_chunk(&mut cx, 1), Poll::Ready(Ok(chunk)) if chunk.is_empty())
-    );
+    assert!(matches!(window.poll_read_chunk(&mut cx, 1), Poll::Ready(Ok(chunk)) if chunk.is_empty()));
     // A full window can straddle at most one more input boundary than
     // the number of whole inputs that fit in it.
     let max_fragments = capacity.div_ceil(input_size) + 1;
@@ -205,28 +180,19 @@ async fn resumed_owned_write_shares_one_chunk_and_exposes_only_accepted_bytes() 
     let backing = Bytes::from(vec![1, 2, 3, 4, 5, 6, 7, 8]);
     let mut input = backing.clone();
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(matches!(
-        window.poll_write_bytes(&mut cx, &mut input),
-        Poll::Ready(Ok(4))
-    ));
+    assert!(matches!(window.poll_write_bytes(&mut cx, &mut input), Poll::Ready(Ok(4))));
 
     let first = window.read_chunk(2).await.unwrap();
     assert_eq!(first.as_ptr(), backing.as_ptr());
     assert_eq!(first, backing[..2]);
-    assert!(matches!(
-        window.poll_write_bytes(&mut cx, &mut input),
-        Poll::Ready(Ok(2))
-    ));
+    assert!(matches!(window.poll_write_bytes(&mut cx, &mut input), Poll::Ready(Ok(2))));
 
     let resumed = window.read_chunk(4).await.unwrap();
     assert_eq!(resumed.as_ptr(), backing[2..].as_ptr());
     assert_eq!(resumed, backing[2..6]);
     assert_eq!(input, backing[6..]);
 
-    window
-        .write_bytes(Bytes::from_static(b"new"))
-        .await
-        .unwrap();
+    window.write_bytes(Bytes::from_static(b"new")).await.unwrap();
     window.shutdown().await.unwrap();
     assert_eq!(window.read_chunk(4).await.unwrap(), "new");
     assert!(window.read_chunk(4).await.unwrap().is_empty());

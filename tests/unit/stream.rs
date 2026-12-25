@@ -45,13 +45,7 @@ impl GetStreamId for Half {
 
 impl Half {
     fn pending(id: u64) -> Self {
-        Self(
-            Arc::new(Io {
-                blocked: true,
-                ..Io::default()
-            }),
-            sid(id),
-        )
+        Self(Arc::new(Io { blocked: true, ..Io::default() }), sid(id))
     }
 
     fn terminate(&self, code: VarInt) {
@@ -63,17 +57,10 @@ impl Half {
         self.0.stopped.lock().unwrap().clone()
     }
 
-    fn poll<R>(
-        &self,
-        cx: &Context<'_>,
-        operation: impl FnOnce(&mut Vec<u8>) -> R,
-    ) -> Poll<io::Result<R>> {
+    fn poll<R>(&self, cx: &Context<'_>, operation: impl FnOnce(&mut Vec<u8>) -> R) -> Poll<io::Result<R>> {
         self.0.waker.register(cx.waker());
         if let Some(&code) = self.0.stopped.lock().unwrap().first() {
-            return Poll::Ready(Err(H3ErrorCode::try_from(code)
-                .unwrap()
-                .stream("transport stopped")
-                .into()));
+            return Poll::Ready(Err(H3ErrorCode::try_from(code).unwrap().stream("transport stopped").into()));
         }
         if self.0.blocked {
             return Poll::Pending;
@@ -83,11 +70,7 @@ impl Half {
 }
 
 impl AsyncRead for Half {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         self.poll(cx, |bytes| {
             let count = buf.remaining().min(bytes.len());
             buf.put_slice(&bytes[..count]);
@@ -97,11 +80,7 @@ impl AsyncRead for Half {
 }
 
 impl AsyncWrite for Half {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.poll(cx, |bytes| {
             bytes.extend_from_slice(buf);
             buf.len()
@@ -139,19 +118,12 @@ struct Quic {
 
 impl Quic {
     fn new(role: Role) -> Self {
-        Self {
-            role,
-            pairs: Arc::default(),
-            available: Arc::default(),
-        }
+        Self { role, pairs: Arc::default(), available: Arc::default() }
     }
 
     fn push(&self, read: Half, write: Half) {
         assert_eq!(read.1, write.1);
-        self.pairs
-            .lock()
-            .unwrap()
-            .push_back((read.1, (read, write)));
+        self.pairs.lock().unwrap().push_back((read.1, (read, write)));
         self.available.notify_one();
     }
 
@@ -187,11 +159,7 @@ impl Transport for Quic {
     async fn accept_uni(&self) -> Result<(StreamId, Half), qtransport::Error> {
         pending().await
     }
-    fn close(
-        &self,
-        _: VarInt,
-        _: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, _: VarInt, _: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         pending()
     }
 }
@@ -205,9 +173,7 @@ fn qpack() -> ArcQpack {
 }
 
 fn feedback(qpack: &ArcQpack) -> Vec<DecoderInstruction> {
-    qpack
-        .with_state(|state| Ok(state.decoder.take_feedback().0))
-        .unwrap()
+    qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap()
 }
 
 type Active = ArcH3Streams<Quic, Client>;
@@ -242,10 +208,7 @@ async fn passive_goaway_remembers_completed_requests_and_keeps_reverse_requests_
         assert_eq!(id, first);
         assert_eq!(late_read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
         assert_eq!(late_write.codes(), late_read.codes());
-        assert_eq!(
-            feedback(&qpack),
-            [DecoderInstruction::StreamCancellation(n + 8)]
-        );
+        assert_eq!(feedback(&qpack), [DecoderInstruction::StreamCancellation(n + 8)]);
         io.queue(role as u64);
         let (_, (mut reverse, _response)) = client.open_bi().await.unwrap();
         reverse.write_all(b"request").await.unwrap();
@@ -322,27 +285,15 @@ async fn goaway_wakes_native_io_once_and_only_rejects_at_or_above_the_boundary()
         client.on_goaway(sid(4)).unwrap();
         client.on_goaway(sid(4)).unwrap();
         for task in [reader, writer] {
-            let err = tokio::time::timeout(std::time::Duration::from_secs(1), task)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                H3Error::from_stream_io(err).code,
-                H3ErrorCode::RequestRejected
-            );
+            let err = tokio::time::timeout(std::time::Duration::from_secs(1), task).await.unwrap().unwrap();
+            assert_eq!(H3Error::from_stream_io(err).code, H3ErrorCode::RequestRejected);
         }
         assert_eq!(read.codes(), [H3ErrorCode::RequestRejected.as_u64()]);
         assert_eq!(write.codes(), read.codes());
-        assert_eq!(
-            feedback(&qpack),
-            [DecoderInstruction::StreamCancellation(4)]
-        );
+        assert_eq!(feedback(&qpack), [DecoderInstruction::StreamCancellation(4)]);
         kept.write_all(b"still open").await.unwrap();
         client.on_goaway(sid(0)).unwrap();
-        assert_eq!(
-            H3Error::from_stream_io(kept.flush().await.unwrap_err()).code,
-            H3ErrorCode::RequestRejected
-        );
+        assert_eq!(H3Error::from_stream_io(kept.flush().await.unwrap_err()).code, H3ErrorCode::RequestRejected);
     }
 }
 
@@ -374,10 +325,7 @@ async fn cancellation_through_clones_reaches_only_the_target_half() {
     assert_eq!(read.codes(), [H3ErrorCode::RequestCancelled.as_u64()]);
     assert!(write.codes().is_empty());
     let error = r.read_u8().await.unwrap_err();
-    assert_eq!(
-        H3Error::from_stream_io(error).code,
-        H3ErrorCode::RequestCancelled
-    );
+    assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::RequestCancelled);
 
     w.clone().cancel(H3ErrorCode::NoError.into());
     assert_eq!(write.codes(), [H3ErrorCode::NoError.as_u64()]);
@@ -386,11 +334,7 @@ async fn cancellation_through_clones_reaches_only_the_target_half() {
 }
 
 fn field(name: &'static [u8], value: &[u8]) -> Field {
-    Field {
-        name: Bytes::from_static(name),
-        value: Bytes::copy_from_slice(value),
-        never_index: false,
-    }
+    Field { name: Bytes::from_static(name), value: Bytes::copy_from_slice(value), never_index: false }
 }
 
 async fn write_headers(stream: &mut ArcH3WriteStream<Quic>, qpack: &ArcQpack, fields: &[Field]) {
@@ -417,9 +361,7 @@ async fn qpack_acknowledges_the_writers_full_stream_id() {
     qpack
         .with_state(|state| {
             state.encoder.record_insert_written();
-            state
-                .encoder
-                .on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(9))
+            state.encoder.on_decoder_instruction(DecoderInstruction::SectionAcknowledgment(9))
         })
         .unwrap();
 }
@@ -434,10 +376,8 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     b.push(aw, ar);
     let client = Active::new(a, qa.clone());
     let server = Passive::new(b, qb.clone());
-    let (id, (mut send, mut response)): (
-        StreamId,
-        (ArcH3WriteStream<Quic>, ArcH3ReadStream<Quic>),
-    ) = client.open_bi().await.unwrap();
+    let (id, (mut send, mut response)): (StreamId, (ArcH3WriteStream<Quic>, ArcH3ReadStream<Quic>)) =
+        client.open_bi().await.unwrap();
     let (peer_id, (mut reply, mut recv)) = server.accept_bi().await.unwrap();
     assert_eq!(id, peer_id);
     let head = [field(b":method", b"GET"), field(b"x-test", b"value")];
@@ -448,14 +388,8 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     send.write_data_frame(&data).await.unwrap();
     write_headers(&mut send, &qa, &tail).await;
     send.shutdown().await.unwrap();
-    assert_eq!(
-        recv.read_header_frame(&qb, |fields| Ok(fields.eq(head.iter().cloned()))).await.unwrap(),
-        Some(true)
-    );
-    assert_eq!(
-        recv.read_next_frame(&qb).await.unwrap(),
-        Some(NextFrame::Data(data.len()))
-    );
+    assert_eq!(recv.read_header_frame(&qb, |fields| Ok(fields.eq(head.iter().cloned()))).await.unwrap(), Some(true));
+    assert_eq!(recv.read_next_frame(&qb).await.unwrap(), Some(NextFrame::Data(data.len())));
     let mut payload = vec![0; data.len()];
     recv.read_exact(&mut payload).await.unwrap();
     assert_eq!(payload, data);
@@ -493,25 +427,16 @@ async fn blocked_decode_releases_its_budget_on_drop_or_goaway() {
             assert!(futures::poll!(&mut decoding).is_pending());
             if !cancel_future_first {
                 client.on_goaway(sid(0)).unwrap();
-                assert_eq!(
-                    decoding.await.unwrap_err().code,
-                    H3ErrorCode::RequestRejected
-                );
+                assert_eq!(decoding.await.unwrap_err().code, H3ErrorCode::RequestRejected);
             }
         }
         if cancel_future_first {
             client.remove_read(id).unwrap();
         }
         drop((r, w));
-        assert_eq!(
-            feedback(&qpack),
-            [DecoderInstruction::StreamCancellation(8)]
-        );
+        assert_eq!(feedback(&qpack), [DecoderInstruction::StreamCancellation(8)]);
         let next = qpack.decode(4, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(()));
-        assert!(
-            next.now_or_never().is_none(),
-            "blocked-stream slot must have been returned"
-        );
+        assert!(next.now_or_never().is_none(), "blocked-stream slot must have been returned");
     }
 }
 

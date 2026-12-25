@@ -27,19 +27,13 @@ impl Frame<CancelPush> {
         let mut payload = reader.take(length.inner());
         let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
             std::io::Error::other(
-                H3ErrorCode::FrameError
-                    .connection("CANCEL_PUSH payload is missing a complete identifier"),
+                H3ErrorCode::FrameError.connection("CANCEL_PUSH payload is missing a complete identifier"),
             )
         })?;
         if payload.limit() != 0 {
-            return Err(H3ErrorCode::FrameError
-                .connection("CANCEL_PUSH payload has trailing bytes")
-                .into());
+            return Err(H3ErrorCode::FrameError.connection("CANCEL_PUSH payload has trailing bytes").into());
         }
-        Ok(Self {
-            length,
-            payload: CancelPush { push_id: id.into() },
-        })
+        Ok(Self { length, payload: CancelPush { push_id: id.into() } })
     }
 }
 

@@ -22,19 +22,13 @@ pub(crate) async fn be_max_push_id_frame<T: AsyncRead + Unpin + ?Sized>(
     let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
         std::io::Error::other(
-            H3ErrorCode::FrameError
-                .connection("MAX_PUSH_ID payload is missing a complete identifier"),
+            H3ErrorCode::FrameError.connection("MAX_PUSH_ID payload is missing a complete identifier"),
         )
     })?;
     if payload.limit() != 0 {
-        return Err(H3ErrorCode::FrameError
-            .connection("MAX_PUSH_ID payload has trailing bytes")
-            .into());
+        return Err(H3ErrorCode::FrameError.connection("MAX_PUSH_ID payload has trailing bytes").into());
     }
-    Ok(Frame {
-        length,
-        payload: MaxPushId { push_id: id },
-    })
+    Ok(Frame { length, payload: MaxPushId { push_id: id } })
 }
 
 impl GetFrameType for MaxPushId {

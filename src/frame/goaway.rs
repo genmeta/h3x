@@ -15,25 +15,16 @@ pub(crate) async fn be_goaway_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<Goaway>> {
     if length.inner() > VarInt::MAX_SIZE as u64 {
-        return Err(H3ErrorCode::FrameError
-            .connection("GOAWAY payload exceeds the maximum identifier size")
-            .into());
+        return Err(H3ErrorCode::FrameError.connection("GOAWAY payload exceeds the maximum identifier size").into());
     }
     let mut payload = reader.take(length.inner());
     let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
-        std::io::Error::other(
-            H3ErrorCode::FrameError.connection("GOAWAY payload is missing a complete identifier"),
-        )
+        std::io::Error::other(H3ErrorCode::FrameError.connection("GOAWAY payload is missing a complete identifier"))
     })?;
     if payload.limit() != 0 {
-        return Err(H3ErrorCode::FrameError
-            .connection("GOAWAY payload has trailing bytes")
-            .into());
+        return Err(H3ErrorCode::FrameError.connection("GOAWAY payload has trailing bytes").into());
     }
-    Ok(Frame {
-        length,
-        payload: Goaway { id },
-    })
+    Ok(Frame { length, payload: Goaway { id } })
 }
 
 impl GetFrameType for Goaway {

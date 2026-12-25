@@ -8,8 +8,7 @@ use crate::qpack::{MAX_PENDING_INSTRUCTION, codec, decoder, encoder};
 async fn buffered_insert_burst_coalesces_before_feedback_storage() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let mut wire = Vec::new();
-    wire.put_encoder_instruction(&EncoderInstruction::SetDynamicTableCapacity(4096))
-        .unwrap();
+    wire.put_encoder_instruction(&EncoderInstruction::SetDynamicTableCapacity(4096)).unwrap();
     for n in 0..4097 {
         wire.put_encoder_instruction(&EncoderInstruction::InsertWithLiteralName {
             name: Bytes::from_static(b"x-burst"),
@@ -18,31 +17,18 @@ async fn buffered_insert_burst_coalesces_before_feedback_storage() {
         .unwrap();
     }
     assert_eq!(
-        crate::control::Control::recv_and_deliver_encoder_stream(&mut wire.as_slice(), &qpack)
-            .await
-            .unwrap_err()
-            .code,
+        crate::control::Control::recv_and_deliver_encoder_stream(&mut wire.as_slice(), &qpack).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     ); // Deliberate end of the test instruction input.
-    let batch = qpack
-        .with_state(|state| Ok(state.decoder.take_feedback().0))
-        .unwrap();
+    let batch = qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap();
     assert_eq!(batch, vec![DecoderInstruction::InsertCountIncrement(4097)]);
-    assert!(
-        qpack
-            .with_state(|state| Ok(state.decoder.take_feedback().0))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap().is_empty());
     assert!(qpack.error().is_none());
 }
 
 #[tokio::test]
 async fn merged_counts_and_every_section_ack_are_accepted_by_the_real_encoder() {
-    let local = Settings {
-        max_table_capacity: 65536,
-        blocked_streams: 2048,
-    };
+    let local = Settings { max_table_capacity: 65536, blocked_streams: 2048 };
     let emitted = Arc::new(Mutex::new(Vec::new()));
     let captured = emitted.clone();
     let mut encoder = encoder::Encoder::new(local).unwrap();
@@ -84,38 +70,23 @@ async fn merged_counts_and_every_section_ack_are_accepted_by_the_real_encoder() 
     }
     decoder.cancel(vec![5000]).unwrap();
     let batch = decoder.take_feedback().0;
-    assert_eq!(
-        batch.first(),
-        Some(&DecoderInstruction::InsertCountIncrement(1025))
-    );
+    assert_eq!(batch.first(), Some(&DecoderInstruction::InsertCountIncrement(1025)));
     assert_eq!(batch.len(), 1027);
     for instruction in batch {
         encoder.on_decoder_instruction(instruction).unwrap();
     }
     // Exact progress reached all completed insertions; neither undercount nor overcount.
     assert_eq!(
-        encoder
-            .on_decoder_instruction(DecoderInstruction::InsertCountIncrement(1))
-            .unwrap_err()
-            .code,
+        encoder.on_decoder_instruction(DecoderInstruction::InsertCountIncrement(1)).unwrap_err().code,
         H3ErrorCode::QpackDecoderStreamError
     );
 }
 
 #[tokio::test]
 async fn count_progress_stays_before_ack_even_with_interleaved_insertions() {
-    let mut decoder = decoder::Decoder::new(
-        Settings {
-            max_table_capacity: 128,
-            blocked_streams: 1,
-        },
-        1024,
-        1024,
-    )
-    .unwrap();
-    decoder
-        .on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128))
-        .unwrap();
+    let mut decoder =
+        decoder::Decoder::new(Settings { max_table_capacity: 128, blocked_streams: 1 }, 1024, 1024).unwrap();
+    decoder.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128)).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     for n in 0..2 {
         decoder
@@ -125,18 +96,8 @@ async fn count_progress_stays_before_ack_even_with_interleaved_insertions() {
             })
             .unwrap();
         let mut payload = Vec::new();
-        payload
-            .put_field_section_prefix(
-                &FieldSectionPrefix {
-                    required_insert_count: n + 1,
-                    base: 0,
-                },
-                128,
-            )
-            .unwrap();
-        payload
-            .put_field_line(&FieldLine::IndexedPostBase { index: n })
-            .unwrap();
+        payload.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: n + 1, base: 0 }, 128).unwrap();
+        payload.put_field_line(&FieldLine::IndexedPostBase { index: n }).unwrap();
         let (offset, prefix) = decoder.begin_decode(n * 4, &payload).unwrap();
         assert!(matches!(
             decoder.poll_registered_decode(&mut cx, n * 4, prefix, &payload[offset..], |_| ()),
@@ -160,31 +121,17 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         qpack
             .with_state(|state| {
-                state
-                    .decoder
-                    .on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
-                state.decoder.on_encoder_instruction(
-                    EncoderInstruction::InsertWithLiteralName {
-                        name: Bytes::from_static(b"x"),
-                        value: Bytes::from_static(b"value"),
-                    },
-                )?;
+                state.decoder.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
+                state.decoder.on_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
+                    name: Bytes::from_static(b"x"),
+                    value: Bytes::from_static(b"value"),
+                })?;
                 Ok(())
             })
             .unwrap();
         let mut payload = Vec::new();
-        payload
-            .put_field_section_prefix(
-                &FieldSectionPrefix {
-                    required_insert_count: 1,
-                    base: 0,
-                },
-                4096,
-            )
-            .unwrap();
-        payload
-            .put_field_line(&FieldLine::IndexedPostBase { index: 0 })
-            .unwrap();
+        payload.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: 1, base: 0 }, 4096).unwrap();
+        payload.put_field_line(&FieldLine::IndexedPostBase { index: 0 }).unwrap();
         let payload = Bytes::from(payload);
         let (mut writer, mut reader) = tokio::io::duplex(16);
         let writing = {
@@ -203,29 +150,17 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
                 Ok::<_, H3Error>(())
             })
         };
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut decoding)
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut decoding).await.is_err());
         assert!(complete.load(Ordering::SeqCst) < 10000);
         assert!(qpack.error().is_none());
-        qpack
-            .cancel_decode((0..512).map(|n| 1_000_000 + n * 4).collect())
-            .unwrap();
+        qpack.cancel_decode((0..512).map(|n| 1_000_000 + n * 4).collect()).unwrap();
         assert!(qpack.error().is_none());
-        assert_eq!(
-            reader.read_u8().await.unwrap(),
-            StreamType::QpackDecoder as u8
-        );
+        assert_eq!(reader.read_u8().await.unwrap(), StreamType::QpackDecoder as u8);
         let mut acks = 0;
         let mut cancellations = 0;
         let mut inserts = 0;
         while acks < 10000 || cancellations < 512 {
-            match codec::instruction::be_decoder_instruction(&mut reader)
-                .await
-                .unwrap()
-            {
+            match codec::instruction::be_decoder_instruction(&mut reader).await.unwrap() {
                 DecoderInstruction::InsertCountIncrement(n) => inserts += n,
                 DecoderInstruction::SectionAcknowledgment(id) => {
                     assert_eq!(id, acks * 4);
@@ -250,47 +185,19 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
 
 #[test]
 fn synchronous_cancellation_has_a_real_memory_limit() {
-    let mut decoder = decoder::Decoder::new(
-        Settings {
-            max_table_capacity: 128,
-            blocked_streams: 1,
-        },
-        1024,
-        1024,
-    )
-    .unwrap();
-    decoder
-        .cancel(
-            (0..decoder::MAX_PENDING_FEEDBACK - 1)
-                .map(|n| n as u64 * 4)
-                .collect(),
-        )
-        .unwrap();
-    assert_eq!(
-        decoder.cancel(vec![1_000_000]).unwrap_err().code,
-        H3ErrorCode::ExcessiveLoad
-    );
-    assert_eq!(
-        decoder.take_feedback().0.len(),
-        decoder::MAX_PENDING_FEEDBACK - 1
-    );
+    let mut decoder =
+        decoder::Decoder::new(Settings { max_table_capacity: 128, blocked_streams: 1 }, 1024, 1024).unwrap();
+    decoder.cancel((0..decoder::MAX_PENDING_FEEDBACK - 1).map(|n| n as u64 * 4).collect()).unwrap();
+    assert_eq!(decoder.cancel(vec![1_000_000]).unwrap_err().code, H3ErrorCode::ExcessiveLoad);
+    assert_eq!(decoder.take_feedback().0.len(), decoder::MAX_PENDING_FEEDBACK - 1);
     decoder.cancel(vec![1_000_000]).unwrap();
 }
 
 #[test]
 fn insertion_progress_remains_available_when_ack_storage_is_full() {
-    let mut decoder = decoder::Decoder::new(
-        Settings {
-            max_table_capacity: 4096,
-            blocked_streams: 0,
-        },
-        65536,
-        65536,
-    )
-    .unwrap();
-    decoder
-        .on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))
-        .unwrap();
+    let mut decoder =
+        decoder::Decoder::new(Settings { max_table_capacity: 4096, blocked_streams: 0 }, 65536, 65536).unwrap();
+    decoder.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096)).unwrap();
     decoder
         .on_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
             name: Bytes::from_static(b"x"),
@@ -298,18 +205,8 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
         })
         .unwrap();
     let mut payload = Vec::new();
-    payload
-        .put_field_section_prefix(
-            &FieldSectionPrefix {
-                required_insert_count: 1,
-                base: 0,
-            },
-            4096,
-        )
-        .unwrap();
-    payload
-        .put_field_line(&FieldLine::IndexedPostBase { index: 0 })
-        .unwrap();
+    payload.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: 1, base: 0 }, 4096).unwrap();
+    payload.put_field_line(&FieldLine::IndexedPostBase { index: 0 }).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let filled = decoder::MAX_PENDING_FEEDBACK / 2 - 1;
     for n in 0..filled {
@@ -335,23 +232,14 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
         })
         .unwrap();
     let (batch, wakes) = decoder.take_feedback();
-    assert_eq!(
-        batch.first(),
-        Some(&DecoderInstruction::InsertCountIncrement(1))
-    );
-    assert_eq!(
-        batch.last(),
-        Some(&DecoderInstruction::InsertCountIncrement(1))
-    );
+    assert_eq!(batch.first(), Some(&DecoderInstruction::InsertCountIncrement(1)));
+    assert_eq!(batch.last(), Some(&DecoderInstruction::InsertCountIncrement(1)));
     assert_eq!(wakes.len(), 1);
     assert!(matches!(
         decoder.poll_registered_decode(&mut cx, id, prefix, &payload[offset..], |_| ()),
         Poll::Ready(Ok(_))
     ));
-    assert_eq!(
-        decoder.take_feedback().0,
-        vec![DecoderInstruction::SectionAcknowledgment(id)]
-    );
+    assert_eq!(decoder.take_feedback().0, vec![DecoderInstruction::SectionAcknowledgment(id)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -375,31 +263,17 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
         qpack
             .with_state(|state| {
-                state
-                    .decoder
-                    .on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
-                state.decoder.on_encoder_instruction(
-                    EncoderInstruction::InsertWithLiteralName {
-                        name: Bytes::from_static(b"x"),
-                        value: Bytes::from_static(b"value"),
-                    },
-                )?;
+                state.decoder.on_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(4096))?;
+                state.decoder.on_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
+                    name: Bytes::from_static(b"x"),
+                    value: Bytes::from_static(b"value"),
+                })?;
                 Ok(())
             })
             .unwrap();
         let mut payload = Vec::new();
-        payload
-            .put_field_section_prefix(
-                &FieldSectionPrefix {
-                    required_insert_count: 1,
-                    base: 0,
-                },
-                4096,
-            )
-            .unwrap();
-        payload
-            .put_field_line(&FieldLine::IndexedPostBase { index: 0 })
-            .unwrap();
+        payload.put_field_section_prefix(&FieldSectionPrefix { required_insert_count: 1, base: 0 }, 4096).unwrap();
+        payload.put_field_line(&FieldLine::IndexedPostBase { index: 0 }).unwrap();
         let payload = Bytes::from(payload);
 
         // Fill ACK storage before starting the writer, reserving cancellation space.
@@ -441,22 +315,13 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         drop(blocked);
         // Every producer must actually block; elapsed time is not evidence of backpressure.
         for _ in 0..workers {
-            pending
-                .recv()
-                .await
-                .expect("producer stopped before blocking");
+            pending.recv().await.expect("producer stopped before blocking");
         }
         assert_eq!(complete.load(Ordering::SeqCst), 0);
         assert!(qpack.error().is_none());
         let cancellation_start = total as u64 * 4;
         let cancellation_count = decoder::MAX_PENDING_FEEDBACK / 4;
-        qpack
-            .cancel_decode(
-                (0..cancellation_count)
-                    .map(|n| cancellation_start + n as u64 * 4)
-                    .collect(),
-            )
-            .unwrap();
+        qpack.cancel_decode((0..cancellation_count).map(|n| cancellation_start + n as u64 * 4).collect()).unwrap();
         assert!(qpack.error().is_none());
 
         let (mut writer, mut reader) = tokio::io::duplex(1);
@@ -464,18 +329,12 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
             let qpack = qpack.clone();
             tokio::spawn(async move { qpack.write_decoder(&mut writer).await })
         };
-        assert_eq!(
-            reader.read_u8().await.unwrap(),
-            StreamType::QpackDecoder as u8
-        );
+        assert_eq!(reader.read_u8().await.unwrap(), StreamType::QpackDecoder as u8);
         let mut acks = std::collections::HashSet::new();
         let mut cancellations = std::collections::HashSet::new();
         let mut insert_count = 0;
         while acks.len() < total || cancellations.len() < cancellation_count {
-            match codec::instruction::be_decoder_instruction(&mut reader)
-                .await
-                .unwrap()
-            {
+            match codec::instruction::be_decoder_instruction(&mut reader).await.unwrap() {
                 DecoderInstruction::InsertCountIncrement(n) => insert_count += n,
                 DecoderInstruction::SectionAcknowledgment(id) => {
                     assert!(id < total as u64 * 4 && id % 4 == 0);
@@ -483,8 +342,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
                 }
                 DecoderInstruction::StreamCancellation(id) => {
                     assert!(
-                        (cancellation_start..cancellation_start + cancellation_count as u64 * 4)
-                            .contains(&id)
+                        (cancellation_start..cancellation_start + cancellation_count as u64 * 4).contains(&id)
                             && id % 4 == 0
                     );
                     assert!(cancellations.insert(id), "duplicate cancellation {id}");
@@ -494,10 +352,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         while let Some(result) = decoding.join_next().await {
             result.unwrap().unwrap();
         }
-        assert_eq!(
-            complete.load(Ordering::SeqCst),
-            workers * sections_per_worker
-        );
+        assert_eq!(complete.load(Ordering::SeqCst), workers * sections_per_worker);
         assert_eq!(insert_count, 1);
         assert!(qpack.error().is_none());
         let ended = H3ErrorCode::NoError.connection("test complete");
@@ -511,18 +366,9 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
 #[test]
 fn cancellation_memory_exhaustion_returns_a_connection_error() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    qpack
-        .cancel_decode(
-            (0..decoder::MAX_PENDING_FEEDBACK - 1)
-                .map(|n| n as u64 * 4)
-                .collect(),
-        )
-        .unwrap();
+    qpack.cancel_decode((0..decoder::MAX_PENDING_FEEDBACK - 1).map(|n| n as u64 * 4).collect()).unwrap();
     assert!(qpack.error().is_none());
-    let failure = qpack.on_stream_error(
-        2_000_000,
-        H3ErrorCode::RequestCancelled.stream("peer reset"),
-    );
+    let failure = qpack.on_stream_error(2_000_000, H3ErrorCode::RequestCancelled.stream("peer reset"));
     assert_eq!(failure.code, H3ErrorCode::ExcessiveLoad);
     assert!(failure.is_connection());
     assert!(qpack.error().is_none());

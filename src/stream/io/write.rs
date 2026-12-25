@@ -14,17 +14,9 @@ use crate::{
 };
 
 impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
-    async fn write_body(
-        &mut self,
-        qpack: &ArcQpack,
-        body: &ArcWndBuf,
-        trailers: &Trailers,
-    ) -> Result<()> {
+    async fn write_body(&mut self, qpack: &ArcQpack, body: &ArcWndBuf, trailers: &Trailers) -> Result<()> {
         loop {
-            let chunk = body
-                .read_chunk(MAX_DATA_CHUNK)
-                .await
-                .map_err(H3Error::from_stream_io)?;
+            let chunk = body.read_chunk(MAX_DATA_CHUNK).await.map_err(H3Error::from_stream_io)?;
             if chunk.is_empty() {
                 break;
             }
@@ -43,19 +35,14 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
         async {
             request.head_ready().await?;
-            let (method, headers) = request.head.map(|head| {
-                (head.method.clone(), self.encode_headers(&qpack, || request::fields(head)))
-            })?;
+            let (method, headers) = request
+                .head
+                .map(|head| (head.method.clone(), self.encode_headers(&qpack, || request::fields(head))))?;
             self.write_header_frame(headers?).await?;
             if method == Method::GET {
-                request
-                    .body
-                    .shutdown()
-                    .await
-                    .map_err(H3Error::from_stream_io)?;
+                request.body.shutdown().await.map_err(H3Error::from_stream_io)?;
             } else {
-                self.write_body(&qpack, &request.body, &request.trailers)
-                    .await?;
+                self.write_body(&qpack, &request.body, &request.trailers).await?;
             }
             self.shutdown().await.map_err(H3Error::from_stream_io)
         }
@@ -75,22 +62,16 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             response.head_ready().await?;
             let method = request.map(|parts| parts.method.clone())?;
             drop(request);
-            let (status, headers) = response.head.map(|head| {
-                (head.status, self.encode_headers(&qpack, || response::fields(head)))
-            })?;
+            let (status, headers) =
+                response.head.map(|head| (head.status, self.encode_headers(&qpack, || response::fields(head))))?;
             self.write_header_frame(headers?).await?;
             if matches!(method, Method::HEAD | Method::OPTIONS)
                 || status.is_informational()
                 || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
             {
-                response
-                    .body
-                    .shutdown()
-                    .await
-                    .map_err(H3Error::from_stream_io)?;
+                response.body.shutdown().await.map_err(H3Error::from_stream_io)?;
             } else {
-                self.write_body(&qpack, &response.body, &response.trailers)
-                    .await?;
+                self.write_body(&qpack, &response.body, &response.trailers).await?;
             }
             self.shutdown().await.map_err(H3Error::from_stream_io)
         }

@@ -4,13 +4,10 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
 use crate::{
-    ArcHead, ArcRequest, ArcResponse, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read,
-    Result, Transport, Write,
+    ArcHead, ArcRequest, ArcResponse, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read, Result, Transport, Write,
     core::{request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
-    stream::{
-        ArcH3ReadStream, ArcH3Streams, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
-    },
+    stream::{ArcH3ReadStream, ArcH3Streams, ReadRequest, ReadResponse, WriteRequest, WriteResponse},
 };
 
 #[cfg(target_os = "espidf")]
@@ -22,76 +19,46 @@ impl<T> H3Connection<T>
 where
     T: Transport<StreamReader: GetStreamId, StreamWriter: GetStreamId> + Clone,
 {
-    pub async fn get(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn get(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::GET, path).await
     }
 
-    pub async fn post(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn post(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::POST, path).await
     }
 
-    pub async fn head(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn head(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::HEAD, path).await
     }
 
-    pub async fn put(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn put(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::PUT, path).await
     }
 
-    pub async fn delete(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn delete(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::DELETE, path).await
     }
 
-    pub async fn patch(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn patch(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::PATCH, path).await
     }
 
     /// Use `host:port` for CONNECT. For Extended CONNECT, pass a full URI
     /// and call `request.set_protocol(...)` before submitting the headers.
-    pub async fn connect(
-        &self,
-        target: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn connect(&self, target: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::CONNECT, target).await
     }
 
     /// Use `"*"` to request options for the server as a whole.
-    pub async fn options(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn options(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::OPTIONS, path).await
     }
 
-    pub async fn trace(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn trace(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::TRACE, path).await
     }
 
-    pub async fn query(
-        &self,
-        path: impl TryInto<Uri>,
-    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
+    pub async fn query(&self, path: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::QUERY, path).await
     }
 
@@ -102,32 +69,20 @@ where
         method: Method,
         path: impl TryInto<Uri>,
     ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
-        let uri = path
-            .try_into()
-            .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
+        let uri = path.try_into().map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         let (id, (writer, reader)) = self.client_streams.open_bi().await?;
         let mut message = http::Request::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES));
         *message.method_mut() = method;
         *message.uri_mut() = uri;
         let request = Request::from_http(id, message);
-        let response = Response::from_parts(
-            id,
-            http::Response::new(()).into_parts().0,
-            ArcWndBuf::with_capacity(MAX_DATA_CHUNK),
-        );
-        let reading = reader
-            .clone()
-            .read_response(response.clone(), request.head.clone(), self.qpack.clone());
+        let response =
+            Response::from_parts(id, http::Response::new(()).into_parts().0, ArcWndBuf::with_capacity(MAX_DATA_CHUNK));
+        let reading = reader.clone().read_response(response.clone(), request.head.clone(), self.qpack.clone());
         let writing = writer.write_request(request.clone(), self.qpack.clone());
         self.start_tasks(
             &self.client_streams,
             id,
-            (
-                reader,
-                reading,
-                response.head_ready(),
-                response.body.clone(),
-            ),
+            (reader, reading, response.head_ready(), response.body.clone()),
             (writing, request.head_ready(), request.body.clone()),
         );
         Ok((ArcRequest::new(request), ArcResponse::new(response)))
@@ -151,11 +106,8 @@ where
                 http::Request::new(()).into_parts().0,
                 ArcWndBuf::with_capacity(MAX_DATA_CHUNK),
             );
-            let response =
-                Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES)));
-            let reading = reader
-                .clone()
-                .read_request(request.clone(), self.qpack.clone());
+            let response = Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES)));
+            let reading = reader.clone().read_request(request.clone(), self.qpack.clone());
             let writing = writer.write_response(response.clone(), request.head.clone(), self.qpack.clone());
             self.start_tasks(
                 &self.server_streams,
@@ -168,9 +120,7 @@ where
             handlers.push(async move {
                 // Keep the response alive until the handler's error has been published.
                 let result = match request.head_ready().await {
-                    Ok(()) => handler(request, response.clone())
-                        .await
-                        .map_err(H3Error::stream),
+                    Ok(()) => handler(request, response.clone()).await.map_err(H3Error::stream),
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {

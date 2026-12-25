@@ -22,28 +22,19 @@ pub struct FutureValue<T, E = crate::H3Error> {
 
 impl<T, E> Clone for FutureValue<T, E> {
     fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            slot: None,
-        }
+        Self { inner: self.inner.clone(), slot: None }
     }
 }
 
 impl<T, E> Default for FutureValue<T, E> {
     fn default() -> Self {
-        Self {
-            inner: Arc::new(RwLock::new(FutureValueInner::Pending(Vec::new()))),
-            slot: None,
-        }
+        Self { inner: Arc::new(RwLock::new(FutureValueInner::Pending(Vec::new()))), slot: None }
     }
 }
 
 impl<T, E> FutureValue<T, E> {
     pub(crate) fn failed(error: E) -> Self {
-        Self {
-            inner: Arc::new(RwLock::new(FutureValueInner::Ready(Err(error)))),
-            slot: None,
-        }
+        Self { inner: Arc::new(RwLock::new(FutureValueInner::Ready(Err(error)))), slot: None }
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {

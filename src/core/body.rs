@@ -35,14 +35,7 @@ impl WndBuf {
     /// Panics if `capacity` is zero.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         assert!(capacity > 0, "window capacity must be nonzero");
-        Self {
-            chunks: VecDeque::new(),
-            capacity,
-            len: 0,
-            read_waker: None,
-            write_waker: None,
-            finished: false,
-        }
+        Self { chunks: VecDeque::new(), capacity, len: 0, read_waker: None, write_waker: None, finished: false }
     }
 
     fn push_owned(&mut self, bytes: &mut Bytes, len: usize) {
@@ -64,19 +57,12 @@ impl WndBuf {
             bytes.advance(len);
             input
         };
-        self.chunks.push_back(Chunk {
-            bytes: backing,
-            len,
-        });
+        self.chunks.push_back(Chunk { bytes: backing, len });
     }
 }
 
 impl AsyncRead for WndBuf {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
@@ -111,11 +97,7 @@ impl AsyncRead for WndBuf {
 }
 
 impl AsyncWrite for WndBuf {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
@@ -127,10 +109,7 @@ impl AsyncWrite for WndBuf {
             self.write_waker = Some(cx.waker().clone());
             return Poll::Pending;
         }
-        self.chunks.push_back(Chunk {
-            bytes: Bytes::copy_from_slice(&buf[..len]),
-            len,
-        });
+        self.chunks.push_back(Chunk { bytes: Bytes::copy_from_slice(&buf[..len]), len });
         self.len += len;
         if let Some(waker) = self.read_waker.take() {
             waker.wake();
@@ -211,11 +190,7 @@ impl ArcWndBuf {
     /// same input can extend its queued prefix. The capacity limits queued
     /// bytes. Small slices may retain larger backing allocations.
     /// Only one producer may wait at a time, including AsyncWrite users.
-    pub fn poll_write_bytes(
-        &self,
-        cx: &mut Context<'_>,
-        bytes: &mut Bytes,
-    ) -> Poll<io::Result<usize>> {
+    pub fn poll_write_bytes(&self, cx: &mut Context<'_>, bytes: &mut Bytes) -> Poll<io::Result<usize>> {
         self.poll_io(|mut window| {
             if bytes.is_empty() {
                 return Poll::Ready(Ok(0));
@@ -270,10 +245,7 @@ impl ArcWndBuf {
         error
     }
 
-    fn poll_io<T>(
-        &self,
-        poll: impl FnOnce(Pin<&mut WndBuf>) -> Poll<io::Result<T>>,
-    ) -> Poll<io::Result<T>> {
+    fn poll_io<T>(&self, poll: impl FnOnce(Pin<&mut WndBuf>) -> Poll<io::Result<T>>) -> Poll<io::Result<T>> {
         match &mut *self.0.lock().unwrap() {
             Ok(window) => poll(Pin::new(window)),
             Err(error) => Poll::Ready(Err(error.clone().into())),
@@ -282,21 +254,13 @@ impl ArcWndBuf {
 }
 
 impl AsyncRead for ArcWndBuf {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         self.poll_io(|window| window.poll_read(cx, buf))
     }
 }
 
 impl AsyncWrite for ArcWndBuf {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.poll_io(|window| window.poll_write(cx, buf))
     }
 

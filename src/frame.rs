@@ -38,8 +38,8 @@ pub(crate) use max_push_id::MaxPushId;
 pub(crate) use push_promise::PushPromise;
 pub use settings::Settings;
 pub(crate) use settings::{
-    SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_MAX_FIELD_SECTION_SIZE,
-    SETTINGS_QPACK_BLOCKED_STREAMS, SETTINGS_QPACK_MAX_TABLE_CAPACITY,
+    SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_MAX_FIELD_SECTION_SIZE, SETTINGS_QPACK_BLOCKED_STREAMS,
+    SETTINGS_QPACK_MAX_TABLE_CAPACITY,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,12 +68,12 @@ impl TryFrom<u64> for FrameType {
             0x05 => Ok(Self::PushPromise),
             0x07 => Ok(Self::Goaway),
             0x0d => Ok(Self::MaxPushId),
-            0x02 | 0x06 | 0x08 | 0x09 => Err(H3ErrorCode::FrameUnexpected
-                .connection("HTTP/2-reserved frame type is forbidden in HTTP/3")),
+            0x02 | 0x06 | 0x08 | 0x09 => {
+                Err(H3ErrorCode::FrameUnexpected.connection("HTTP/2-reserved frame type is forbidden in HTTP/3"))
+            }
             _ => VarInt::try_from(value).map(Self::Unknown).map_err(|error| {
-                H3ErrorCode::FrameError.connection(format!(
-                    "frame type exceeds the QUIC variable-integer range: {error}"
-                ))
+                H3ErrorCode::FrameError
+                    .connection(format!("frame type exceeds the QUIC variable-integer range: {error}"))
             }),
         }
     }
@@ -89,9 +89,8 @@ pub(crate) struct Frame<P: GetFrameType + EncodeSize> {
 impl<P: GetFrameType + EncodeSize> Frame<P> {
     pub(crate) fn new(payload: P) -> Result<Self> {
         let length = VarInt::try_from(payload.encoding_size()).map_err(|error| {
-            H3ErrorCode::FrameError.connection(format!(
-                "encoded frame length exceeds the QUIC variable-integer range: {error}"
-            ))
+            H3ErrorCode::FrameError
+                .connection(format!("encoded frame length exceeds the QUIC variable-integer range: {error}"))
         })?;
         Ok(Self { length, payload })
     }
@@ -142,9 +141,7 @@ impl GetFrameType for H3Frame {
 /// EOF (including a partial frame) is an error.
 /// Cancellation can consume a prefix; keep polling the same future.
 /// Return None at a frame boundary; a truncated type is a framing error.
-pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
-    reader: &mut T,
-) -> io::Result<Option<FrameType>> {
+pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(reader: &mut T) -> io::Result<Option<FrameType>> {
     let mut first = [0];
     if reader.read(&mut first).await? == 0 {
         return Ok(None);
@@ -157,25 +154,18 @@ pub(crate) async fn be_frame_type<T: AsyncRead + Unpin + ?Sized>(
         .map_err(io::Error::other)
 }
 
-pub(crate) async fn be_frame_length<T: AsyncRead + Unpin + ?Sized>(
-    reader: &mut T,
-) -> io::Result<VarInt> {
-    VarInt::read_from(reader).await?.ok_or_else(|| {
-        io::Error::other(H3ErrorCode::FrameError.connection("frame is missing a complete length"))
-    })
+pub(crate) async fn be_frame_length<T: AsyncRead + Unpin + ?Sized>(reader: &mut T) -> io::Result<VarInt> {
+    VarInt::read_from(reader)
+        .await?
+        .ok_or_else(|| io::Error::other(H3ErrorCode::FrameError.connection("frame is missing a complete length")))
 }
 
 /// Discard exactly `length` bytes without allocating a buffer of that size.
-pub(crate) async fn skip_payload<T: AsyncRead + Unpin + ?Sized>(
-    reader: &mut T,
-    length: u64,
-) -> io::Result<()> {
+pub(crate) async fn skip_payload<T: AsyncRead + Unpin + ?Sized>(reader: &mut T, length: u64) -> io::Result<()> {
     let mut payload = reader.take(length);
     tokio::io::copy(&mut payload, &mut tokio::io::sink()).await?;
     if payload.limit() != 0 {
-        return Err(H3ErrorCode::FrameError
-            .connection("frame payload ended before its declared length")
-            .into());
+        return Err(H3ErrorCode::FrameError.connection("frame payload ended before its declared length").into());
     }
     Ok(())
 }
@@ -192,23 +182,16 @@ pub(crate) async fn be_frame_payload<T: AsyncRead + Unpin + ?Sized>(
             length,
             payload: Data(usize::try_from(length.inner()).map_err(|error| {
                 io::Error::other(
-                    H3ErrorCode::FrameError
-                        .connection(format!("DATA length does not fit in memory: {error}")),
+                    H3ErrorCode::FrameError.connection(format!("DATA length does not fit in memory: {error}")),
                 )
             })?),
         }),
         FrameType::Headers => H3Frame::Headers(headers::be_headers_frame(reader, length).await?),
-        FrameType::CancelPush => {
-            H3Frame::CancelPush(Frame::<CancelPush>::be_frame(reader, length).await?)
-        }
+        FrameType::CancelPush => H3Frame::CancelPush(Frame::<CancelPush>::be_frame(reader, length).await?),
         FrameType::Settings => H3Frame::Settings(settings::be_setting_frame(reader, length).await?),
-        FrameType::PushPromise => {
-            H3Frame::PushPromise(push_promise::be_push_promise_frame(reader, length).await?)
-        }
+        FrameType::PushPromise => H3Frame::PushPromise(push_promise::be_push_promise_frame(reader, length).await?),
         FrameType::Goaway => H3Frame::Goaway(goaway::be_goaway_frame(reader, length).await?),
-        FrameType::MaxPushId => {
-            H3Frame::MaxPushId(max_push_id::be_max_push_id_frame(reader, length).await?)
-        }
+        FrameType::MaxPushId => H3Frame::MaxPushId(max_push_id::be_max_push_id_frame(reader, length).await?),
         FrameType::Unknown(ty) => H3Frame::Unknown { ty, length },
     };
     Ok(frame)
@@ -222,22 +205,14 @@ pub(crate) trait EncodeSize {
     fn encoding_size(&self) -> usize;
 }
 
-async fn read_payload<T: AsyncRead + Unpin + ?Sized>(
-    reader: &mut T,
-    length: u64,
-) -> io::Result<Bytes> {
+async fn read_payload<T: AsyncRead + Unpin + ?Sized>(reader: &mut T, length: u64) -> io::Result<Bytes> {
     if length > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(H3ErrorCode::ExcessiveLoad
-            .connection("configured resource limit exceeded")
-            .into());
+        return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded").into());
     }
     let mut payload = vec![0; length as usize];
     reader.read_exact(&mut payload).await.map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
-            io::Error::other(
-                H3ErrorCode::FrameError
-                    .connection("frame payload ended before its declared length"),
-            )
+            io::Error::other(H3ErrorCode::FrameError.connection("frame payload ended before its declared length"))
         } else {
             error
         }

@@ -46,13 +46,9 @@ impl FieldSectionPrefix {
 
     /// absolute = Base + index; reject overflow and absolute >= RIC.
     fn post_base_index(&self, index: u64) -> Result<u64> {
-        self.base
-            .checked_add(index)
-            .filter(|&absolute| absolute < self.required_insert_count)
-            .ok_or_else(|| {
-                H3ErrorCode::QpackDecompressionFailed
-                    .connection("post-Base index is outside Required Insert Count")
-            })
+        self.base.checked_add(index).filter(|&absolute| absolute < self.required_insert_count).ok_or_else(|| {
+            H3ErrorCode::QpackDecompressionFailed.connection("post-Base index is outside Required Insert Count")
+        })
     }
 }
 
@@ -65,18 +61,9 @@ pub(crate) enum FieldLineRepr<B> {
     /// 4.5.3: 0001 Index(4+), always dynamic post-Base.
     IndexedPostBase { index: u64 },
     /// 4.5.4: 01 N T NameIndex(4+), followed by a value string.
-    LiteralWithNameReference {
-        never_index: bool,
-        static_table: bool,
-        index: u64,
-        value: B,
-    },
+    LiteralWithNameReference { never_index: bool, static_table: bool, index: u64, value: B },
     /// 4.5.5: 0000 N NameIndex(3+), followed by a value string.
-    LiteralWithPostBaseNameReference {
-        never_index: bool,
-        index: u64,
-        value: B,
-    },
+    LiteralWithPostBaseNameReference { never_index: bool, index: u64, value: B },
     /// 4.5.6: 001 N H NameLength(3+), name bytes, then a value string.
     Literal(Field<B>),
 }
@@ -89,17 +76,11 @@ impl FieldLine {
     /// Used to calculate/check RIC and retain encoder references; None means no dependency.
     pub(crate) fn dynamic_index(&self, prefix: FieldSectionPrefix) -> Result<Option<u64>> {
         match self {
-            Self::Indexed {
-                static_table: false,
-                index,
+            Self::Indexed { static_table: false, index }
+            | Self::LiteralWithNameReference { static_table: false, index, .. } => {
+                prefix.relative_index(*index).map(Some)
             }
-            | Self::LiteralWithNameReference {
-                static_table: false,
-                index,
-                ..
-            } => prefix.relative_index(*index).map(Some),
-            Self::IndexedPostBase { index }
-            | Self::LiteralWithPostBaseNameReference { index, .. } => {
+            Self::IndexedPostBase { index } | Self::LiteralWithPostBaseNameReference { index, .. } => {
                 prefix.post_base_index(*index).map(Some)
             }
             _ => Ok(None),
@@ -108,18 +89,13 @@ impl FieldLine {
 
     /// Resolve name/value through the static or dynamic table; reject invalid or evicted
     /// indices as QpackDecompressionFailed. Pure lookup: no ACKs or table mutations.
-    pub(crate) fn resolve(
-        self,
-        prefix: FieldSectionPrefix,
-        table: &DynamicTable,
-    ) -> Result<Field> {
+    pub(crate) fn resolve(self, prefix: FieldSectionPrefix, table: &DynamicTable) -> Result<Field> {
         if let Self::Literal(field) = self {
             return Ok(field);
         }
         let mut field = if let Some(absolute) = self.dynamic_index(prefix)? {
             table.get(absolute).cloned().ok_or_else(|| {
-                H3ErrorCode::QpackDecompressionFailed
-                    .connection("dynamic table entry is missing or has been evicted")
+                H3ErrorCode::QpackDecompressionFailed.connection("dynamic table entry is missing or has been evicted")
             })?
         } else {
             let index = match self {
@@ -127,8 +103,7 @@ impl FieldLine {
                 _ => unreachable!("only static references have no dynamic dependency here"),
             };
             let (name, value) = table::get(index).ok_or_else(|| {
-                H3ErrorCode::QpackDecompressionFailed
-                    .connection("static table index is out of range")
+                H3ErrorCode::QpackDecompressionFailed.connection("static table index is out of range")
             })?;
             Field {
                 name: Bytes::from_static(name.as_bytes()),
@@ -136,12 +111,8 @@ impl FieldLine {
                 never_index: false,
             }
         };
-        if let Self::LiteralWithNameReference {
-            never_index, value, ..
-        }
-        | Self::LiteralWithPostBaseNameReference {
-            never_index, value, ..
-        } = self
+        if let Self::LiteralWithNameReference { never_index, value, .. }
+        | Self::LiteralWithPostBaseNameReference { never_index, value, .. } = self
         {
             field.never_index = never_index;
             field.value = value;
@@ -152,24 +123,13 @@ impl FieldLine {
 
 /// Append field-section wire representations to a caller-owned buffer.
 pub(crate) trait WriteField {
-    fn put_field_section_prefix(
-        &mut self,
-        prefix: &FieldSectionPrefix,
-        max_capacity: u64,
-    ) -> Result<()>;
+    fn put_field_section_prefix(&mut self, prefix: &FieldSectionPrefix, max_capacity: u64) -> Result<()>;
     fn put_field_line(&mut self, line: &FieldLineRepr<impl AsRef<[u8]>>) -> Result<()>;
 }
 
 impl<B: BufMut> WriteField for B {
-    fn put_field_section_prefix(
-        &mut self,
-        prefix: &FieldSectionPrefix,
-        max_capacity: u64,
-    ) -> Result<()> {
-        if max_capacity > VARINT_MAX
-            || prefix.required_insert_count > VARINT_MAX
-            || prefix.base > VARINT_MAX
-        {
+    fn put_field_section_prefix(&mut self, prefix: &FieldSectionPrefix, max_capacity: u64) -> Result<()> {
+        if max_capacity > VARINT_MAX || prefix.required_insert_count > VARINT_MAX || prefix.base > VARINT_MAX {
             return Err(H3ErrorCode::QpackDecompressionFailed
                 .connection("field section prefix exceeds the QUIC variable-integer range"));
         }
@@ -178,9 +138,8 @@ impl<B: BufMut> WriteField for B {
         } else {
             let full_range = 2 * (max_capacity / 32);
             if full_range == 0 {
-                return Err(H3ErrorCode::QpackDecompressionFailed.connection(
-                    "nonzero Required Insert Count with a table too small for entries",
-                ));
+                return Err(H3ErrorCode::QpackDecompressionFailed
+                    .connection("nonzero Required Insert Count with a table too small for entries"));
             }
             prefix.required_insert_count % full_range + 1
         };
@@ -195,17 +154,11 @@ impl<B: BufMut> WriteField for B {
 
     fn put_field_line(&mut self, line: &FieldLineRepr<impl AsRef<[u8]>>) -> Result<()> {
         match line {
-            FieldLineRepr::Indexed {
-                static_table,
-                index,
-            } => self.put_prefixed_integer(*index, 6, 0x80 | (u8::from(*static_table) << 6)),
+            FieldLineRepr::Indexed { static_table, index } => {
+                self.put_prefixed_integer(*index, 6, 0x80 | (u8::from(*static_table) << 6))
+            }
             FieldLineRepr::IndexedPostBase { index } => self.put_prefixed_integer(*index, 4, 0x10),
-            FieldLineRepr::LiteralWithNameReference {
-                never_index,
-                static_table,
-                index,
-                value,
-            } => {
+            FieldLineRepr::LiteralWithNameReference { never_index, static_table, index, value } => {
                 self.put_prefixed_integer(
                     *index,
                     4,
@@ -213,11 +166,7 @@ impl<B: BufMut> WriteField for B {
                 )?;
                 self.put_string_literal(value.as_ref(), 8, 0)
             }
-            FieldLineRepr::LiteralWithPostBaseNameReference {
-                never_index,
-                index,
-                value,
-            } => {
+            FieldLineRepr::LiteralWithPostBaseNameReference { never_index, index, value } => {
                 self.put_prefixed_integer(*index, 3, u8::from(*never_index) << 3)?;
                 self.put_string_literal(value.as_ref(), 8, 0)
             }
@@ -255,58 +204,41 @@ pub(crate) fn be_field_section_prefix(
         let mut count = max_wrapped + encoded_insert_count - 1;
         if count > max_value {
             if count <= full_range {
-                return Err(H3ErrorCode::QpackDecompressionFailed.connection(
-                    "Required Insert Count cannot be reconstructed from the table state",
-                ));
+                return Err(H3ErrorCode::QpackDecompressionFailed
+                    .connection("Required Insert Count cannot be reconstructed from the table state"));
             }
             count -= full_range;
         }
         if count == 0 || count > VARINT_MAX {
-            return Err(H3ErrorCode::QpackDecompressionFailed.connection(
-                "reconstructed Required Insert Count is zero or exceeds the allowed range",
-            ));
+            return Err(H3ErrorCode::QpackDecompressionFailed
+                .connection("reconstructed Required Insert Count is zero or exceeds the allowed range"));
         }
         count
     };
-    let sign = *input.first().ok_or_else(|| {
-        H3ErrorCode::QpackDecompressionFailed.connection("field section is missing Delta Base")
-    })? & 0x80
+    let sign = *input
+        .first()
+        .ok_or_else(|| H3ErrorCode::QpackDecompressionFailed.connection("field section is missing Delta Base"))?
+        & 0x80
         != 0;
     let (input, delta_base) = be_prefixed_integer(input, 7)?;
     let base = if sign {
-        required_insert_count
-            .checked_sub(delta_base)
-            .and_then(|base| base.checked_sub(1))
+        required_insert_count.checked_sub(delta_base).and_then(|base| base.checked_sub(1))
     } else {
         required_insert_count.checked_add(delta_base)
     }
     .filter(|&base| base <= VARINT_MAX)
-    .ok_or_else(|| {
-        H3ErrorCode::QpackDecompressionFailed.connection("Delta Base produces an invalid Base")
-    })?;
-    Ok((
-        input,
-        FieldSectionPrefix {
-            required_insert_count,
-            base,
-        },
-    ))
+    .ok_or_else(|| H3ErrorCode::QpackDecompressionFailed.connection("Delta Base produces an invalid Base"))?;
+    Ok((input, FieldSectionPrefix { required_insert_count, base }))
 }
 
 /// Parse one field-line representation and retain the unconsumed suffix.
 pub(crate) fn be_field_line(input: &[u8]) -> Result<(&[u8], FieldLine)> {
-    let first = *input.first().ok_or_else(|| {
-        H3ErrorCode::QpackDecompressionFailed.connection("field line is missing its first byte")
-    })?;
+    let first = *input
+        .first()
+        .ok_or_else(|| H3ErrorCode::QpackDecompressionFailed.connection("field line is missing its first byte"))?;
     if first & 0x80 != 0 {
         let (input, index) = be_prefixed_integer(input, 6)?;
-        Ok((
-            input,
-            FieldLine::Indexed {
-                static_table: first & 0x40 != 0,
-                index,
-            },
-        ))
+        Ok((input, FieldLine::Indexed { static_table: first & 0x40 != 0, index }))
     } else if first & 0x40 != 0 {
         let (input, index) = be_prefixed_integer(input, 4)?;
         let (input, value) = be_string_literal_slice(input, 8)?;
@@ -322,27 +254,13 @@ pub(crate) fn be_field_line(input: &[u8]) -> Result<(&[u8], FieldLine)> {
     } else if first & 0x20 != 0 {
         let (input, name) = be_string_literal_slice(input, 4)?;
         let (input, value) = be_string_literal_slice(input, 8)?;
-        Ok((
-            input,
-            FieldLine::Literal(Field {
-                never_index: first & 0x10 != 0,
-                name,
-                value,
-            }),
-        ))
+        Ok((input, FieldLine::Literal(Field { never_index: first & 0x10 != 0, name, value })))
     } else if first & 0x10 != 0 {
         let (input, index) = be_prefixed_integer(input, 4)?;
         Ok((input, FieldLine::IndexedPostBase { index }))
     } else {
         let (input, index) = be_prefixed_integer(input, 3)?;
         let (input, value) = be_string_literal_slice(input, 8)?;
-        Ok((
-            input,
-            FieldLine::LiteralWithPostBaseNameReference {
-                never_index: first & 0x08 != 0,
-                index,
-                value,
-            },
-        ))
+        Ok((input, FieldLine::LiteralWithPostBaseNameReference { never_index: first & 0x08 != 0, index, value }))
     }
 }

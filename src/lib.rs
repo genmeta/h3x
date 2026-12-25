@@ -12,8 +12,7 @@ pub mod pool;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
-pub use core::{ArcRequest, ArcResponse, Read, Write, head::ArcHead};
-pub use core::{ArcRequest as Request, ArcResponse as Response};
+pub use core::{ArcRequest, ArcRequest as Request, ArcResponse, ArcResponse as Response, Read, Write, head::ArcHead};
 
 pub use conn::H3Connection;
 pub use error::{Error, H3Error, H3ErrorCode, Result};
@@ -38,4 +37,4 @@ pub const ALPN: &[u8] = b"h3";
 
 /// Shared body storage, also available under its original ArcWndBuf name.
 pub use core::body::ArcWndBuf;
-pub use core::{trailers::Trailers, body::ArcWndBuf as WndBuf};
+pub use core::{body::ArcWndBuf as WndBuf, trailers::Trailers};

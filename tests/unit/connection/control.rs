@@ -24,47 +24,26 @@ fn streams(qpack: &ArcQpack) -> ArcH3Streams<TestTransport, Client> {
 fn control_writer_preserves_embedded_protocol_errors() {
     let protocol = H3ErrorCode::InternalError.connection("embedded");
     assert_eq!(
-        H3Error::from_io(
-            std::io::Error::other(protocol.clone()),
-            H3ErrorCode::ClosedCriticalStream,
-        )
-        .connection(),
+        H3Error::from_io(std::io::Error::other(protocol.clone()), H3ErrorCode::ClosedCriticalStream,).connection(),
         protocol
     );
     let wrapped = std::io::Error::other(Arc::new(std::io::Error::other(protocol.clone())));
-    assert_eq!(
-        H3Error::from_io(wrapped, H3ErrorCode::ClosedCriticalStream).connection(),
-        protocol
-    );
+    assert_eq!(H3Error::from_io(wrapped, H3ErrorCode::ClosedCriticalStream).connection(), protocol);
 }
 
 #[tokio::test]
 async fn peer_settings_limit_subsequent_encoding_only() {
     let qpack = ArcQpack::new(&Settings::default()).unwrap();
-    let fields = [Field {
-        name: "x-test".into(),
-        value: "value".into(),
-        never_index: false,
-    }];
+    let fields = [Field { name: "x-test".into(), value: "value".into(), never_index: false }];
     let encoded = qpack.encode(0, borrow_fields(&fields)).unwrap();
     let mut wire = Vec::new();
-    wire.put_control(&ControlFrame::Settings(
-        Frame::new(Settings::new(vi(0), vi(0), vi(0))).unwrap(),
-    ));
-    let error = Control::recv_and_deliver_control_stream(
-        &mut wire.as_slice(),
-        Role::Client,
-        &qpack,
-        &streams(&qpack),
-        &|_| {},
-    )
-    .await
-    .unwrap_err();
+    wire.put_control(&ControlFrame::Settings(Frame::new(Settings::new(vi(0), vi(0), vi(0))).unwrap()));
+    let error =
+        Control::recv_and_deliver_control_stream(&mut wire.as_slice(), Role::Client, &qpack, &streams(&qpack), &|_| {})
+            .await
+            .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::ClosedCriticalStream);
-    assert_eq!(
-        qpack.encode(4, borrow_fields(&fields)).unwrap_err().code,
-        H3ErrorCode::ExcessiveLoad
-    );
+    assert_eq!(qpack.encode(4, borrow_fields(&fields)).unwrap_err().code, H3ErrorCode::ExcessiveLoad);
     assert!(qpack.decode(0, encoded, |decoded| Ok(decoded.eq(fields.iter().cloned()))).await.unwrap());
 }
 
@@ -74,34 +53,22 @@ async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
     let client = streams(&qpack);
     let observed = std::sync::Mutex::new(Vec::new());
     let mut wire = vec![4, 0];
-    wire.put_control(&ControlFrame::Unknown {
-        ty: vi(42),
-        length: vi(3),
-    });
+    wire.put_control(&ControlFrame::Unknown { ty: vi(42), length: vi(3) });
     wire.extend_from_slice(b"ext");
     for id in [8, 8, 4] {
-        wire.put_control(&ControlFrame::Goaway(
-            Frame::new(frame::Goaway { id: vi(id) }).unwrap(),
-        ));
+        wire.put_control(&ControlFrame::Goaway(Frame::new(frame::Goaway { id: vi(id) }).unwrap()));
     }
-    let error = Control::recv_and_deliver_control_stream(
-        &mut wire.as_slice(),
-        Role::Client,
-        &qpack,
-        &client,
-        &|frame| observed.lock().unwrap().push(frame.id.inner()),
-    )
-    .await
-    .unwrap_err();
+    let error =
+        Control::recv_and_deliver_control_stream(&mut wire.as_slice(), Role::Client, &qpack, &client, &|frame| {
+            observed.lock().unwrap().push(frame.id.inner())
+        })
+        .await
+        .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::ClosedCriticalStream);
     assert_eq!(*observed.lock().unwrap(), [8, 4]);
     let error = client.open_bi().await.err().unwrap();
     assert_eq!(error.code, H3ErrorCode::RequestRejected);
-    assert!(
-        error
-            .reason
-            .contains(&qbase::sid::StreamId::from(vi(4)).to_string())
-    );
+    assert!(error.reason.contains(&qbase::sid::StreamId::from(vi(4)).to_string()));
 }
 
 #[tokio::test]
@@ -119,15 +86,10 @@ async fn receive_control_rejects_missing_duplicate_and_invalid_frames() {
         (&[4, 0, 42, 2, 1][..], H3ErrorCode::ClosedCriticalStream),
     ] {
         let qpack = ArcQpack::new(&Settings::default()).unwrap();
-        let error = Control::recv_and_deliver_control_stream(
-            &mut &*wire,
-            Role::Client,
-            &qpack,
-            &streams(&qpack),
-            &|_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            Control::recv_and_deliver_control_stream(&mut &*wire, Role::Client, &qpack, &streams(&qpack), &|_| {})
+                .await
+                .unwrap_err();
         assert_eq!(error.code, expected, "{wire:?}");
     }
 }

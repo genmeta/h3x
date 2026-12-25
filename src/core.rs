@@ -13,11 +13,11 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use self::{body::ArcWndBuf, head::ArcHead};
 use crate::H3ErrorCode;
 
+pub mod body;
 pub(crate) mod head;
 pub(crate) mod request;
 pub(crate) mod response;
 pub(crate) mod trailers;
-pub mod body;
 
 #[derive(Debug)]
 pub struct Read;
@@ -124,21 +124,13 @@ impl_message!(ArcResponse, Response, response);
 macro_rules! impl_message_io {
     ($reader:ty, $writer:ty) => {
         impl AsyncRead for $reader {
-            fn poll_read(
-                self: Pin<&mut Self>,
-                cx: &mut Context<'_>,
-                buf: &mut ReadBuf<'_>,
-            ) -> Poll<io::Result<()>> {
+            fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
                 Pin::new(&mut self.body().clone()).poll_read(cx, buf)
             }
         }
 
         impl AsyncWrite for $writer {
-            fn poll_write(
-                self: Pin<&mut Self>,
-                cx: &mut Context<'_>,
-                buf: &[u8],
-            ) -> Poll<io::Result<usize>> {
+            fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
                 if !buf.is_empty() {
                     self.head.submit();
                 }

@@ -44,9 +44,7 @@ struct DirectionFailure {
 
 impl DirectionFailure {
     fn fail(&self, code: u64, reason: &'static str) {
-        let error = H3ErrorCode::try_from(code)
-            .unwrap_or(H3ErrorCode::InternalError)
-            .stream(reason);
+        let error = H3ErrorCode::try_from(code).unwrap_or(H3ErrorCode::InternalError).stream(reason);
         let mut stored = self.error.lock().unwrap();
         if stored.is_none() {
             *stored = Some(error);
@@ -78,30 +76,16 @@ impl GetStreamId for Stream {
 
 impl Stream {
     fn reader(id: StreamId, io: DuplexStream, recv: Arc<DirectionFailure>) -> Self {
-        Self {
-            id,
-            io,
-            recv,
-            send: Arc::default(),
-        }
+        Self { id, io, recv, send: Arc::default() }
     }
 
     fn writer(id: StreamId, io: DuplexStream, send: Arc<DirectionFailure>) -> Self {
-        Self {
-            id,
-            io,
-            recv: Arc::default(),
-            send,
-        }
+        Self { id, io, recv: Arc::default(), send }
     }
 }
 
 impl AsyncRead for Stream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         if let Some(error) = self.recv.poll_error(cx, true) {
             return Poll::Ready(Err(error));
         }
@@ -110,11 +94,7 @@ impl AsyncRead for Stream {
 }
 
 impl AsyncWrite for Stream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
         if let Some(error) = self.send.poll_error(cx, false) {
             return Poll::Ready(Err(error));
         }
@@ -161,35 +141,18 @@ impl Transport for Connection {
     }
 
     async fn open_bi(&self) -> Result<Option<BiStream>, qtransport::Error> {
-        let id = StreamId::new(
-            self.role(),
-            Dir::Bi,
-            self.0.next_bi.fetch_add(1, Ordering::Relaxed),
-        );
+        let id = StreamId::new(self.role(), Dir::Bi, self.0.next_bi.fetch_add(1, Ordering::Relaxed));
         let (local, peer) = bi_stream(id);
-        self.0
-            .outgoing_bi
-            .send((id, peer))
-            .map_err(|_| closed("peer stopped accepting bidirectional streams"))?;
+        self.0.outgoing_bi.send((id, peer)).map_err(|_| closed("peer stopped accepting bidirectional streams"))?;
         Ok(Some((id, local)))
     }
 
     async fn accept_bi(&self) -> Result<BiStream, qtransport::Error> {
-        self.0
-            .incoming_bi
-            .lock()
-            .await
-            .recv()
-            .await
-            .ok_or_else(|| closed("peer closed the bidirectional stream queue"))
+        self.0.incoming_bi.lock().await.recv().await.ok_or_else(|| closed("peer closed the bidirectional stream queue"))
     }
 
     async fn open_uni(&self) -> Result<Option<UniStream>, qtransport::Error> {
-        let id = StreamId::new(
-            self.role(),
-            Dir::Uni,
-            self.0.next_uni.fetch_add(1, Ordering::Relaxed),
-        );
+        let id = StreamId::new(self.role(), Dir::Uni, self.0.next_uni.fetch_add(1, Ordering::Relaxed));
         let (writer, reader) = duplex(STREAM_CAPACITY);
         let direction = Arc::new(DirectionFailure::default());
         self.0
@@ -209,11 +172,7 @@ impl Transport for Connection {
             .ok_or_else(|| closed("peer closed the unidirectional stream queue"))
     }
 
-    fn close(
-        &self,
-        code: VarInt,
-        reason: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         std::future::ready(AppError::new(code, reason.to_owned()).into())
     }
 }
@@ -244,10 +203,7 @@ pub fn connection_pair() -> (H3Connection<Connection>, H3Connection<Connection>)
         incoming_uni: Mutex::new(server_uni),
     }));
 
-    (
-        H3Connection::new(client, Settings::default()).unwrap(),
-        H3Connection::new(server, Settings::default()).unwrap(),
-    )
+    (H3Connection::new(client, Settings::default()).unwrap(), H3Connection::new(server, Settings::default()).unwrap())
 }
 
 fn bi_stream(id: StreamId) -> ((Stream, Stream), (Stream, Stream)) {
@@ -260,18 +216,13 @@ fn bi_stream(id: StreamId) -> ((Stream, Stream), (Stream, Stream)) {
             Stream::reader(id, local_reader, peer_to_local.clone()),
             Stream::writer(id, local_writer, local_to_peer.clone()),
         ),
-        (
-            Stream::reader(id, peer_reader, local_to_peer),
-            Stream::writer(id, peer_writer, peer_to_local),
-        ),
+        (Stream::reader(id, peer_reader, local_to_peer), Stream::writer(id, peer_writer, peer_to_local)),
     )
 }
 
 /// Drive listen until one validated request reaches its handler.
 #[allow(dead_code)]
-pub async fn incoming(
-    server: &H3Connection<Connection>,
-) -> (h3x::Request<h3x::Read>, h3x::Response<h3x::Write>) {
+pub async fn incoming(server: &H3Connection<Connection>) -> (h3x::Request<h3x::Read>, h3x::Response<h3x::Write>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::select! {
         result = server.listen(|request, response| {
@@ -292,8 +243,6 @@ pub async fn raw_response(
     let (mut request, response) = client.get("/").await.unwrap();
     let (_, (mut reader, writer)) = server.quic_connection().accept_bi().await.unwrap();
     request.shutdown().await.unwrap();
-    tokio::io::copy(&mut reader, &mut tokio::io::sink())
-        .await
-        .unwrap();
+    tokio::io::copy(&mut reader, &mut tokio::io::sink()).await.unwrap();
     (writer, response)
 }
