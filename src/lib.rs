@@ -10,7 +10,8 @@ pub mod polyfill;
 pub(crate) mod qpack;
 pub(crate) mod stream;
 
-pub use core::{Read, Write, head::ArcHeadReady, request::Request, response::Response};
+pub use core::{ArcRequest, ArcResponse, Read, Write, head::ArcHeadReady};
+pub use core::{ArcRequest as Request, ArcResponse as Response};
 
 pub use conn::{H3Connection, Settings};
 pub use error::{Error, H3Error, H3ErrorCode, Result};

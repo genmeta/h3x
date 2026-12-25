@@ -66,8 +66,9 @@ still lower the admission boundary. Callbacks run outside internal locks.
 a path or a full URI. Use a full URI when the peer needs the scheme and authority.
 `options("*")` targets the whole server. Use `connect("example.org:443")` for
 CONNECT and `execute(method, uri)` for custom methods. Each call awaits QUIC
-stream credit, then returns a `Request<Write>` and a `Response<Read>` with the
-same stream ID.
+stream credit, then returns an `ArcRequest<Write>` and an `ArcResponse<Read>`
+with the same stream ID. The names `Request` and `Response` remain available
+as aliases for these handles.
 
 ```rust,no_run
 # async fn fetch(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
@@ -88,16 +89,18 @@ Flush can start an upload before body bytes are available. Shutdown signals EOF.
 Wait for `head_ready().await?` before inspecting an incoming response. A header
 failure wakes that waiter with the error. Later errors are reported by body I/O.
 
-**You must finish each direction explicitly.** Dropping a message leaves its
-background task running. An unfinished write can leave the peer waiting for
-headers or EOF. An unread body can fill its window and stall the sender.
+Clone either handle to move it into a task or keep a way to cancel an operation.
+Clones share the same headers and body. Only one read, one write and one
+header waiter can be pending per message.
 
-- Read to EOF. To abandon a read early, call `stop(code)` with
-  `h3x::StopSending` in scope.
-- Finish writing with `shutdown().await?`, even for an empty message. To abort
-  a write, import `h3x::CancelStream` and call
-  `request.cancel(h3x::H3ErrorCode::RequestCancelled.into())` or the equivalent
-  on a response.
+- Dropping the last writer before submitting headers cancels the stream with
+  `RequestCancelled`. After submission, dropping the last writer signals EOF
+  and lets the background task send the remaining bytes and trailers.
+- Dropping the last reader before FIN stops that direction with `NoError`.
+  The other direction can continue.
+- Use `shutdown().await?` to finish writing while other handles exist or to
+  send an empty message. Use `CancelStream::cancel` or `StopSending::stop` to
+  abort immediately with a specific code.
 
 ```rust,no_run
 # async fn serve(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
@@ -119,8 +122,11 @@ connection.listen(|mut request, mut response| async move {
 ```
 
 The listener drives handlers concurrently. Each handler receives a
-`Request<Read>` with validated headers and a `Response<Write>`. It can respond
-before the upload ends. Dropping the listener cancels the pending handlers.
+`ArcRequest<Read>` with validated headers and an `ArcResponse<Write>`. It can
+respond before the upload ends or move the handles into another task.
+The listener keeps one response handle until the handler returns so a handler
+error takes precedence over automatic cleanup. Dropping the listener cancels
+the pending handlers.
 The read and write tasks release their registrations independently. A stream
 failure interrupts the paired task, including waits for headers and window space.
 A normal FIN or an explicit H3_NO_ERROR stop leaves the other direction usable.
@@ -174,9 +180,9 @@ request. Drive upload and response reception concurrently for early responses.
 Standard body frames use the same bounded windows as native I/O. A full window
 pauses its producer. A final trailer frame preserves repeated and sensitive
 fields. A successful write submits EOF to the local window. The background
-task may still be sending data on QUIC. If an operation might end early, keep
-a clone of the native message before converting it. You must use that handle
-to stop an unread body or cancel an unfinished write. The sender
+task may still be sending data on QUIC. Native messages expose their window
+by reference through `body()`. Incoming HTTP bodies retain the reader until
+EOF or drop. Keep a native clone to stop or cancel with a specific code. The sender
 omits data and trailers for GET requests and for responses to HEAD or OPTIONS,
 as well as 1xx, 204 and 304 responses.
 

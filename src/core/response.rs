@@ -1,13 +1,7 @@
-use std::{
-    io,
-    marker::PhantomData,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::marker::PhantomData;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
@@ -16,16 +10,11 @@ use super::{
 };
 use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
 
-/// An HTTP response and its shared streaming body.
-///
-/// Read to EOF or explicitly call [`StopSending::stop`]. Finish a write with
-/// `shutdown().await` or explicitly call [`CancelStream::cancel`]. Dropping a
-/// response leaves its background task running.
 #[derive(Debug)]
 pub struct Response<IO> {
     stream_id: StreamId,
     pub(crate) head: ArcHead<http::response::Parts>,
-    head_ready: ArcHeadReady,
+    pub(super) head_ready: ArcHeadReady,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -85,12 +74,9 @@ impl<IO> Response<IO> {
         (head.status, fields)
     }
 
+    /// Borrow the body window while holding the message handle.
     pub fn body(&self) -> &ArcWndBuf {
         &self.body
-    }
-
-    pub fn into_body(self) -> ArcWndBuf {
-        self.body
     }
 
     /// Return a snapshot of the trailer fields.
@@ -99,10 +85,9 @@ impl<IO> Response<IO> {
     pub fn trailers(&self) -> HeaderMap {
         self.trailers.headers()
     }
-}
 
-impl<IO> Clone for Response<IO> {
-    fn clone(&self) -> Self {
+    // Only the transport can duplicate a message without its application lifetime.
+    pub(crate) fn clone(&self) -> Self {
         Self {
             stream_id: self.stream_id,
             head: self.head.clone(),
@@ -121,17 +106,17 @@ impl Response<Write> {
         Self::from_parts(stream_id, head, body)
     }
 
-    pub fn set_status(&mut self, status: StatusCode) -> &mut Self {
+    pub fn set_status(&self, status: StatusCode) -> &Self {
         self.head.lock().status = status;
         self
     }
 
-    pub fn set_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+    pub fn set_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
         self.head.lock().headers.insert(name, value);
         self
     }
 
-    pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+    pub fn append_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
         self.head.lock().headers.append(name, value);
         self
     }
@@ -203,50 +188,5 @@ impl<IO> From<Response<IO>> for http::Response<ArcWndBuf> {
     fn from(response: Response<IO>) -> Self {
         let (head, body) = response.into_parts();
         Self::from_parts(head, body)
-    }
-}
-
-impl AsyncRead for Response<Read> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.body).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for Response<Write> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if !buf.is_empty() {
-            self.head_ready.submit();
-        }
-        Pin::new(&mut self.body).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.head_ready.submit();
-        Pin::new(&mut self.body).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.head_ready.submit();
-        Pin::new(&mut self.body).poll_shutdown(cx)
-    }
-}
-
-impl StopSending for Response<Read> {
-    fn stop(&mut self, error_code: VarInt) {
-        self.head_ready.error(self.body.cancel(error_code));
-    }
-}
-
-impl CancelStream for Response<Write> {
-    fn cancel(&mut self, error_code: VarInt) {
-        self.head_ready.error(self.body.cancel(error_code));
     }
 }

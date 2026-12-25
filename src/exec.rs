@@ -4,8 +4,9 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
 use crate::{
-    ArcHeadReady, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read, Request, Response, Result,
-    Transport, Write,
+    ArcHeadReady, ArcRequest, ArcResponse, ArcWndBuf, H3Connection, H3Error, H3ErrorCode, Read,
+    Result, Transport, Write,
+    core::{request::Request, response::Response},
     frame::MAX_DATA_CHUNK,
     stream::{
         ArcH3ReadStream, ArcH3Streams, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
@@ -21,30 +22,45 @@ impl<T> H3Connection<T>
 where
     T: Transport<StreamReader: GetStreamId, StreamWriter: GetStreamId> + Clone,
 {
-    pub async fn get(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn get(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::GET, path).await
     }
 
-    pub async fn post(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn post(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::POST, path).await
     }
 
-    pub async fn head(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn head(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::HEAD, path).await
     }
 
-    pub async fn put(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn put(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::PUT, path).await
     }
 
     pub async fn delete(
         &self,
         path: impl TryInto<Uri>,
-    ) -> Result<(Request<Write>, Response<Read>)> {
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::DELETE, path).await
     }
 
-    pub async fn patch(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn patch(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::PATCH, path).await
     }
 
@@ -53,7 +69,7 @@ where
     pub async fn connect(
         &self,
         target: impl TryInto<Uri>,
-    ) -> Result<(Request<Write>, Response<Read>)> {
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::CONNECT, target).await
     }
 
@@ -61,15 +77,21 @@ where
     pub async fn options(
         &self,
         path: impl TryInto<Uri>,
-    ) -> Result<(Request<Write>, Response<Read>)> {
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::OPTIONS, path).await
     }
 
-    pub async fn trace(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn trace(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::TRACE, path).await
     }
 
-    pub async fn query(&self, path: impl TryInto<Uri>) -> Result<(Request<Write>, Response<Read>)> {
+    pub async fn query(
+        &self,
+        path: impl TryInto<Uri>,
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::QUERY, path).await
     }
 
@@ -79,7 +101,7 @@ where
         &self,
         method: Method,
         path: impl TryInto<Uri>,
-    ) -> Result<(Request<Write>, Response<Read>)> {
+    ) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         let uri = path
             .try_into()
             .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
@@ -108,13 +130,13 @@ where
             ),
             (writing, request.head_ready(), request.body.clone()),
         );
-        Ok((request, response))
+        Ok((ArcRequest::new(request), ArcResponse::new(response)))
     }
 
     /// Dispatch each request after its headers have been decoded.
     pub async fn listen<F, Fut>(&self, handler: F) -> Result<()>
     where
-        F: Fn(Request<Read>, Response<Write>) -> Fut,
+        F: Fn(ArcRequest<Read>, ArcResponse<Write>) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
         let mut handlers = FuturesUnordered::new();
@@ -152,13 +174,19 @@ where
                 (reader, reading, request.head_ready(), request.body.clone()),
                 (writing, response.head_ready(), response.body.clone()),
             );
+            let request = ArcRequest::new(request);
+            let response = ArcResponse::new(response);
             handlers.push(async move {
-                if request.head_ready().await.is_err() {
-                    return;
-                }
-                let output = response.body.clone();
-                if let Err(error) = handler(request, response).await {
-                    output.error(error.stream());
+                // Keep the response alive until the handler's error has been published.
+                let result = match request.head_ready().await {
+                    Ok(()) => handler(request, response.clone())
+                        .await
+                        .map_err(H3Error::stream),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    response.head_ready().error(error.clone());
+                    response.body.error(error);
                 }
             });
         }

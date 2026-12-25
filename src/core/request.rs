@@ -1,14 +1,7 @@
-use std::{
-    io,
-    marker::PhantomData,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-};
+use std::{marker::PhantomData, sync::Arc};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
-use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
@@ -17,16 +10,11 @@ use super::{
 };
 use crate::{ArcWndBuf, H3ErrorCode, Result, qpack::Field};
 
-/// An HTTP request and its shared streaming body.
-///
-/// Finish a write with `shutdown().await` or explicitly call [`CancelStream::cancel`].
-/// Read to EOF or explicitly call [`StopSending::stop`]. Dropping a request
-/// leaves its background task running.
 #[derive(Debug)]
 pub struct Request<IO> {
     stream_id: StreamId,
     pub(crate) head: ArcHead<http::request::Parts>,
-    head_ready: ArcHeadReady,
+    pub(super) head_ready: ArcHeadReady,
     pub(crate) body: ArcWndBuf,
     pub(crate) trailers: Trailers,
     _io: PhantomData<IO>,
@@ -130,12 +118,9 @@ impl<IO> Request<IO> {
         (head.method.clone(), super::fields(pseudo, &head.headers))
     }
 
+    /// Borrow the body window while holding the message handle.
     pub fn body(&self) -> &ArcWndBuf {
         &self.body
-    }
-
-    pub fn into_body(self) -> ArcWndBuf {
-        self.body
     }
 
     /// Return a snapshot of the trailer fields.
@@ -144,10 +129,9 @@ impl<IO> Request<IO> {
     pub fn trailers(&self) -> HeaderMap {
         self.trailers.headers()
     }
-}
 
-impl<IO> Clone for Request<IO> {
-    fn clone(&self) -> Self {
+    // Only the transport can duplicate a message without its application lifetime.
+    pub(crate) fn clone(&self) -> Self {
         Self {
             stream_id: self.stream_id,
             head: self.head.clone(),
@@ -191,7 +175,7 @@ impl Request<Write> {
         head.uri = uri.build().expect("existing URI components remain valid");
     }
 
-    fn head_then(&mut self, update: impl FnOnce(&mut http::request::Parts)) -> &mut Self {
+    fn head_then(&self, update: impl FnOnce(&mut http::request::Parts)) -> &Self {
         let mut head = self.head.lock();
         update(&mut head);
         Self::normalize_websocket_scheme(&mut head);
@@ -199,26 +183,26 @@ impl Request<Write> {
         self
     }
 
-    pub fn set_method(&mut self, method: Method) -> &mut Self {
+    pub fn set_method(&self, method: Method) -> &Self {
         self.head_then(|head| head.method = method)
     }
 
-    pub fn set_uri(&mut self, uri: Uri) -> &mut Self {
+    pub fn set_uri(&self, uri: Uri) -> &Self {
         self.head_then(|head| head.uri = uri)
     }
 
-    pub fn set_protocol(&mut self, protocol: &str) -> &mut Self {
+    pub fn set_protocol(&self, protocol: &str) -> &Self {
         self.head_then(|head| {
             head.extensions.insert(Arc::<str>::from(protocol));
         })
     }
 
-    pub fn set_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+    pub fn set_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
         self.head.lock().headers.insert(name, value);
         self
     }
 
-    pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+    pub fn append_header(&self, name: HeaderName, value: HeaderValue) -> &Self {
         self.head.lock().headers.append(name, value);
         self
     }
@@ -338,50 +322,5 @@ impl<IO> From<Request<IO>> for http::Request<ArcWndBuf> {
     fn from(request: Request<IO>) -> Self {
         let (head, body) = request.into_parts();
         Self::from_parts(head, body)
-    }
-}
-
-impl AsyncRead for Request<Read> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.body).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for Request<Write> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if !buf.is_empty() {
-            self.head_ready.submit();
-        }
-        Pin::new(&mut self.body).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.head_ready.submit();
-        Pin::new(&mut self.body).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.head_ready.submit();
-        Pin::new(&mut self.body).poll_shutdown(cx)
-    }
-}
-
-impl StopSending for Request<Read> {
-    fn stop(&mut self, error_code: VarInt) {
-        self.head_ready.error(self.body.cancel(error_code));
-    }
-}
-
-impl CancelStream for Request<Write> {
-    fn cancel(&mut self, error_code: VarInt) {
-        self.head_ready.error(self.body.cancel(error_code));
     }
 }
