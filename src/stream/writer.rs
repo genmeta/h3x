@@ -57,17 +57,13 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
     pub(crate) async fn write_header_frame(&mut self, headers: Headers) -> crate::Result<()> {
         let mut encoded = Vec::with_capacity(9 + headers.field_section.len());
         encoded.put_frame(&Frame::new(headers)?);
-        self.write_all(&encoded)
-            .await
-            .map_err(H3Error::from_stream_io)
+        self.write_all(&encoded).await.map_err(H3Error::from_stream_io)
     }
 
     pub(crate) async fn write_data_frame(&mut self, chunk: &[u8]) -> crate::Result<()> {
         let mut header = Vec::with_capacity(9);
         header.put_frame(&Frame::new(Data(chunk.len()))?);
-        self.write_all(&header)
-            .await
-            .map_err(H3Error::from_stream_io)?;
+        self.write_all(&header).await.map_err(H3Error::from_stream_io)?;
         self.write_all(chunk).await.map_err(H3Error::from_stream_io)
     }
 
@@ -92,11 +88,7 @@ impl<T: Transport> CancelStream for ArcH3WriteStream<T> {
 }
 
 impl<T: Transport> AsyncWrite for ArcH3WriteStream<T> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.with_writer(|writer| writer.poll_write(cx, buf))?
     }
 

@@ -56,30 +56,19 @@ struct ServerState {
 
 impl ServerState {
     fn new() -> Self {
-        Self {
-            table: ResourceTable::new(),
-            wasi: WasiCtx::builder().build(),
-            http: WasiHttpCtx::new(),
-        }
+        Self { table: ResourceTable::new(), wasi: WasiCtx::builder().build(), http: WasiHttpCtx::new() }
     }
 }
 
 impl WasiView for ServerState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
+        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
     }
 }
 
 impl WasiHttpView for ServerState {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView {
-            ctx: &mut self.http,
-            table: &mut self.table,
-            hooks: Default::default(),
-        }
+        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: Default::default() }
     }
 }
 
@@ -100,10 +89,7 @@ struct WasmHandler {
 
 impl WasmHandler {
     fn new(engine: &Engine, component: &[u8]) -> Self {
-        Self {
-            engine: engine.clone(),
-            component: Component::from_binary(engine, component).unwrap(),
-        }
+        Self { engine: engine.clone(), component: Component::from_binary(engine, component).unwrap() }
     }
 }
 
@@ -122,8 +108,7 @@ fn fixture_router() -> Router {
         )
         .route(
             STREAM_UNTIL_CANCELLED.path,
-            post(handle_wasm)
-                .with_state(WasmHandler::new(&engine, STREAM_UNTIL_CANCELLED.component)),
+            post(handle_wasm).with_state(WasmHandler::new(&engine, STREAM_UNTIL_CANCELLED.component)),
         )
 }
 
@@ -149,35 +134,25 @@ async fn handle_wasm(
     let mut linker = Linker::new(&engine);
     wasmtime_wasi_http::p2::add_to_linker_async(&mut linker).unwrap();
     let mut store = Store::new(&engine, ServerState::new());
-    let proxy = Proxy::instantiate_async(&mut store, &component, &linker)
-        .await
-        .unwrap();
+    let proxy = Proxy::instantiate_async(&mut store, &component, &linker).await.unwrap();
     let request = store
         .data_mut()
         .http()
         .new_incoming_request(types::Scheme::Https, http::Request::from_parts(parts, body))
         .unwrap();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let outparam = store
-        .data_mut()
-        .http()
-        .new_response_outparam(sender)
-        .unwrap();
+    let outparam = store.data_mut().http().new_response_outparam(sender).unwrap();
 
     // A guest may commit its response before it finishes reading or writing.
-    let task = tokio::spawn(async move {
-        proxy
-            .wasi_http_incoming_handler()
-            .call_handle(&mut store, request, outparam)
-            .await
-    });
+    let task =
+        tokio::spawn(
+            async move { proxy.wasi_http_incoming_handler().call_handle(&mut store, request, outparam).await },
+        );
     let response = receiver.await.unwrap().unwrap();
     let (parts, body) = response.into_parts();
     let body = body.map_err(|error| std::io::Error::other(error.to_string()));
     let mut response = AxumResponse::from_parts(parts, AxumBody::new(body));
-    response
-        .extensions_mut()
-        .insert(GuestTask(Arc::new(tokio::sync::Mutex::new(Some(task)))));
+    response.extensions_mut().insert(GuestTask(Arc::new(tokio::sync::Mutex::new(Some(task)))));
     response
 }
 
@@ -187,12 +162,7 @@ async fn serve(router: Router, server: h3x::H3Connection<Connection>) -> h3x::Re
     let method = request.method().clone();
     let mut response = router.oneshot(request.map(AxumBody::new)).await.unwrap();
     let guest = response.extensions_mut().remove::<GuestTask>();
-    let result = writer
-        .write_response(
-            response.map(|body| body.map_err(Into::into).boxed_unsync()),
-            method,
-        )
-        .await;
+    let result = writer.write_response(response.map(|body| body.map_err(Into::into).boxed_unsync()), method).await;
     if let Some(guest) = guest {
         guest.wait().await;
     }
@@ -200,18 +170,11 @@ async fn serve(router: Router, server: h3x::H3Connection<Connection>) -> h3x::Re
 }
 
 fn request(path: &str, source: h3x::Body) -> http::Request<h3x::Body> {
-    http::Request::builder()
-        .method(Method::POST)
-        .uri(format!("https://example.com{path}"))
-        .body(source)
-        .unwrap()
+    http::Request::builder().method(Method::POST).uri(format!("https://example.com{path}")).body(source).unwrap()
 }
 fn upload(bytes: &'static [u8]) -> h3x::Body {
     let mut trailers = http::HeaderMap::new();
-    trailers.insert(
-        "x-request-trailer",
-        http::HeaderValue::from_static("preserved"),
-    );
+    trailers.insert("x-request-trailer", http::HeaderValue::from_static("preserved"));
     StreamBody::new(futures::stream::iter([
         Ok::<_, h3x::BoxError>(Frame::data(Bytes::from_static(bytes))),
         Ok(Frame::trailers(trailers)),
@@ -224,15 +187,9 @@ async fn streams_large_bodies_and_trailers() {
     let (client, server) = connection_pair();
     let client_side = async {
         let (writer, reader) = client.post(READ_THEN_RESPOND.path).await.unwrap();
-        let request = request(
-            READ_THEN_RESPOND.path,
-            upload(b"hello-hello-hello-hello-hello-hello-hello-hello"),
-        );
-        let ((), response) = tokio::try_join!(
-            writer.write_request(request),
-            reader.read_response(Method::POST)
-        )
-        .unwrap();
+        let request = request(READ_THEN_RESPOND.path, upload(b"hello-hello-hello-hello-hello-hello-hello-hello"));
+        let ((), response) =
+            tokio::try_join!(writer.write_request(request), reader.read_response(Method::POST)).unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
         let received = response.into_body().collect().await.unwrap();
         assert_eq!(
@@ -248,11 +205,10 @@ async fn streams_large_bodies_and_trailers() {
         assert_eq!(received.to_bytes(), b"world-world-".repeat(64));
     };
     let router = fixture_router();
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(router, server), client_side)
-    })
-    .await
-    .unwrap();
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve(router, server), client_side) })
+            .await
+            .unwrap();
     result.unwrap();
 }
 
@@ -272,30 +228,19 @@ async fn sends_headers_before_request_body_finishes() {
         let sending = tokio::spawn(writer.write_request(request(RESPOND_THEN_READ.path, source)));
         let mut response = reader.read_response(Method::POST).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
-        assert_eq!(
-            response.headers()["x-handler-mode"],
-            "respond-then-read-request"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), response.body_mut().frame())
-                .await
-                .is_err()
-        );
+        assert_eq!(response.headers()["x-handler-mode"], "respond-then-read-request");
+        assert!(tokio::time::timeout(Duration::from_millis(20), response.body_mut().frame()).await.is_err());
         release.send(()).unwrap();
         let received = response.into_body().collect().await.unwrap();
-        assert_eq!(
-            received.trailers().unwrap()["x-response-trailer"],
-            "request-consumed"
-        );
+        assert_eq!(received.trailers().unwrap()["x-response-trailer"], "request-consumed");
         assert_eq!(received.to_bytes(), "request-body");
         sending.await.unwrap().unwrap();
     };
     let router = fixture_router();
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(router, server), client_side)
-    })
-    .await
-    .unwrap();
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve(router, server), client_side) })
+            .await
+            .unwrap();
     result.unwrap();
 }
 
@@ -305,28 +250,16 @@ async fn cancelling_response_unblocks_guest() {
     let client_side = async {
         let (writer, mut reader) = client.post(STREAM_UNTIL_CANCELLED.path).await.unwrap();
         let request = request(STREAM_UNTIL_CANCELLED.path, h3x::Body::default());
-        let ((), mut response) = tokio::try_join!(
-            writer.write_request(request),
-            reader.clone().read_response(Method::POST)
-        )
-        .unwrap();
-        assert!(
-            response
-                .body_mut()
-                .frame()
-                .await
-                .unwrap()
-                .unwrap()
-                .is_data()
-        );
+        let ((), mut response) =
+            tokio::try_join!(writer.write_request(request), reader.clone().read_response(Method::POST)).unwrap();
+        assert!(response.body_mut().frame().await.unwrap().unwrap().is_data());
         reader.stop(h3x::H3ErrorCode::NoError.into());
     };
     let router = fixture_router();
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve(router, server), client_side)
-    })
-    .await
-    .unwrap();
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve(router, server), client_side) })
+            .await
+            .unwrap();
     assert_eq!(result.unwrap_err().code, h3x::H3ErrorCode::NoError);
 }
 
@@ -345,34 +278,18 @@ async fn adapter_body_failure_cancels_output_without_poisoning_connection() {
     let client_side = async {
         for (path, failed) in [(FAILING_ADAPTER_PATH, true), (HEALTHY_ADAPTER_PATH, false)] {
             let (writer, reader) = client.post(path).await.unwrap();
-            writer
-                .write_request(request(path, h3x::Body::default()))
-                .await
-                .unwrap();
+            writer.write_request(request(path, h3x::Body::default())).await.unwrap();
             let response = reader.read_response(Method::POST).await;
             if failed {
                 let error = match response {
                     Err(error) => error,
-                    Ok(response) => *response
-                        .into_body()
-                        .collect()
-                        .await
-                        .unwrap_err()
-                        .downcast::<h3x::H3Error>()
-                        .unwrap(),
+                    Ok(response) => {
+                        *response.into_body().collect().await.unwrap_err().downcast::<h3x::H3Error>().unwrap()
+                    }
                 };
                 assert_eq!(error.code, h3x::H3ErrorCode::RequestCancelled);
             } else {
-                assert_eq!(
-                    response
-                        .unwrap()
-                        .into_body()
-                        .collect()
-                        .await
-                        .unwrap()
-                        .to_bytes(),
-                    "healthy"
-                );
+                assert_eq!(response.unwrap().into_body().collect().await.unwrap().to_bytes(), "healthy");
             }
         }
     };

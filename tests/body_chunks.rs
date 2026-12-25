@@ -44,10 +44,7 @@ async fn borrowed_and_owned_io_preserve_order() {
     assert_eq!(window.read_chunk(32).await.unwrap(), b"a"[..]);
     assert_eq!(window.read_chunk(32).await.unwrap(), b"b"[..]);
     window.write_all(b"cd").await.unwrap();
-    window
-        .write_bytes(Bytes::from_static(b"efgh"))
-        .await
-        .unwrap();
+    window.write_bytes(Bytes::from_static(b"efgh")).await.unwrap();
     window.write_all(b"ij").await.unwrap();
     window.shutdown().await.unwrap();
     assert_eq!(window.read_chunk(1).await.unwrap(), b"c"[..]);
@@ -66,19 +63,13 @@ fn bounded_partial_writes_preserve_remaining_bytes_and_wake_producer() {
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
     let mut data = Bytes::from_static(b"abcdef");
-    assert!(matches!(
-        window.poll_write_bytes(&mut cx, &mut data),
-        Poll::Ready(Ok(3))
-    ));
+    assert!(matches!(window.poll_write_bytes(&mut cx, &mut data), Poll::Ready(Ok(3))));
     assert_eq!(data, b"def"[..]);
     assert!(window.poll_write_bytes(&mut cx, &mut data).is_pending());
     assert_eq!(data, b"def"[..]);
     assert!(matches!(window.poll_read_chunk(&mut cx, 2), Poll::Ready(Ok(b)) if b == b"ab"[..]));
     assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
-    assert!(matches!(
-        window.poll_write_bytes(&mut cx, &mut data),
-        Poll::Ready(Ok(2))
-    ));
+    assert!(matches!(window.poll_write_bytes(&mut cx, &mut data), Poll::Ready(Ok(2))));
     assert_eq!(data, b"f"[..]);
 }
 
@@ -89,17 +80,10 @@ async fn chunk_readers_wake_on_data_and_eof_and_zero_length_reads_do_not_consume
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
     assert!(window.poll_read_chunk(&mut cx, 4).is_pending());
-    window
-        .write_bytes(Bytes::from_static(b"test"))
-        .await
-        .unwrap();
+    window.write_bytes(Bytes::from_static(b"test")).await.unwrap();
     assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
     let mut empty = ReadBuf::new(&mut []);
-    assert!(
-        std::pin::Pin::new(&mut window)
-            .poll_read(&mut cx, &mut empty)
-            .is_ready()
-    );
+    assert!(std::pin::Pin::new(&mut window).poll_read(&mut cx, &mut empty).is_ready());
     assert_eq!(window.read_chunk(4).await.unwrap(), b"test"[..]);
     assert!(window.poll_read_chunk(&mut cx, 4).is_pending());
     window.shutdown().await.unwrap();
@@ -116,29 +100,16 @@ async fn cancellation_wakes_blocked_chunk_io_and_preserves_first_error() {
         let mut cx = Context::from_waker(&waker);
         if full {
             window.write_bytes(Bytes::from_static(b"x")).await.unwrap();
-            assert!(
-                window
-                    .poll_write_bytes(&mut cx, &mut Bytes::from_static(b"y"))
-                    .is_pending()
-            );
+            assert!(window.poll_write_bytes(&mut cx, &mut Bytes::from_static(b"y")).is_pending());
         } else {
             assert!(window.poll_read_chunk(&mut cx, 1).is_pending());
         }
         window.stop(H3ErrorCode::RequestCancelled.into());
         window.stop(H3ErrorCode::InternalError.into());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(H3Error::from(window.read_chunk(1).await.unwrap_err()).code, H3ErrorCode::RequestCancelled);
         assert_eq!(
-            H3Error::from(window.read_chunk(1).await.unwrap_err()).code,
-            H3ErrorCode::RequestCancelled
-        );
-        assert_eq!(
-            H3Error::from(
-                window
-                    .write_bytes(Bytes::from_static(b"z"))
-                    .await
-                    .unwrap_err()
-            )
-            .code,
+            H3Error::from(window.write_bytes(Bytes::from_static(b"z")).await.unwrap_err()).code,
             H3ErrorCode::RequestCancelled
         );
     }
@@ -149,12 +120,7 @@ async fn dropping_partial_write_leaves_only_accepted_prefix() {
     let mut window = ArcWndBuf::with_capacity(2);
     {
         let mut writing = pin!(window.write_bytes(Bytes::from_static(b"abcd")));
-        assert!(
-            writing
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
+        assert!(writing.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
     }
     window.shutdown().await.unwrap();
     assert_eq!(window.read_chunk(4).await.unwrap(), b"ab"[..]);

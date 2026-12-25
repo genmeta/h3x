@@ -95,27 +95,21 @@ pub(crate) async fn be_control<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Con
     let ty = VarInt::read_from(recv)
         .await
         .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?
-        .ok_or_else(|| {
-            H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
-        })?;
+        .ok_or_else(|| H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed"))?;
     let known = match ty.inner() {
         4 => Some(FrameType::Settings),
         3 => Some(FrameType::CancelPush),
         7 => Some(FrameType::Goaway),
         13 => Some(FrameType::MaxPushId),
         0..=9 => {
-            return Err(
-                H3ErrorCode::FrameUnexpected.connection("frame is not allowed in this context")
-            );
+            return Err(H3ErrorCode::FrameUnexpected.connection("frame is not allowed in this context"));
         }
         _ => None,
     };
     let length = VarInt::read_from(recv)
         .await
         .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?
-        .ok_or_else(|| {
-            H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
-        })?;
+        .ok_or_else(|| H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed"))?;
     let Some(known) = known else {
         return Ok(Control::Unknown { ty, length });
     };

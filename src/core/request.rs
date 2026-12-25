@@ -27,19 +27,9 @@ impl<IO> GetStreamId for Request<IO> {
 
 impl<IO> Request<IO> {
     /// Build a request from its metadata and shared streaming body.
-    pub fn from_parts(
-        stream_id: StreamId,
-        mut head: http::request::Parts,
-        body: ArcWndBuf,
-    ) -> Self {
+    pub fn from_parts(stream_id: StreamId, mut head: http::request::Parts, body: ArcWndBuf) -> Self {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
-        Self {
-            stream_id,
-            head: ArcHead::new(head),
-            body,
-            trailers,
-            _io: PhantomData,
-        }
+        Self { stream_id, head: ArcHead::new(head), body, trailers, _io: PhantomData }
     }
 
     /// Wait for this request's head to be submitted.
@@ -67,21 +57,11 @@ impl<IO> Request<IO> {
     }
 
     pub fn authority(&self) -> Result<String> {
-        self.head.map(|head| {
-            head.uri
-                .authority()
-                .map_or("", http::uri::Authority::as_str)
-                .to_owned()
-        })
+        self.head.map(|head| head.uri.authority().map_or("", http::uri::Authority::as_str).to_owned())
     }
 
     pub fn path(&self) -> Result<String> {
-        self.head.map(|head| {
-            head.uri
-                .path_and_query()
-                .map_or("", http::uri::PathAndQuery::as_str)
-                .to_owned()
-        })
+        self.head.map(|head| head.uri.path_and_query().map_or("", http::uri::PathAndQuery::as_str).to_owned())
     }
 
     pub fn scheme(&self) -> Result<String> {
@@ -120,20 +100,9 @@ pub(crate) fn fields(head: &http::request::Parts) -> impl Iterator<Item = Field<
     let pseudo: [(&[u8], Option<&str>); 5] = [
         (b":method", Some(head.method.as_str())),
         (b":scheme", head.uri.scheme_str()),
-        (
-            b":authority",
-            head.uri.authority().map(http::uri::Authority::as_str),
-        ),
-        (
-            b":path",
-            head.uri
-                .path_and_query()
-                .map(http::uri::PathAndQuery::as_str),
-        ),
-        (
-            b":protocol",
-            head.extensions.get::<Arc<str>>().map(AsRef::as_ref),
-        ),
+        (b":authority", head.uri.authority().map(http::uri::Authority::as_str)),
+        (b":path", head.uri.path_and_query().map(http::uri::PathAndQuery::as_str)),
+        (b":protocol", head.extensions.get::<Arc<str>>().map(AsRef::as_ref)),
     ];
     head::fields(pseudo, &head.headers)
 }
@@ -147,9 +116,7 @@ impl Request<Write> {
     }
 
     pub(crate) fn normalize_websocket_scheme(head: &mut http::request::Parts) {
-        if head.method != Method::CONNECT
-            || head.extensions.get::<Arc<str>>().map(AsRef::as_ref) != Some("websocket")
-        {
+        if head.method != Method::CONNECT || head.extensions.get::<Arc<str>>().map(AsRef::as_ref) != Some("websocket") {
             return;
         }
         let Some(scheme) = head.uri.scheme_str() else {
@@ -234,9 +201,7 @@ impl Request<Read> {
 
         for field in fields {
             if !request.headers().is_empty() && field.name.starts_with(b":") {
-                return Err(
-                    H3ErrorCode::MessageError.stream("pseudo-header after regular header field")
-                );
+                return Err(H3ErrorCode::MessageError.stream("pseudo-header after regular header field"));
             }
             match field.name.as_ref() {
                 b":method" => {
@@ -292,8 +257,7 @@ impl Request<Read> {
             }
         }
 
-        let method =
-            method.ok_or_else(|| H3ErrorCode::MessageError.stream("missing or invalid :method"))?;
+        let method = method.ok_or_else(|| H3ErrorCode::MessageError.stream("missing or invalid :method"))?;
 
         let mut uri = Uri::builder();
         if let Some(scheme) = &scheme {
@@ -306,9 +270,7 @@ impl Request<Read> {
             uri = uri.path_and_query(path.as_str());
         }
         *request.method_mut() = method;
-        *request.uri_mut() = uri
-            .build()
-            .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
+        *request.uri_mut() = uri.build().map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         *request.version_mut() = http::Version::HTTP_3;
         if let Some(protocol) = protocol {
             request.extensions_mut().insert(Arc::<str>::from(protocol));

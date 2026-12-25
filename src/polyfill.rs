@@ -13,8 +13,8 @@ use http_body_util::{BodyExt, StreamBody};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    ArcRequest, ArcResponse, ArcWndBuf, H3Error, H3ErrorCode, Read, Result, Trailers, Write,
-    core::request::Request, frame::MAX_DATA_CHUNK,
+    ArcRequest, ArcResponse, ArcWndBuf, H3Error, H3ErrorCode, Read, Result, Trailers, Write, core::request::Request,
+    frame::MAX_DATA_CHUNK,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -33,10 +33,7 @@ pub trait WriteRequest<B = Body>: Sized + Send {
 
 pub trait ReadResponse: Sized + Send {
     /// Read the final response, allowing request upload to continue independently.
-    fn read_response(
-        self,
-        method: http::Method,
-    ) -> impl Future<Output = Result<http::Response<Body>>> + Send;
+    fn read_response(self, method: http::Method) -> impl Future<Output = Result<http::Response<Body>>> + Send;
 }
 
 pub trait WriteResponse: Sized + Send {
@@ -54,10 +51,7 @@ impl ReadRequest for ArcRequest<Read> {
         let trailers = self.trailers.clone();
         Ok(http::Request::from_parts(
             head,
-            incoming_body(
-                move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK),
-                trailers,
-            ),
+            incoming_body(move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK), trailers),
         ))
     }
 }
@@ -89,10 +83,7 @@ impl WriteRequest<ArcWndBuf> for ArcRequest<Write> {
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         self.write_request(http::Request::from_parts(
             head,
-            incoming_body(
-                move |cx| source.poll_read_chunk(cx, MAX_DATA_CHUNK),
-                trailers,
-            ),
+            incoming_body(move |cx| source.poll_read_chunk(cx, MAX_DATA_CHUNK), trailers),
         ))
         .await
     }
@@ -105,10 +96,7 @@ impl ReadResponse for ArcResponse<Read> {
         let trailers = self.trailers.clone();
         Ok(http::Response::from_parts(
             head,
-            incoming_body(
-                move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK),
-                trailers,
-            ),
+            incoming_body(move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK), trailers),
         ))
     }
 }
@@ -147,9 +135,7 @@ fn incoming_body(
         let fields = trailers.headers();
         if !fields.is_empty() { yield http_body::Frame::trailers(fields); }
     };
-    StreamBody::new(frames)
-        .map_err(|error: H3Error| -> BoxError { Box::new(error) })
-        .boxed_unsync()
+    StreamBody::new(frames).map_err(|error: H3Error| -> BoxError { Box::new(error) }).boxed_unsync()
 }
 
 async fn send_body<B>(source: B, mut window: ArcWndBuf, trailers: Trailers) -> Result<()>
@@ -162,9 +148,7 @@ where
     loop {
         let frame = match source.frame().await {
             Some(frame) => frame.map_err(|source| {
-                let error = H3ErrorCode::RequestCancelled
-                    .stream("outgoing body failed")
-                    .with_source(source.into());
+                let error = H3ErrorCode::RequestCancelled.stream("outgoing body failed").with_source(source.into());
                 window.error(error.clone());
                 error
             })?,
@@ -176,10 +160,7 @@ where
             return Err(error);
         }
         match frame.into_data() {
-            Ok(data) => window
-                .write_bytes(data)
-                .await
-                .map_err(H3Error::from_stream_io)?,
+            Ok(data) => window.write_bytes(data).await.map_err(H3Error::from_stream_io)?,
             Err(frame) => {
                 if let Ok(fields) = frame.into_trailers() {
                     has_trailers = true;

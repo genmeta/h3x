@@ -32,19 +32,13 @@ impl Encoder {
         Ok(Self {
             state: State::new(
                 peer,
-                Box::new(|_| {
-                    Err(H3ErrorCode::InternalError
-                        .connection("instruction callback is not registered"))
-                }),
+                Box::new(|_| Err(H3ErrorCode::InternalError.connection("instruction callback is not registered"))),
             )?,
             completed: 0,
         })
     }
 
-    pub(crate) fn on_instruction(
-        &mut self,
-        callback: impl Fn(Batch) -> Result<()> + Send + Sync + 'static,
-    ) {
+    pub(crate) fn on_instruction(&mut self, callback: impl Fn(Batch) -> Result<()> + Send + Sync + 'static) {
         self.state.on_instruction = Box::new(callback);
     }
 
@@ -65,8 +59,7 @@ impl Encoder {
     }
 
     pub(crate) fn on_decoder_instruction(&mut self, instruction: DecoderInstruction) -> Result<()> {
-        self.state
-            .on_decoder_instruction(instruction, self.completed)
+        self.state.on_decoder_instruction(instruction, self.completed)
     }
 }
 
@@ -135,9 +128,7 @@ impl State {
 
     /// Apply peer limits after the connection validates SETTINGS sequencing and 0-RTT.
     fn apply_peer_settings(&mut self, peer: Settings) -> Result<()> {
-        if peer.blocked_streams > VARINT_MAX
-            || peer.blocked_streams < self.potentially_blocked_streams() as u64
-        {
+        if peer.blocked_streams > VARINT_MAX || peer.blocked_streams < self.potentially_blocked_streams() as u64 {
             return Err(H3ErrorCode::SettingsError
                 .connection("QPACK blocked-stream limit exceeds the QUIC variable-integer range"));
         }
@@ -190,24 +181,17 @@ impl State {
     ) -> Result<()> {
         match instruction {
             DecoderInstruction::SectionAcknowledgment(stream_id) => {
-                let sections = self
-                    .unacked_sections_by_stream
-                    .get_mut(&stream_id)
-                    .ok_or_else(|| {
-                        H3ErrorCode::QpackDecoderStreamError
-                            .connection("acknowledgement refers to an unknown stream")
-                    })?;
+                let sections = self.unacked_sections_by_stream.get_mut(&stream_id).ok_or_else(|| {
+                    H3ErrorCode::QpackDecoderStreamError.connection("acknowledgement refers to an unknown stream")
+                })?;
                 let section = sections.front().ok_or_else(|| {
-                    H3ErrorCode::QpackDecoderStreamError
-                        .connection("acknowledgement has no outstanding field section")
+                    H3ErrorCode::QpackDecoderStreamError.connection("acknowledgement has no outstanding field section")
                 })?;
                 if section.required_insert_count > completed_insert_count {
-                    return Err(H3ErrorCode::QpackDecoderStreamError.connection(
-                        "acknowledgement refers to inserts that have not been written",
-                    ));
+                    return Err(H3ErrorCode::QpackDecoderStreamError
+                        .connection("acknowledgement refers to inserts that have not been written"));
                 }
-                self.known_received_count =
-                    self.known_received_count.max(section.required_insert_count);
+                self.known_received_count = self.known_received_count.max(section.required_insert_count);
                 sections.pop_front();
                 if sections.is_empty() {
                     self.unacked_sections_by_stream.remove(&stream_id);
@@ -215,9 +199,8 @@ impl State {
             }
             DecoderInstruction::StreamCancellation(stream_id) => {
                 if stream_id > VARINT_MAX {
-                    return Err(H3ErrorCode::QpackDecoderStreamError.connection(
-                        "cancelled stream ID exceeds the QUIC variable-integer range",
-                    ));
+                    return Err(H3ErrorCode::QpackDecoderStreamError
+                        .connection("cancelled stream ID exceeds the QUIC variable-integer range"));
                 }
                 self.unacked_sections_by_stream.remove(&stream_id);
             }
@@ -226,7 +209,10 @@ impl State {
                     .known_received_count
                     .checked_add(increment)
                     .filter(|&count| increment != 0 && count <= completed_insert_count)
-                    .ok_or_else(|| H3ErrorCode::QpackDecoderStreamError.connection("insert-count increment is zero, overflows, or exceeds completed writes"))?;
+                    .ok_or_else(|| {
+                        H3ErrorCode::QpackDecoderStreamError
+                            .connection("insert-count increment is zero, overflows, or exceeds completed writes")
+                    })?;
             }
         }
         Ok(())
@@ -236,11 +222,7 @@ impl State {
     fn potentially_blocked_streams(&self) -> usize {
         self.unacked_sections_by_stream
             .values()
-            .filter(|sections| {
-                sections
-                    .iter()
-                    .any(|section| section.required_insert_count > self.known_received_count)
-            })
+            .filter(|sections| sections.iter().any(|section| section.required_insert_count > self.known_received_count))
             .count()
     }
 
@@ -249,14 +231,9 @@ impl State {
     fn can_reference(&self, stream_id: u64, absolute: u64) -> bool {
         self.table.get(absolute).is_some()
             && (absolute < self.known_received_count
-                || self
-                    .unacked_sections_by_stream
-                    .get(&stream_id)
-                    .is_some_and(|sections| {
-                        sections.iter().any(|section| {
-                            section.required_insert_count > self.known_received_count
-                        })
-                    })
+                || self.unacked_sections_by_stream.get(&stream_id).is_some_and(|sections| {
+                    sections.iter().any(|section| section.required_insert_count > self.known_received_count)
+                })
                 || (self.potentially_blocked_streams() as u64) < self.max_blocked_streams)
     }
 
@@ -265,11 +242,7 @@ impl State {
     fn is_evictable(&self, absolute: u64) -> bool {
         absolute < self.known_received_count
             && self.table.get(absolute).is_some()
-            && !self
-                .unacked_sections_by_stream
-                .values()
-                .flatten()
-                .any(|section| section.references.contains(&absolute))
+            && !self.unacked_sections_by_stream.values().flatten().any(|section| section.references.contains(&absolute))
     }
 }
 
@@ -279,15 +252,11 @@ impl State {
         I: IntoIterator<Item = Field<&'a [u8]>>,
     {
         if stream_id > VARINT_MAX {
-            return Err(H3ErrorCode::InternalError
-                .stream("encoded stream ID exceeds the QUIC variable-integer range"));
+            return Err(H3ErrorCode::InternalError.stream("encoded stream ID exceeds the QUIC variable-integer range"));
         }
         // Keep rollback local to this synchronous call; Bytes clones share string storage.
         let original_table = self.table.clone();
-        let original_sections = self
-            .unacked_sections_by_stream
-            .get(&stream_id)
-            .map_or(0, VecDeque::len);
+        let original_sections = self.unacked_sections_by_stream.get(&stream_id).map_or(0, VecDeque::len);
         let mut instructions = Vec::new();
         let mut queue_full = false;
         let result: Result<Bytes> = self
@@ -313,8 +282,7 @@ impl State {
                     }
                 }
                 if queue_full {
-                    self.encode_fields(stream_id, fields(), &mut Vec::new(), false)
-                        .map_err(H3Error::stream)
+                    self.encode_fields(stream_id, fields(), &mut Vec::new(), false).map_err(H3Error::stream)
                 } else {
                     Err(error)
                 }
@@ -351,24 +319,18 @@ impl State {
                 .and_then(|v| v.checked_add(field.value.len()))
                 .and_then(|v| v.checked_add(32))
                 .filter(|&v| v as u64 <= self.max_field_section_size)
-                .ok_or_else(|| {
-                    H3ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit")
-                })?;
+                .ok_or_else(|| H3ErrorCode::ExcessiveLoad.stream("field section exceeds the peer size limit"))?;
             field.never_index |= should_never_index(field.name);
             if !field.never_index
                 && let Some(index) = table::find_index(field.name, field.value)
             {
-                wire.put_field_line(&FieldLine::Indexed {
-                    static_table: true,
-                    index: index as u64,
-                })?;
+                wire.put_field_line(&FieldLine::Indexed { static_table: true, index: index as u64 })?;
                 continue;
             }
             let allow_dynamic = dynamic && references.len() < max_references;
             let existing = self.table.find_index(field.name, field.value);
-            let mut full_index = existing.filter(|&id| {
-                allow_dynamic && !field.never_index && self.can_reference(stream_id, id)
-            });
+            let mut full_index =
+                existing.filter(|&id| allow_dynamic && !field.never_index && self.can_reference(stream_id, id));
             if allow_dynamic
                 && !field.never_index
                 && existing.is_none()
@@ -394,8 +356,7 @@ impl State {
                     }
                 };
                 let absolute = self.table.insert_count();
-                if self.queue_update(instruction, &references, instructions)?
-                    && self.can_reference(stream_id, absolute)
+                if self.queue_update(instruction, &references, instructions)? && self.can_reference(stream_id, absolute)
                 {
                     full_index = Some(absolute);
                 }
@@ -403,14 +364,9 @@ impl State {
             let line = if let Some(absolute) = full_index {
                 references.push(absolute);
                 if absolute < base {
-                    FieldLine::Indexed {
-                        static_table: false,
-                        index: base - 1 - absolute,
-                    }
+                    FieldLine::Indexed { static_table: false, index: base - 1 - absolute }
                 } else {
-                    FieldLine::IndexedPostBase {
-                        index: absolute - base,
-                    }
+                    FieldLine::IndexedPostBase { index: absolute - base }
                 }
             } else if let Some(index) = table::find_name(field.name) {
                 FieldLine::LiteralWithNameReference {
@@ -419,10 +375,8 @@ impl State {
                     index: index as u64,
                     value: field.value,
                 }
-            } else if let Some(absolute) = self
-                .table
-                .find_name(field.name)
-                .filter(|&id| allow_dynamic && self.can_reference(stream_id, id))
+            } else if let Some(absolute) =
+                self.table.find_name(field.name).filter(|&id| allow_dynamic && self.can_reference(stream_id, id))
             {
                 references.push(absolute);
                 if absolute < base {
@@ -448,10 +402,8 @@ impl State {
         references.dedup();
         references.shrink_to_fit();
         let required_insert_count = references.last().map_or(0, |id| id + 1);
-        let prefix = FieldSectionPrefix {
-            required_insert_count,
-            base: if required_insert_count == 0 { 0 } else { base },
-        };
+        let prefix =
+            FieldSectionPrefix { required_insert_count, base: if required_insert_count == 0 { 0 } else { base } };
         // Right-align the prefix without moving the encoded field lines.
         let mut space = &mut wire[..prefix_space];
         space.put_field_section_prefix(&prefix, self.table.max_capacity())?;
@@ -459,17 +411,13 @@ impl State {
         wire.copy_within(..prefix_space - unused, unused);
         wire.advance(unused);
         if wire.len() > MAX_BUFFERED_FRAME_PAYLOAD {
-            return Err(H3ErrorCode::ExcessiveLoad
-                .connection("encoded field section exceeds the buffer limit"));
+            return Err(H3ErrorCode::ExcessiveLoad.connection("encoded field section exceeds the buffer limit"));
         }
         if required_insert_count != 0 {
             self.unacked_sections_by_stream
                 .entry(stream_id)
                 .or_default()
-                .push_back(UnackedSection {
-                    required_insert_count,
-                    references,
-                });
+                .push_back(UnackedSection { required_insert_count, references });
         }
         Ok(wire.freeze())
     }

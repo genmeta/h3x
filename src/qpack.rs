@@ -36,10 +36,7 @@ const MAX_BLOCKED_FIELD_SECTION_BYTES: usize = 64 * 1024;
 
 /// Local policy permitted by RFC 9204 section 7.1.3; not an RFC-mandated list.
 pub(crate) fn should_never_index(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"authorization" | b"proxy-authorization" | b"cookie" | b"set-cookie"
-    )
+    matches!(name, b"authorization" | b"proxy-authorization" | b"cookie" | b"set-cookie")
 }
 
 /// Decoder-advertised limits, RFC 9204 section 5. Both default to zero.
@@ -60,13 +57,9 @@ pub(crate) fn limits(settings: &frame::Settings) -> (Settings, u64) {
             max_table_capacity: settings
                 .get(crate::SETTINGS_QPACK_MAX_TABLE_CAPACITY)
                 .unwrap_or(defaults.max_table_capacity),
-            blocked_streams: settings
-                .get(crate::SETTINGS_QPACK_BLOCKED_STREAMS)
-                .unwrap_or(defaults.blocked_streams),
+            blocked_streams: settings.get(crate::SETTINGS_QPACK_BLOCKED_STREAMS).unwrap_or(defaults.blocked_streams),
         },
-        settings
-            .get(crate::SETTINGS_MAX_FIELD_SECTION_SIZE)
-            .unwrap_or(VARINT_MAX),
+        settings.get(crate::SETTINGS_MAX_FIELD_SECTION_SIZE).unwrap_or(VARINT_MAX),
     )
 }
 
@@ -104,9 +97,7 @@ impl ArcQpack {
     }
 
     fn critical_stream_error(&self) -> H3Error {
-        self.error().unwrap_or_else(|| {
-            H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed")
-        })
+        self.error().unwrap_or_else(|| H3ErrorCode::ClosedCriticalStream.connection("critical HTTP/3 stream closed"))
     }
 
     /// Construct compression state. Register instruction callbacks before use.
@@ -176,11 +167,7 @@ impl ArcQpack {
         mut parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> Result<T>,
     ) -> Result<T> {
         let (offset, prefix) = self.with_state(|state| state.decoder.begin_decode(id, &payload))?;
-        let mut decoding = StreamDecoder {
-            qpack: self,
-            stream_id: id,
-            pending: true,
-        };
+        let mut decoding = StreamDecoder { qpack: self, stream_id: id, pending: true };
         let result = poll_fn(|cx| {
             let (result, wake) = self.with_state(|state| {
                 let result = state.decoder.poll_registered_decode(cx, id, prefix, &payload[offset..], &mut parse);
@@ -212,16 +199,18 @@ impl ArcQpack {
         quic_conn: T,
         instructions: encoder::Instructions,
     ) -> Result<()> {
-        let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
-            H3ErrorCode::StreamCreationError.connection("unable to create the required stream")
-        })?;
+        let (_, mut send) = quic_conn
+            .open_uni()
+            .await?
+            .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("unable to create the required stream"))?;
         self.write_encoder(instructions, &mut send).await
     }
 
     pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, quic_conn: T) -> Result<()> {
-        let (_, mut send) = quic_conn.open_uni().await?.ok_or_else(|| {
-            H3ErrorCode::StreamCreationError.connection("unable to create the required stream")
-        })?;
+        let (_, mut send) = quic_conn
+            .open_uni()
+            .await?
+            .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("unable to create the required stream"))?;
         self.write_decoder(&mut send).await
     }
 
@@ -252,9 +241,10 @@ impl ArcQpack {
                 buf.clear();
                 buf.put_encoder_instruction(&instruction)?;
                 if matches!(instruction, EncoderInstruction::SetDynamicTableCapacity(_)) {
-                    writer.write_all(&buf).await.map_err(|error| {
-                        crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream)
-                    })?;
+                    writer
+                        .write_all(&buf)
+                        .await
+                        .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?;
                 } else {
                     self.write_insert(writer, &buf).await?;
                 }
@@ -266,11 +256,7 @@ impl ArcQpack {
     /// Make the final bytes of an insertion and its completion count visible in
     /// the same order to decoder feedback. The lock is released whenever the
     /// transport cannot accept more bytes immediately.
-    async fn write_insert<W: AsyncWrite + Unpin>(
-        &self,
-        writer: &mut W,
-        bytes: &[u8],
-    ) -> Result<()> {
+    async fn write_insert<W: AsyncWrite + Unpin>(&self, writer: &mut W, bytes: &[u8]) -> Result<()> {
         let mut offset = 0;
         poll_fn(|cx| {
             let mut shared = self.lock().unwrap();
@@ -280,10 +266,9 @@ impl ArcQpack {
             };
             match Pin::new(&mut *writer).poll_write(cx, &bytes[offset..]) {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Err(error)) => Poll::Ready(Err(crate::H3Error::from_io(
-                    error,
-                    H3ErrorCode::ClosedCriticalStream,
-                ))),
+                Poll::Ready(Err(error)) => {
+                    Poll::Ready(Err(crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream)))
+                }
                 Poll::Ready(Ok(0)) => Poll::Ready(Err(crate::H3Error::from_io(
                     io::ErrorKind::WriteZero.into(),
                     H3ErrorCode::ClosedCriticalStream,
@@ -324,9 +309,10 @@ impl ArcQpack {
             for instruction in batch {
                 buf.put_decoder_instruction(&instruction)?;
             }
-            writer.write_all(&buf).await.map_err(|error| {
-                crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream)
-            })?;
+            writer
+                .write_all(&buf)
+                .await
+                .map_err(|error| crate::H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?;
             tokio::task::yield_now().await;
         }
     }
@@ -365,9 +351,7 @@ impl Drop for StreamDecoder<'_> {
 }
 
 /// Channel producers run under QPACK state locks and must never block.
-pub(crate) fn instruction_send_error<T>(
-    error: tokio::sync::mpsc::error::TrySendError<T>,
-) -> H3Error {
+pub(crate) fn instruction_send_error<T>(error: tokio::sync::mpsc::error::TrySendError<T>) -> H3Error {
     match error {
         tokio::sync::mpsc::error::TrySendError::Full(_) => {
             H3ErrorCode::ExcessiveLoad.connection("QPACK instruction queue is full")

@@ -17,11 +17,7 @@ use crate::{
 impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     // A closed transport may still have buffered bytes and FIN. Only interrupt
     // a pending stream read, leaving writes to the body window alone.
-    async fn receive<R>(
-        &mut self,
-        qpack: &ArcQpack,
-        read: impl AsyncFnOnce(&mut Self) -> Result<R>,
-    ) -> Result<R> {
+    async fn receive<R>(&mut self, qpack: &ArcQpack, read: impl AsyncFnOnce(&mut Self) -> Result<R>) -> Result<R> {
         let result = {
             let mut read = pin!(read(self));
             poll_fn(|cx| match read.as_mut().poll(cx) {
@@ -46,9 +42,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     ) -> Result<R> {
         self.receive(qpack, async |stream| stream.read_header_frame(qpack, parse).await)
             .await?
-            .ok_or_else(|| {
-                H3ErrorCode::RequestIncomplete.stream("stream ended before final HEADERS")
-            })
+            .ok_or_else(|| H3ErrorCode::RequestIncomplete.stream("stream ended before final HEADERS"))
     }
 
     async fn read_body(
@@ -60,9 +54,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     ) -> Result<()> {
         if allowed {
             loop {
-                let frame = self
-                    .receive(qpack, async |stream| stream.read_next_frame(qpack).await)
-                    .await?;
+                let frame = self.receive(qpack, async |stream| stream.read_next_frame(qpack).await).await?;
                 match frame {
                     Some(NextFrame::Data(len)) => self.read_data(qpack, len, body).await?,
                     Some(NextFrame::Trailer(fields)) => {
@@ -74,33 +66,18 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             }
         }
         // Reject a second HEADERS before it can block on QPACK.
-        let next = self
-            .receive(qpack, async |stream| {
-                stream
-                    .next_known_type()
-                    .await
-                    .map_err(H3Error::from_stream_io)
-            })
-            .await?;
+        let next =
+            self.receive(qpack, async |stream| stream.next_known_type().await.map_err(H3Error::from_stream_io)).await?;
         if let Some(ty) = next {
             if !allowed && matches!(ty, FrameType::Data | FrameType::Headers) {
-                return Err(
-                    H3ErrorCode::MessageError.stream("response cannot have a body or trailers")
-                );
+                return Err(H3ErrorCode::MessageError.stream("response cannot have a body or trailers"));
             }
-            return Err(
-                H3ErrorCode::FrameUnexpected.connection("unexpected frame at end of message")
-            );
+            return Err(H3ErrorCode::FrameUnexpected.connection("unexpected frame at end of message"));
         }
         body.shutdown().await.map_err(H3Error::from_stream_io)
     }
 
-    async fn read_data(
-        &mut self,
-        qpack: &ArcQpack,
-        mut len: usize,
-        body: &ArcWndBuf,
-    ) -> Result<()> {
+    async fn read_data(&mut self, qpack: &ArcQpack, mut len: usize, body: &ArcWndBuf) -> Result<()> {
         let mut chunk = bytes::BytesMut::new();
         while len > 0 {
             if chunk.capacity() == 0 {
@@ -108,20 +85,14 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             }
             let n = self
                 .receive(qpack, async |stream| {
-                    stream
-                        .take(len as u64)
-                        .read_buf(&mut chunk)
-                        .await
-                        .map_err(H3Error::from_stream_io)
+                    stream.take(len as u64).read_buf(&mut chunk).await.map_err(H3Error::from_stream_io)
                 })
                 .await?;
             if n == 0 {
                 return Err(H3ErrorCode::FrameError.connection("truncated DATA payload"));
             }
             len -= n;
-            body.write_bytes(chunk.split().freeze())
-                .await
-                .map_err(H3Error::from_stream_io)?;
+            body.write_bytes(chunk.split().freeze()).await.map_err(H3Error::from_stream_io)?;
         }
         Ok(())
     }
@@ -138,14 +109,11 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
 
 impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T> {
     async fn read_request(mut self, mut request: Request<Read>, qpack: ArcQpack) -> Result<()> {
-        let head = self
-            .read_head(&qpack, Request::parse_head)
-            .await
-            .map_err(|error| {
-                let error = self.fail(&qpack, &request.body, error);
-                request.head.error(error.clone());
-                error
-            })?;
+        let head = self.read_head(&qpack, Request::parse_head).await.map_err(|error| {
+            let error = self.fail(&qpack, &request.body, error);
+            request.head.error(error.clone());
+            error
+        })?;
         request.head.map_inplace(|parts| *parts = head);
         request.head.submit();
         self.read_body(&qpack, &mut request.body, &request.trailers, true)

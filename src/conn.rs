@@ -56,9 +56,7 @@ impl<T: Transport> H3Connection<T> {
         let server_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
         let (encoder_tx, encoder_rx) = tokio::sync::mpsc::channel(MAX_PENDING_INSTRUCTION);
         qpack.with_state(|state| {
-            state.encoder.on_instruction(move |batch| {
-                encoder_tx.try_send(batch).map_err(instruction_send_error)
-            });
+            state.encoder.on_instruction(move |batch| encoder_tx.try_send(batch).map_err(instruction_send_error));
             Ok(())
         })?;
         tokio::spawn({
@@ -98,14 +96,7 @@ impl<T: Transport> H3Connection<T> {
             },
             goaway_cb.clone(),
         );
-        Ok(Self {
-            quic_conn,
-            qpack,
-            control,
-            client_streams,
-            server_streams,
-            goaway_cb,
-        })
+        Ok(Self { quic_conn, qpack, control, client_streams, server_streams, goaway_cb })
     }
 
     /// Borrow the underlying transport.
@@ -125,21 +116,14 @@ impl<T: Transport> H3Connection<T> {
             if let Some(error) = streams.error() {
                 return Err(error);
             }
-            control
-                .goaway(id)
-                .await
-                .map_err(|error| streams.error().unwrap_or(error))
+            control.goaway(id).await.map_err(|error| streams.error().unwrap_or(error))
         }
     }
 
     /// Start closing QUIC for every clone immediately.
     /// The accept loop closes both stream tables with the error reported by QUIC.
     /// Await the future for the terminal QUIC error, or drop it to close in the background.
-    pub fn close(
-        &self,
-        code: VarInt,
-        reason: &str,
-    ) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    pub fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.quic_conn.close(code, reason)
     }
 }

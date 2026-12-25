@@ -42,10 +42,7 @@ impl Control {
                 let mut writer = match quic_conn.open_uni().await {
                     Ok(Some((_, writer))) => writer,
                     Ok(None) => {
-                        drop(quic_conn.close(
-                            H3ErrorCode::StreamCreationError.into(),
-                            "unable to open control stream",
-                        ));
+                        drop(quic_conn.close(H3ErrorCode::StreamCreationError.into(), "unable to open control stream"));
                         return;
                     }
                     Err(_) => return,
@@ -70,10 +67,7 @@ impl Control {
     }
 
     pub(crate) async fn goaway(&self, max_sid: StreamId) -> Result<()> {
-        self.0
-            .send(max_sid)
-            .await
-            .map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
+        self.0.send(max_sid).await.map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
     }
 
     async fn send_control(
@@ -118,15 +112,8 @@ impl Control {
             let critical = critical.clone();
             let goaway_cb = goaway_cb.clone();
             tokio::spawn(async move {
-                if let Err(error) = Self::process_uni(
-                    recv,
-                    quic_conn.role(),
-                    &qpack,
-                    &client_streams,
-                    &critical,
-                    &*goaway_cb,
-                )
-                .await
+                if let Err(error) =
+                    Self::process_uni(recv, quic_conn.role(), &qpack, &client_streams, &critical, &*goaway_cb).await
                     && !error.is_transport()
                 {
                     drop(quic_conn.close(error.code.into(), &error.reason));
@@ -149,26 +136,12 @@ impl Control {
         // Claim each critical stream once, before reading its payload.
         let bit = 1 << (stream_type as u8);
         if stream_type != StreamType::Push && critical.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
-            return Err(H3ErrorCode::StreamCreationError
-                .connection(format!("duplicate peer {stream_type:?} stream")));
+            return Err(H3ErrorCode::StreamCreationError.connection(format!("duplicate peer {stream_type:?} stream")));
         }
         match stream_type {
-            StreamType::Control => {
-                Self::recv_control_stream(
-                    &mut recv,
-                    role,
-                    qpack,
-                    client_streams,
-                    goaway_cb,
-                )
-                .await
-            }
-            StreamType::QpackEncoder => {
-                Self::recv_encoder_stream(&mut recv, qpack).await
-            }
-            StreamType::QpackDecoder => {
-                Self::recv_decoder_stream(&mut recv, qpack).await
-            }
+            StreamType::Control => Self::recv_control_stream(&mut recv, role, qpack, client_streams, goaway_cb).await,
+            StreamType::QpackEncoder => Self::recv_encoder_stream(&mut recv, qpack).await,
+            StreamType::QpackDecoder => Self::recv_decoder_stream(&mut recv, qpack).await,
             StreamType::Push => Err(reject_push_stream(role)),
         }
     }
@@ -184,13 +157,11 @@ impl Control {
             Ok(ControlFrame::Settings(frame)) => qpack.on_settings(&frame.payload)?,
             Err(error) if error.code != H3ErrorCode::FrameUnexpected => return Err(error),
             Err(error) => {
-                return Err(H3ErrorCode::MissingSettings.connection(format!(
-                    "control stream did not start with SETTINGS: {error}"
-                )));
+                return Err(H3ErrorCode::MissingSettings
+                    .connection(format!("control stream did not start with SETTINGS: {error}")));
             }
             _ => {
-                return Err(H3ErrorCode::MissingSettings
-                    .connection("control stream did not start with SETTINGS"));
+                return Err(H3ErrorCode::MissingSettings.connection("control stream did not start with SETTINGS"));
             }
         }
 
@@ -199,13 +170,9 @@ impl Control {
             match be_control(recv).await? {
                 ControlFrame::Goaway(frame) => {
                     let id = StreamId::from(frame.payload.id);
-                    if id.role() != role
-                        || id.dir() != Dir::Bi
-                        || last_goaway_id.is_some_and(|previous| id > previous)
+                    if id.role() != role || id.dir() != Dir::Bi || last_goaway_id.is_some_and(|previous| id > previous)
                     {
-                        return Err(
-                            H3ErrorCode::IdError.connection("invalid stream or push identifier")
-                        );
+                        return Err(H3ErrorCode::IdError.connection("invalid stream or push identifier"));
                     }
                     if last_goaway_id != Some(id) {
                         client_streams.on_goaway(id)?;
@@ -215,34 +182,26 @@ impl Control {
                 }
                 // Server push is not supported.
                 ControlFrame::MaxPushId(_) | ControlFrame::CancelPush(_) => {
-                    return Err(
-                        H3ErrorCode::IdError.connection("invalid stream or push identifier")
-                    );
+                    return Err(H3ErrorCode::IdError.connection("invalid stream or push identifier"));
                 }
                 ControlFrame::Unknown { length, .. } => {
                     let mut payload = (&mut *recv).take(length.inner());
                     tokio::io::copy(&mut payload, &mut tokio::io::sink())
                         .await
-                        .map_err(|error| {
-                            H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream)
-                        })?;
+                        .map_err(|error| H3Error::from_io(error, H3ErrorCode::ClosedCriticalStream))?;
                     if payload.limit() != 0 {
                         return Err(H3ErrorCode::ClosedCriticalStream
                             .connection("control stream ended while skipping an unknown frame"));
                     }
                 }
                 _ => {
-                    return Err(H3ErrorCode::FrameUnexpected
-                        .connection("frame is not allowed in this context"));
+                    return Err(H3ErrorCode::FrameUnexpected.connection("frame is not allowed in this context"));
                 }
             }
         }
     }
 
-    pub(crate) async fn recv_encoder_stream(
-        recv: &mut (impl AsyncRead + Unpin),
-        qpack: &ArcQpack,
-    ) -> Result<()> {
+    pub(crate) async fn recv_encoder_stream(recv: &mut (impl AsyncRead + Unpin), qpack: &ArcQpack) -> Result<()> {
         loop {
             for _ in 0..MAX_PENDING_INSTRUCTION {
                 qpack.recv_encoder_instruction(be_encoder_instruction(recv).await?)?;
@@ -251,10 +210,7 @@ impl Control {
         }
     }
 
-    pub(crate) async fn recv_decoder_stream(
-        recv: &mut (impl AsyncRead + Unpin),
-        qpack: &ArcQpack,
-    ) -> Result<()> {
+    pub(crate) async fn recv_decoder_stream(recv: &mut (impl AsyncRead + Unpin), qpack: &ArcQpack) -> Result<()> {
         loop {
             qpack.recv_decoder_instruction(be_decoder_instruction(recv).await?)?;
         }

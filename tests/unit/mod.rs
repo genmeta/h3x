@@ -12,11 +12,7 @@ mod qpack;
 mod stream;
 
 fn borrow_field(field: &Field) -> Field<&[u8]> {
-    Field {
-        name: &field.name,
-        value: &field.value,
-        never_index: field.never_index,
-    }
+    Field { name: &field.name, value: &field.value, never_index: field.never_index }
 }
 
 fn borrow_fields<'a, const N: usize>(fields: &'a [Field; N]) -> impl Fn() -> [Field<&'a [u8]>; N] {

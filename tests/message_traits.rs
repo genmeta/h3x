@@ -46,13 +46,7 @@ async fn informational_response_and_unknown_frames_before_final_headers() {
     wire.extend(headers(&[(":status", "200"), ("content-length", "3")]));
     wire.extend([0, 3, b'a', b'b', b'c']);
     wire.extend(headers(&[("x-checksum", "ok")]));
-    let received = receive(wire)
-        .await
-        .unwrap()
-        .into_body()
-        .collect()
-        .await
-        .unwrap();
+    let received = receive(wire).await.unwrap().into_body().collect().await.unwrap();
     assert_eq!(received.trailers().unwrap()["x-checksum"], "ok");
     assert_eq!(received.to_bytes(), "abc");
 }
@@ -66,20 +60,11 @@ async fn content_length_does_not_change_body_storage_or_current_validation() {
         let (_request, ws) = support::incoming(&server).await;
         let response = http::Response::builder()
             .header("content-length", length)
-            .body(
-                Full::new(Bytes::from_static(b"abc"))
-                    .map_err(Into::into)
-                    .boxed_unsync(),
-            )
+            .body(Full::new(Bytes::from_static(b"abc")).map_err(Into::into).boxed_unsync())
             .unwrap();
-        ws.write_response(response, http::Method::GET)
-            .await
-            .unwrap();
+        ws.write_response(response, http::Method::GET).await.unwrap();
         let response = rs.read_response(http::Method::GET).await.unwrap();
-        assert_eq!(
-            response.into_body().collect().await.unwrap().to_bytes(),
-            "abc"
-        );
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "abc");
     }
 }
 
@@ -87,17 +72,8 @@ async fn content_length_does_not_change_body_storage_or_current_validation() {
 async fn truncated_streaming_data_error_reaches_body_consumer() {
     let mut wire = headers(&[(":status", "200")]);
     wire.extend([0, 4, b'a']);
-    let error = receive(wire)
-        .await
-        .unwrap()
-        .into_body()
-        .collect()
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<h3x::H3Error>().unwrap().code,
-        H3ErrorCode::FrameError
-    );
+    let error = receive(wire).await.unwrap().into_body().collect().await.unwrap_err();
+    assert_eq!(error.downcast_ref::<h3x::H3Error>().unwrap().code, H3ErrorCode::FrameError);
 }
 
 #[tokio::test]
@@ -107,22 +83,13 @@ async fn malformed_response_pseudo_headers_are_rejected() {
         vec![(":method", "GET"), (":status", "200")],
         vec![("x-tag", "a"), (":status", "200")],
     ] {
-        assert_eq!(
-            receive(headers(&fields)).await.unwrap_err().code,
-            H3ErrorCode::MessageError
-        );
+        assert_eq!(receive(headers(&fields)).await.unwrap_err().code, H3ErrorCode::MessageError);
     }
 }
 
 #[tokio::test]
 async fn repeated_regular_headers_are_preserved() {
-    let response = receive(headers(&[
-        (":status", "200"),
-        ("x-tag", "a"),
-        ("x-tag", "b"),
-    ]))
-    .await
-    .unwrap();
+    let response = receive(headers(&[(":status", "200"), ("x-tag", "a"), ("x-tag", "b")])).await.unwrap();
     assert_eq!(response.headers().get_all("x-tag").iter().count(), 2);
 }
 
@@ -131,17 +98,8 @@ async fn responses_without_content_reject_incoming_trailers() {
     for status in ["204", "304"] {
         let mut wire = headers(&[(":status", status)]);
         wire.extend(headers(&[("x-checksum", "unexpected")]));
-        let error = receive(wire)
-            .await
-            .unwrap()
-            .into_body()
-            .collect()
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<h3x::H3Error>().unwrap().code,
-            H3ErrorCode::MessageError
-        );
+        let error = receive(wire).await.unwrap().into_body().collect().await.unwrap_err();
+        assert_eq!(error.downcast_ref::<h3x::H3Error>().unwrap().code, H3ErrorCode::MessageError);
     }
 }
 
@@ -149,22 +107,14 @@ async fn responses_without_content_reject_incoming_trailers() {
 async fn content_length_returns_body_before_data_arrives() {
     let (client, server) = connection_pair();
     let (mut ws, rs) = support::raw_response(&client, &server).await;
-    ws.write_all(&headers(&[(":status", "200"), ("content-length", "3")]))
+    ws.write_all(&headers(&[(":status", "200"), ("content-length", "3")])).await.unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(1), rs.read_response(http::Method::GET))
         .await
+        .unwrap()
         .unwrap();
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        rs.read_response(http::Method::GET),
-    )
-    .await
-    .unwrap()
-    .unwrap();
     ws.write_all(&[0, 3, b'a', b'b', b'c']).await.unwrap();
     ws.shutdown().await.unwrap();
-    assert_eq!(
-        response.into_body().collect().await.unwrap().to_bytes(),
-        "abc"
-    );
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "abc");
 }
 
 #[tokio::test]
@@ -176,24 +126,13 @@ async fn stopping_a_backpressured_body_unblocks_sender_without_failing_connectio
     wire.resize(wire.len() + 128 * 1024, b'x');
     let mut sending = tokio::spawn(async move { ws.write_all(&wire).await });
     let response = rs.clone().read_response(http::Method::GET).await.unwrap();
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), &mut sending)
-            .await
-            .is_err()
-    );
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut sending).await.is_err());
     rs.stop(H3ErrorCode::NoError.into());
     drop(response);
-    let error = tokio::time::timeout(std::time::Duration::from_secs(1), sending)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), sending).await.unwrap().unwrap().unwrap_err();
     assert_eq!(h3x::H3Error::from(error).code, H3ErrorCode::NoError);
     let (mut ws, rs) = support::raw_response(&client, &server).await;
     ws.write_all(&headers(&[(":status", "204")])).await.unwrap();
     ws.shutdown().await.unwrap();
-    assert_eq!(
-        rs.read_response(http::Method::GET).await.unwrap().status(),
-        204
-    );
+    assert_eq!(rs.read_response(http::Method::GET).await.unwrap().status(), 204);
 }

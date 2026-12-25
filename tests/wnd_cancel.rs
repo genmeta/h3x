@@ -15,11 +15,7 @@ fn error_code_conversion() {
 #[tokio::test]
 async fn cancellation_affects_all_clones_and_preserves_first_error() {
     for mode in 0..4 {
-        for code in [
-            H3ErrorCode::RequestCancelled.into(),
-            VarInt::from_u32(0xdead),
-            VarInt::MAX,
-        ] {
+        for code in [H3ErrorCode::RequestCancelled.into(), VarInt::from_u32(0xdead), VarInt::MAX] {
             let mut window = ArcWndBuf::with_capacity(8);
             let mut reader = window.clone();
             let mut writer = window.clone();
@@ -30,8 +26,7 @@ async fn cancellation_affects_all_clones_and_preserves_first_error() {
                 _ => (&window).cancel(code),
             }
             window.stop(H3ErrorCode::MessageError.into());
-            let expected =
-                H3ErrorCode::try_from(code.inner()).unwrap_or(H3ErrorCode::InternalError);
+            let expected = H3ErrorCode::try_from(code.inner()).unwrap_or(H3ErrorCode::InternalError);
             let error = reader.read(&mut [0; 1]).await.unwrap_err();
             let error = H3Error::from(error);
             assert!(matches!(error, H3Error::Stream(_)));

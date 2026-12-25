@@ -19,19 +19,15 @@ struct Entry<T: Transport> {
 
 impl<T: Transport> Default for Entry<T> {
     fn default() -> Self {
-        Self {
-            next_id: 0,
-            connections: HashMap::new(),
-        }
+        Self { next_id: 0, connections: HashMap::new() }
     }
 }
 
 impl<T: Transport + Clone> Entry<T> {
     fn next(&mut self) -> Result<(u32, FutConn<T>)> {
         let id = self.next_id;
-        self.next_id = id.checked_add(1).ok_or_else(|| {
-            H3ErrorCode::ExcessiveLoad.connection("connection pool IDs exhausted")
-        })?;
+        self.next_id =
+            id.checked_add(1).ok_or_else(|| H3ErrorCode::ExcessiveLoad.connection("connection pool IDs exhausted"))?;
         let value = FutureValue::default();
         self.connections.insert(id, value.clone());
         Ok((id, value))
@@ -80,10 +76,7 @@ impl<T: Transport + Clone> ArcConnections<T> {
 
     fn remove(&self, servname: &str, id: u32) -> bool {
         // Keep the per-service counter so a late callback cannot remove a replacement.
-        let value = self
-            .lock()
-            .get_mut(servname)
-            .and_then(|entry| entry.remove(id));
+        let value = self.lock().get_mut(servname).and_then(|entry| entry.remove(id));
         if let Some(value) = value {
             value.cancel();
             return true;
@@ -104,10 +97,7 @@ impl<T: Transport + Clone> Pool<T> {
     where
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
-        Self {
-            factory: Arc::new(move |name| Box::pin(factory(name))),
-            connections: ArcConnections(Arc::default()),
-        }
+        Self { factory: Arc::new(move |name| Box::pin(factory(name))), connections: ArcConnections(Arc::default()) }
     }
 
     fn reusable(
@@ -133,18 +123,12 @@ impl<T: Transport + Clone> Pool<T> {
     /// Set up HTTP/3 on an accepted QUIC connection and return its pool ID.
     /// GOAWAY and connection errors remove it automatically.
     pub fn add(&self, servname: &str, quic_conn: T) -> Result<u32> {
-        let (id, value) = self
-            .connections
-            .lock()
-            .entry(servname.to_owned())
-            .or_default()
-            .next()?;
+        let (id, value) = self.connections.lock().entry(servname.to_owned()).or_default().next()?;
 
         let connections = Arc::downgrade(&self.connections.0);
-        let connection =
-            Self::reusable(connections, servname.into(), id, quic_conn).inspect_err(|_| {
-                self.remove(servname, id);
-            })?;
+        let connection = Self::reusable(connections, servname.into(), id, quic_conn).inspect_err(|_| {
+            self.remove(servname, id);
+        })?;
         if !value.set(connection) {
             return Err(H3ErrorCode::RequestCancelled.connection("connection removed from pool"));
         }
@@ -191,10 +175,6 @@ impl<T: Transport + Clone> Pool<T> {
             _ => H3ErrorCode::RequestCancelled.connection("connection removed from pool"),
         };
         entry.connections.retain(|_, v| !v.ptr_eq(&value));
-        entry
-            .connections
-            .values()
-            .find_map(|value| value.try_get()?.ok())
-            .ok_or(error)
+        entry.connections.values().find_map(|value| value.try_get()?.ok()).ok_or(error)
     }
 }

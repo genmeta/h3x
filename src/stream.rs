@@ -77,12 +77,7 @@ impl<T: Transport, Role> ArcH3Streams<T, Role> {
 
 impl<T: Transport, Role> H3Streams<T, Role> {
     // Called with the same lock that protects the GOAWAY boundary.
-    fn register(
-        &mut self,
-        id: StreamId,
-        reader: T::StreamReader,
-        writer: T::StreamWriter,
-    ) -> BiStream<T> {
+    fn register(&mut self, id: StreamId, reader: T::StreamReader, writer: T::StreamWriter) -> BiStream<T> {
         let read = ArcH3ReadStream::new(reader);
         let write = ArcH3WriteStream::new(writer);
         self.reads.insert(id, read.clone());
@@ -105,13 +100,12 @@ impl<T: Transport> ArcH3Streams<T, Client> {
             streams.quic_conn.clone()
         };
 
-        let (id, (mut reader, mut writer)) = transport.open_bi().await?.ok_or_else(|| {
-            H3ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted")
-        })?;
+        let (id, (mut reader, mut writer)) = transport
+            .open_bi()
+            .await?
+            .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted"))?;
         if id.role() != transport.role() || id.dir() != Dir::Bi {
-            return Err(
-                H3ErrorCode::InternalError.connection("expected a local bidirectional stream")
-            );
+            return Err(H3ErrorCode::InternalError.connection("expected a local bidirectional stream"));
         }
         let boundary = {
             let mut state = self.0.lock().unwrap();
@@ -170,9 +164,7 @@ impl<T: Transport> ArcH3Streams<T, Server> {
             };
             let (id, (mut reader, mut writer)) = transport.accept_bi().await?;
             if id.role() != !transport.role() || id.dir() != Dir::Bi {
-                return Err(
-                    H3ErrorCode::InternalError.connection("expected a peer bidirectional stream")
-                );
+                return Err(H3ErrorCode::InternalError.connection("expected a peer bidirectional stream"));
             }
 
             // Admitting the last possible ID would leave no representable GOAWAY.

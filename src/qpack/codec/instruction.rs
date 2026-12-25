@@ -12,15 +12,8 @@ use crate::{H3ErrorCode, Result, frame::MAX_BUFFERED_FRAME_PAYLOAD};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EncoderInstruction {
     SetDynamicTableCapacity(u64),
-    InsertWithNameReference {
-        static_table: bool,
-        index: u64,
-        value: Bytes,
-    },
-    InsertWithLiteralName {
-        name: Bytes,
-        value: Bytes,
-    },
+    InsertWithNameReference { static_table: bool, index: u64, value: Bytes },
+    InsertWithLiteralName { name: Bytes, value: Bytes },
     Duplicate(u64),
 }
 
@@ -39,42 +32,28 @@ pub(crate) trait WriteInstruction {
 
 impl<B: BufMut> WriteInstruction for B {
     fn put_encoder_instruction(&mut self, instruction: &EncoderInstruction) -> Result<()> {
-        let result =
-            match instruction {
-                EncoderInstruction::SetDynamicTableCapacity(capacity) => {
-                    self.put_prefixed_integer(*capacity, 5, 0x20)
+        let result = match instruction {
+            EncoderInstruction::SetDynamicTableCapacity(capacity) => self.put_prefixed_integer(*capacity, 5, 0x20),
+            EncoderInstruction::Duplicate(index) => self.put_prefixed_integer(*index, 5, 0),
+            EncoderInstruction::InsertWithNameReference { static_table, index, value } => {
+                if *static_table && super::super::table::get(*index).is_none() {
+                    return Err(H3ErrorCode::QpackEncoderStreamError.connection("invalid QPACK encoder instruction"));
                 }
-                EncoderInstruction::Duplicate(index) => self.put_prefixed_integer(*index, 5, 0),
-                EncoderInstruction::InsertWithNameReference {
-                    static_table,
-                    index,
-                    value,
-                } => {
-                    if *static_table && super::super::table::get(*index).is_none() {
-                        return Err(H3ErrorCode::QpackEncoderStreamError
-                            .connection("invalid QPACK encoder instruction"));
-                    }
-                    if value.len() > MAX_BUFFERED_FRAME_PAYLOAD {
-                        return Err(H3ErrorCode::ExcessiveLoad
-                            .connection("configured resource limit exceeded"));
-                    }
-                    self.put_prefixed_integer(*index, 6, 0x80 | (u8::from(*static_table) << 6))
-                        .and_then(|()| self.put_string_literal(value, 8, 0))
+                if value.len() > MAX_BUFFERED_FRAME_PAYLOAD {
+                    return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded"));
                 }
-                EncoderInstruction::InsertWithLiteralName { name, value } => {
-                    if name.len() > MAX_BUFFERED_FRAME_PAYLOAD
-                        || value.len() > MAX_BUFFERED_FRAME_PAYLOAD
-                    {
-                        return Err(H3ErrorCode::ExcessiveLoad
-                            .connection("configured resource limit exceeded"));
-                    }
-                    self.put_string_literal(name, 6, 0x40)
-                        .and_then(|()| self.put_string_literal(value, 8, 0))
+                self.put_prefixed_integer(*index, 6, 0x80 | (u8::from(*static_table) << 6))
+                    .and_then(|()| self.put_string_literal(value, 8, 0))
+            }
+            EncoderInstruction::InsertWithLiteralName { name, value } => {
+                if name.len() > MAX_BUFFERED_FRAME_PAYLOAD || value.len() > MAX_BUFFERED_FRAME_PAYLOAD {
+                    return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded"));
                 }
-            };
+                self.put_string_literal(name, 6, 0x40).and_then(|()| self.put_string_literal(value, 8, 0))
+            }
+        };
         result.map_err(|error| {
-            H3ErrorCode::QpackEncoderStreamError
-                .connection(format!("invalid QPACK encoder instruction: {error}"))
+            H3ErrorCode::QpackEncoderStreamError.connection(format!("invalid QPACK encoder instruction: {error}"))
         })?;
         Ok(())
     }
@@ -84,16 +63,13 @@ impl<B: BufMut> WriteInstruction for B {
             DecoderInstruction::SectionAcknowledgment(id) => (id, 7, 0x80),
             DecoderInstruction::StreamCancellation(id) => (id, 6, 0x40),
             DecoderInstruction::InsertCountIncrement(0) => {
-                return Err(H3ErrorCode::QpackDecoderStreamError
-                    .connection("invalid QPACK decoder instruction"));
+                return Err(H3ErrorCode::QpackDecoderStreamError.connection("invalid QPACK decoder instruction"));
             }
             DecoderInstruction::InsertCountIncrement(count) => (count, 6, 0),
         };
-        self.put_prefixed_integer(value, bits, high)
-            .map_err(|error| {
-                H3ErrorCode::QpackDecoderStreamError
-                    .connection(format!("invalid QPACK decoder instruction: {error}"))
-            })?;
+        self.put_prefixed_integer(value, bits, high).map_err(|error| {
+            H3ErrorCode::QpackDecoderStreamError.connection(format!("invalid QPACK decoder instruction: {error}"))
+        })?;
         Ok(())
     }
 }
@@ -104,28 +80,19 @@ pub(crate) async fn be_encoder_instruction<R: AsyncRead + Unpin + ?Sized>(
 ) -> Result<EncoderInstruction> {
     let first = be_byte(reader).await?;
     if first & 0x80 != 0 {
-        let index =
-            be_prefixed_integer_with_first(reader, first, 6, H3ErrorCode::QpackEncoderStreamError)
-                .await?;
+        let index = be_prefixed_integer_with_first(reader, first, 6, H3ErrorCode::QpackEncoderStreamError).await?;
         let static_table = first & 0x40 != 0;
         if static_table && super::super::table::get(index).is_none() {
-            return Err(H3ErrorCode::QpackEncoderStreamError
-                .connection("invalid QPACK encoder instruction"));
+            return Err(H3ErrorCode::QpackEncoderStreamError.connection("invalid QPACK encoder instruction"));
         }
         let value = be_string_literal(reader, 8).await?;
-        Ok(EncoderInstruction::InsertWithNameReference {
-            static_table,
-            index,
-            value,
-        })
+        Ok(EncoderInstruction::InsertWithNameReference { static_table, index, value })
     } else if first & 0x40 != 0 {
         let name = be_string_literal_with_first(reader, first, 6).await?;
         let value = be_string_literal(reader, 8).await?;
         Ok(EncoderInstruction::InsertWithLiteralName { name, value })
     } else {
-        let value =
-            be_prefixed_integer_with_first(reader, first, 5, H3ErrorCode::QpackEncoderStreamError)
-                .await?;
+        let value = be_prefixed_integer_with_first(reader, first, 5, H3ErrorCode::QpackEncoderStreamError).await?;
         Ok(if first & 0x20 != 0 {
             EncoderInstruction::SetDynamicTableCapacity(value)
         } else {
@@ -140,9 +107,7 @@ pub(crate) async fn be_decoder_instruction<R: AsyncRead + Unpin + ?Sized>(
 ) -> Result<DecoderInstruction> {
     let first = be_byte(reader).await?;
     let bits = if first & 0x80 != 0 { 7 } else { 6 };
-    let value =
-        be_prefixed_integer_with_first(reader, first, bits, H3ErrorCode::QpackDecoderStreamError)
-            .await?;
+    let value = be_prefixed_integer_with_first(reader, first, bits, H3ErrorCode::QpackDecoderStreamError).await?;
     if first & 0x80 != 0 {
         Ok(DecoderInstruction::SectionAcknowledgment(value))
     } else if first & 0x40 != 0 {

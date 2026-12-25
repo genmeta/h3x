@@ -16,12 +16,7 @@ pub(crate) async fn be_headers_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> io::Result<Frame<Headers>> {
     let payload = read_payload(reader, length.inner()).await?;
-    Ok(Frame {
-        length,
-        payload: Headers {
-            field_section: payload,
-        },
-    })
+    Ok(Frame { length, payload: Headers { field_section: payload } })
 }
 
 impl GetFrameType for Headers {

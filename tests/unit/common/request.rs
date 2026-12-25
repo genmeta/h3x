@@ -14,11 +14,7 @@ use crate::{
 };
 
 fn field((name, value): (&'static str, &'static str)) -> Field {
-    Field {
-        name: Bytes::from_static(name.as_bytes()),
-        value: Bytes::from_static(value.as_bytes()),
-        never_index: false,
-    }
+    Field { name: Bytes::from_static(name.as_bytes()), value: Bytes::from_static(value.as_bytes()), never_index: false }
 }
 
 fn stream_id() -> StreamId {
@@ -36,34 +32,11 @@ fn parse(values: &[(&'static str, &'static str)]) -> Result<Request<Read>> {
 #[test]
 fn rejects_malformed_request_pseudo_headers() {
     for values in [
-        &[
-            (":method", "GET"),
-            (":scheme", "https"),
-            (":authority", "example.com"),
-            (":path", "/"),
-            (":status", "200"),
-        ][..],
-        &[
-            (":method", "GET"),
-            (":method", "POST"),
-            (":scheme", "https"),
-            (":authority", "example.com"),
-            (":path", "/"),
-        ],
-        &[
-            (":method", "GET"),
-            (":scheme", "https"),
-            (":authority", "example.com"),
-            ("x-tag", "a"),
-            (":path", "/"),
-        ],
-        &[
-            (":method", "GET"),
-            (":scheme", "https"),
-            (":authority", "example.com"),
-            (":path", "/"),
-            ("X-Tag", "a"),
-        ],
+        &[(":method", "GET"), (":scheme", "https"), (":authority", "example.com"), (":path", "/"), (":status", "200")]
+            [..],
+        &[(":method", "GET"), (":method", "POST"), (":scheme", "https"), (":authority", "example.com"), (":path", "/")],
+        &[(":method", "GET"), (":scheme", "https"), (":authority", "example.com"), ("x-tag", "a"), (":path", "/")],
+        &[(":method", "GET"), (":scheme", "https"), (":authority", "example.com"), (":path", "/"), ("X-Tag", "a")],
     ] {
         assert!(matches!(
             parse(values),
@@ -92,19 +65,8 @@ fn accepts_flexible_connect_pseudo_headers() {
     .unwrap();
     assert_eq!(extended.protocol().unwrap().as_deref(), Some("websocket"));
 
-    parse(&[
-        (":method", "CONNECT"),
-        (":scheme", "https"),
-        (":authority", "example.com"),
-        (":path", "/"),
-    ])
-    .unwrap();
-    parse(&[
-        (":method", "CONNECT"),
-        (":authority", "example.com"),
-        (":protocol", "websocket"),
-    ])
-    .unwrap();
+    parse(&[(":method", "CONNECT"), (":scheme", "https"), (":authority", "example.com"), (":path", "/")]).unwrap();
+    parse(&[(":method", "CONNECT"), (":authority", "example.com"), (":protocol", "websocket")]).unwrap();
 }
 
 #[test]
@@ -119,28 +81,13 @@ fn websocket_uri_schemes_are_normalized() {
         Request::from_http(stream_id(), request)
     }
 
-    assert_eq!(
-        request("ws://example.com/chat", "websocket").scheme().unwrap(),
-        "http"
-    );
-    assert_eq!(
-        request("wss://example.com/chat", "websocket").scheme().unwrap(),
-        "https"
-    );
-    assert_eq!(
-        request("http://example.com/chat", "websocket").scheme().unwrap(),
-        "http"
-    );
-    assert_eq!(
-        request("https://example.com/chat", "websocket").scheme().unwrap(),
-        "https"
-    );
+    assert_eq!(request("ws://example.com/chat", "websocket").scheme().unwrap(), "http");
+    assert_eq!(request("wss://example.com/chat", "websocket").scheme().unwrap(), "https");
+    assert_eq!(request("http://example.com/chat", "websocket").scheme().unwrap(), "http");
+    assert_eq!(request("https://example.com/chat", "websocket").scheme().unwrap(), "https");
 
     // Other Extended CONNECT protocols keep their original scheme.
-    assert_eq!(
-        request("wss://example.com/chat", "connect-udp").scheme().unwrap(),
-        "wss"
-    );
+    assert_eq!(request("wss://example.com/chat", "connect-udp").scheme().unwrap(), "wss");
 
     // Metadata setters apply the same normalization as initial construction.
     let request = request("https://example.com/chat", "websocket");
@@ -158,11 +105,8 @@ fn websocket_uri_schemes_are_normalized() {
     request.set_method(Method::CONNECT);
     assert_eq!(request.scheme().unwrap(), "https");
 
-    let request = http::Request::builder()
-        .method(Method::CONNECT)
-        .uri("wss://example.com/chat")
-        .body(ArcWndBuf::new(1))
-        .unwrap();
+    let request =
+        http::Request::builder().method(Method::CONNECT).uri("wss://example.com/chat").body(ArcWndBuf::new(1)).unwrap();
     let request = Request::from_http(stream_id(), request);
     request.set_protocol("websocket");
     assert_eq!(request.protocol().unwrap().as_deref(), Some("websocket"));
@@ -214,7 +158,8 @@ fn request_clone_encodes_changes_made_after_cloning() {
         (":protocol", "websocket"),
         ("accept", "text/plain"),
         ("accept", "application/json"),
-    ].map(field);
+    ]
+    .map(field);
     let (head, _) = writer.into_parts().unwrap();
     assert!(crate::core::request::fields(&head).eq(expected.iter().map(borrow_field)));
     request.set_method(Method::GET);
@@ -233,11 +178,7 @@ fn response_clone_observes_status_and_sensitive_headers() {
         .set_header(header::SET_COOKIE, cookie)
         .append_header(header::SET_COOKIE, HeaderValue::from_static("b=2"));
 
-    let mut expected = [
-        (":status", "201"),
-        ("set-cookie", "a=1"),
-        ("set-cookie", "b=2"),
-    ].map(field);
+    let mut expected = [(":status", "201"), ("set-cookie", "a=1"), ("set-cookie", "b=2")].map(field);
     expected[1].never_index = true;
     assert_eq!(writer.status().unwrap(), StatusCode::CREATED);
     assert!(writer.headers().unwrap()[header::SET_COOKIE].is_sensitive());

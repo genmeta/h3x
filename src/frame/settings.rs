@@ -4,9 +4,7 @@ use bytes::BufMut;
 use qbase::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::{
-    EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType,
-};
+use super::{EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType};
 use crate::H3ErrorCode;
 
 pub(crate) const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u32 = 0x01;
@@ -22,19 +20,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(
-        max_field_section_size: VarInt,
-        max_table_capacity: VarInt,
-        blocked_streams: VarInt,
-    ) -> Self {
+    pub fn new(max_field_section_size: VarInt, max_table_capacity: VarInt, blocked_streams: VarInt) -> Self {
         Self {
             values: HashMap::from([
                 (SETTINGS_ENABLE_CONNECT_PROTOCOL.into(), 1u32.into()),
                 (SETTINGS_QPACK_MAX_TABLE_CAPACITY.into(), max_table_capacity),
-                (
-                    SETTINGS_MAX_FIELD_SECTION_SIZE.into(),
-                    max_field_section_size,
-                ),
+                (SETTINGS_MAX_FIELD_SECTION_SIZE.into(), max_field_section_size),
                 (SETTINGS_QPACK_BLOCKED_STREAMS.into(), blocked_streams),
             ]),
         }
@@ -66,22 +57,16 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
     length: VarInt,
 ) -> std::io::Result<Frame<Settings>> {
     if length.inner() > MAX_BUFFERED_FRAME_PAYLOAD as u64 {
-        return Err(H3ErrorCode::ExcessiveLoad
-            .connection("configured resource limit exceeded")
-            .into());
+        return Err(H3ErrorCode::ExcessiveLoad.connection("configured resource limit exceeded").into());
     }
     let mut payload = reader.take(length.inner());
     let mut values = HashMap::new();
     while payload.limit() != 0 {
         let id = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
-            std::io::Error::other(
-                H3ErrorCode::FrameError.connection("SETTINGS payload is missing an identifier"),
-            )
+            std::io::Error::other(H3ErrorCode::FrameError.connection("SETTINGS payload is missing an identifier"))
         })?;
         let value = VarInt::read_from(&mut payload).await?.ok_or_else(|| {
-            std::io::Error::other(
-                H3ErrorCode::FrameError.connection("SETTINGS identifier has no value"),
-            )
+            std::io::Error::other(H3ErrorCode::FrameError.connection("SETTINGS identifier has no value"))
         })?;
         if matches!(id.inner(), 0x02..=0x05) || (id.inner() == 0x08 && value.inner() > 1) {
             return Err(H3ErrorCode::SettingsError
@@ -93,16 +78,11 @@ pub(crate) async fn be_setting_frame<T: AsyncRead + Unpin + ?Sized>(
                 entry.insert(value);
             }
             Entry::Occupied(_) => {
-                return Err(H3ErrorCode::SettingsError
-                    .connection("duplicate SETTINGS identifier")
-                    .into());
+                return Err(H3ErrorCode::SettingsError.connection("duplicate SETTINGS identifier").into());
             }
         }
     }
-    Ok(Frame {
-        length,
-        payload: Settings { values },
-    })
+    Ok(Frame { length, payload: Settings { values } })
 }
 
 impl GetFrameType for Settings {
@@ -113,10 +93,7 @@ impl GetFrameType for Settings {
 
 impl EncodeSize for Settings {
     fn encoding_size(&self) -> usize {
-        self.values
-            .iter()
-            .map(|(id, value)| id.encoding_size() + value.encoding_size())
-            .sum()
+        self.values.iter().map(|(id, value)| id.encoding_size() + value.encoding_size()).sum()
     }
 }
 
