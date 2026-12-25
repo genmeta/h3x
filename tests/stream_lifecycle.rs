@@ -112,7 +112,7 @@ async fn peer_goaway_interrupts_a_full_upload_window() {
 }
 
 #[tokio::test]
-async fn cancelling_one_direction_interrupts_the_other_before_headers() {
+async fn cancellation_before_headers_reaches_the_other_direction_on_io() {
     tokio::time::timeout(Duration::from_secs(2), async {
         for stop_read in [false, true] {
             let (client, server) = support::connection_pair();
@@ -122,6 +122,13 @@ async fn cancelling_one_direction_interrupts_the_other_before_headers() {
             let code = H3ErrorCode::RequestCancelled;
             if stop_read {
                 resp.stop(code.into());
+                assert_eq!(resp.head_ready().await.unwrap_err().code, code);
+                // The reader observes the cancelled window on its next DATA write.
+                tokio::task::yield_now().await;
+                peer_write
+                    .write_all(&[1, 3, 0, 0, 0xd9, 0, 1, 42]) // :status 200, DATA
+                    .await
+                    .unwrap();
                 assert_eq!(
                     H3Error::from_stream_io(peer_read.read_u8().await.unwrap_err()).code,
                     code
@@ -282,6 +289,14 @@ async fn dropping_the_last_unsubmitted_writer_cancels_the_pair() {
     .unwrap();
 }
 
+async fn expect_no_error_stop(mut write: support::Stream) {
+    // A write larger than the transport window waits for the STOP.
+    let mut data = vec![0, 0x80, 0x02, 0, 0]; // DATA, 128 KiB
+    data.resize(5 + 128 * 1024, 0);
+    let error = write.write_all(&data).await.unwrap_err();
+    assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::NoError);
+}
+
 #[tokio::test]
 async fn dropping_the_last_reader_stops_only_the_read_direction() {
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -296,10 +311,8 @@ async fn dropping_the_last_reader_stops_only_the_read_direction() {
         assert_eq!(head.await.unwrap_err().code, H3ErrorCode::NoError);
         request.shutdown().await.unwrap();
         assert_eq!(read.read_u8().await.unwrap(), 1); // HEADERS
-        assert_eq!(
-            H3Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
-            H3ErrorCode::NoError
-        );
+        write.write_all(&[1, 3, 0, 0, 0xd9]).await.unwrap(); // :status 200
+        expect_no_error_stop(write).await;
     })
     .await
     .unwrap();
@@ -363,11 +376,7 @@ async fn native_body_borrows_the_reader_and_http_body_keeps_it_alive() {
                 assert_eq!(body.read_chunk(1).await.unwrap().as_ref(), &[42]);
                 drop(response);
             }
-            // A write larger than the transport window waits for the STOP.
-            let mut data = vec![0, 0x80, 0x02, 0, 0]; // DATA, 128 KiB
-            data.resize(5 + 128 * 1024, 0);
-            let error = write.write_all(&data).await.unwrap_err();
-            assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::NoError);
+            expect_no_error_stop(write).await;
         }
     })
     .await

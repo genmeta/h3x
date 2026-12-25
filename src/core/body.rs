@@ -21,7 +21,7 @@ pub(crate) struct WndBuf {
     pub(crate) len: usize,
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
-    fin: bool,
+    finished: bool,
 }
 
 #[derive(Debug)]
@@ -41,7 +41,7 @@ impl WndBuf {
             len: 0,
             read_waker: None,
             write_waker: None,
-            fin: false,
+            finished: false,
         }
     }
 
@@ -81,7 +81,7 @@ impl AsyncRead for WndBuf {
             return Poll::Ready(Ok(()));
         }
         if self.len == 0 {
-            if self.fin {
+            if self.finished {
                 return Poll::Ready(Ok(()));
             }
             self.read_waker = Some(cx.waker().clone());
@@ -119,7 +119,7 @@ impl AsyncWrite for WndBuf {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        if self.fin {
+        if self.finished {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         let len = buf.len().min(self.capacity.saturating_sub(self.len));
@@ -144,7 +144,7 @@ impl AsyncWrite for WndBuf {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.fin = true;
+        self.finished = true;
         if let Some(waker) = self.read_waker.take() {
             waker.wake();
         }
@@ -155,13 +155,9 @@ impl AsyncWrite for WndBuf {
     }
 }
 
-type ErrorCb = Arc<Mutex<Option<Box<dyn FnOnce(H3Error) + Send>>>>;
 /// Shared window; the first error terminates both reading and writing.
 #[derive(Clone)]
-pub struct ArcWndBuf {
-    pub(crate) window: Arc<Mutex<crate::Result<WndBuf>>>,
-    error_cb: ErrorCb,
-}
+pub struct ArcWndBuf(pub(crate) Arc<Mutex<crate::Result<WndBuf>>>);
 
 impl std::fmt::Debug for ArcWndBuf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -170,11 +166,8 @@ impl std::fmt::Debug for ArcWndBuf {
 }
 
 impl ArcWndBuf {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            window: Arc::new(Mutex::new(Ok(WndBuf::with_capacity(capacity)))),
-            error_cb: Arc::new(Mutex::new(None)),
-        }
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(Arc::new(Mutex::new(Ok(WndBuf::with_capacity(capacity)))))
     }
 
     /// Read up to `limit` bytes by transferring a shared chunk, without copying
@@ -186,7 +179,7 @@ impl ArcWndBuf {
         self.poll_io(|mut window| {
             let mut chunk = match window.chunks.pop_front() {
                 Some(chunk) => chunk,
-                None if window.fin => return Poll::Ready(Ok(Bytes::new())),
+                None if window.finished => return Poll::Ready(Ok(Bytes::new())),
                 None => {
                     window.read_waker = Some(cx.waker().clone());
                     return Poll::Pending;
@@ -227,7 +220,7 @@ impl ArcWndBuf {
             if bytes.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            if window.fin {
+            if window.finished {
                 return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
             }
             let count = bytes.len().min(window.capacity.saturating_sub(window.len));
@@ -255,31 +248,17 @@ impl ArcWndBuf {
     }
 
     pub(crate) fn error(&self, error: H3Error) {
-        let mut state = self.window.lock().unwrap();
-        if let Ok(window) = &mut *state {
-            if let Some(waker) = window.read_waker.take() {
-                waker.wake();
-            }
-            if let Some(waker) = window.write_waker.take() {
-                waker.wake();
-            }
-            *state = Err(error.clone());
-            let callback = self.error_cb.lock().unwrap().take();
-            drop(state);
-            if let Some(callback) = callback {
-                callback(error);
-            }
+        let mut state = self.0.lock().unwrap();
+        let Ok(window) = &mut *state else { return };
+        let read = window.read_waker.take();
+        let write = window.write_waker.take();
+        *state = Err(error);
+        drop(state);
+        if let Some(waker) = read {
+            waker.wake();
         }
-    }
-
-    pub(crate) fn on_error(&self, callback: impl FnOnce(H3Error) + Send + 'static) {
-        let state = self.window.lock().unwrap();
-        if let Err(error) = &*state {
-            let error = error.clone();
-            drop(state);
-            callback(error);
-        } else {
-            *self.error_cb.lock().unwrap() = Some(Box::new(callback));
+        if let Some(waker) = write {
+            waker.wake();
         }
     }
 
@@ -295,7 +274,7 @@ impl ArcWndBuf {
         &self,
         poll: impl FnOnce(Pin<&mut WndBuf>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        match &mut *self.window.lock().unwrap() {
+        match &mut *self.0.lock().unwrap() {
             Ok(window) => poll(Pin::new(window)),
             Err(error) => Poll::Ready(Err(error.clone().into())),
         }

@@ -24,7 +24,7 @@ impl Wake for Wakes {
 #[tokio::test]
 async fn owned_chunks_preserve_allocation_across_partial_reads() {
     let data = Bytes::from(vec![42; 32]);
-    let mut window = ArcWndBuf::new(32);
+    let mut window = ArcWndBuf::with_capacity(32);
     window.write_bytes(data.clone()).await.unwrap();
     window.shutdown().await.unwrap();
     let first = window.read_chunk(7).await.unwrap();
@@ -38,7 +38,7 @@ async fn owned_chunks_preserve_allocation_across_partial_reads() {
 
 #[tokio::test]
 async fn borrowed_and_owned_io_preserve_order() {
-    let mut window = ArcWndBuf::new(32);
+    let mut window = ArcWndBuf::with_capacity(32);
     window.write_all(b"a").await.unwrap();
     window.write_all(b"b").await.unwrap();
     assert_eq!(window.read_chunk(32).await.unwrap(), b"a"[..]);
@@ -61,7 +61,7 @@ async fn borrowed_and_owned_io_preserve_order() {
 
 #[test]
 fn bounded_partial_writes_preserve_remaining_bytes_and_wake_producer() {
-    let window = ArcWndBuf::new(3);
+    let window = ArcWndBuf::with_capacity(3);
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -84,7 +84,7 @@ fn bounded_partial_writes_preserve_remaining_bytes_and_wake_producer() {
 
 #[tokio::test]
 async fn chunk_readers_wake_on_data_and_eof_and_zero_length_reads_do_not_consume() {
-    let mut window = ArcWndBuf::new(4);
+    let mut window = ArcWndBuf::with_capacity(4);
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -110,7 +110,7 @@ async fn chunk_readers_wake_on_data_and_eof_and_zero_length_reads_do_not_consume
 #[tokio::test]
 async fn cancellation_wakes_blocked_chunk_io_and_preserves_first_error() {
     for full in [false, true] {
-        let mut window = ArcWndBuf::new(1);
+        let mut window = ArcWndBuf::with_capacity(1);
         let wakes = Arc::new(Wakes::default());
         let waker = Waker::from(wakes.clone());
         let mut cx = Context::from_waker(&waker);
@@ -146,7 +146,7 @@ async fn cancellation_wakes_blocked_chunk_io_and_preserves_first_error() {
 
 #[tokio::test]
 async fn dropping_partial_write_leaves_only_accepted_prefix() {
-    let mut window = ArcWndBuf::new(2);
+    let mut window = ArcWndBuf::with_capacity(2);
     {
         let mut writing = pin!(window.write_bytes(Bytes::from_static(b"abcd")));
         assert!(

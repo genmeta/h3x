@@ -1,9 +1,5 @@
 use std::{
     pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
     task::{Context, Poll, Waker},
 };
 
@@ -11,36 +7,6 @@ use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{ArcWndBuf, H3Error, H3ErrorCode};
-
-#[test]
-fn error_callback_observes_the_first_error_once() {
-    let window = ArcWndBuf::new(1);
-    let calls = Arc::new(AtomicUsize::new(0));
-    window.on_error({
-        let calls = calls.clone();
-        move |error| {
-            assert_eq!(error.code, H3ErrorCode::RequestCancelled);
-            calls.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-    window.cancel(H3ErrorCode::RequestCancelled.into());
-    window.cancel(H3ErrorCode::InternalError.into());
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn callback_registered_after_failure_runs_immediately() {
-    let window = ArcWndBuf::new(1);
-    window.cancel(H3ErrorCode::RequestCancelled.into());
-    let calls = Arc::new(AtomicUsize::new(0));
-    window.on_error({
-        let calls = calls.clone();
-        move |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
 
 #[tokio::test]
 async fn dropping_window_clones_does_not_change_io_or_terminal_state() {
@@ -182,7 +148,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
             closed = true;
         }
 
-        let state = window.window.lock().unwrap();
+        let state = window.0.lock().unwrap();
         let buffered = state.as_ref().unwrap();
         assert_eq!(buffered.len, written - read);
         assert!(buffered.len <= capacity);

@@ -106,14 +106,14 @@ where
             .try_into()
             .map_err(|_| H3ErrorCode::MessageError.stream("invalid request URI"))?;
         let (id, (writer, reader)) = self.client_streams.open_bi().await?;
-        let mut message = http::Request::new(ArcWndBuf::new(SEND_WINDOW_BYTES));
+        let mut message = http::Request::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES));
         *message.method_mut() = method.clone();
         *message.uri_mut() = uri;
         let request = Request::from_http(id, message);
         let response = Response::from_parts(
             id,
             http::Response::new(()).into_parts().0,
-            ArcWndBuf::new(MAX_DATA_CHUNK),
+            ArcWndBuf::with_capacity(MAX_DATA_CHUNK),
         );
         let reading = reader
             .clone()
@@ -149,10 +149,10 @@ where
             let request = Request::from_parts(
                 id,
                 http::Request::new(()).into_parts().0,
-                ArcWndBuf::new(MAX_DATA_CHUNK),
+                ArcWndBuf::with_capacity(MAX_DATA_CHUNK),
             );
             let response =
-                Response::from_http(id, http::Response::new(ArcWndBuf::new(SEND_WINDOW_BYTES)));
+                Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES)));
             let reading = reader
                 .clone()
                 .read_request(request.clone(), self.qpack.clone());
@@ -210,22 +210,13 @@ where
     ) {
         let (read_error, from_read) = oneshot::channel::<H3Error>();
         let (write_error, from_write) = oneshot::channel::<H3Error>();
-        let (stop, stopped) = oneshot::channel();
-        read_body.on_error(move |error| {
-            let _ = stop.send(error);
-        });
-        let (cancel, cancelled) = oneshot::channel();
-        write_body.on_error(move |error| {
-            let _ = cancel.send(error);
-        });
 
         let reads = streams.clone();
         let conn = self.clone();
         tokio::spawn(async move {
-            let (error, forwarded) = tokio::select! {
+            let error = tokio::select! {
                 biased;
-                Ok(error) = from_write => (error, true),
-                Ok(error) = stopped => (error, false),
+                Ok(error) = from_write => error,
                 result = reading => {
                     let registered = reads.remove_read(id).is_some();
                     if let Err(error) = result {
@@ -240,8 +231,8 @@ where
                 }
             };
             // Cancelling a stream-local decode can itself fail the connection.
-            let already_reported = forwarded && error.is_connection();
-            let error = if reads.remove_read(id).is_some() && !error.is_connection() {
+            let already_reported = error.is_connection();
+            let error = if reads.remove_read(id).is_some() && !already_reported {
                 conn.qpack.on_stream_error(id.into(), error)
             } else {
                 error
@@ -249,7 +240,7 @@ where
             reader.stop(error.code.into());
             read_head.error(error.clone());
             read_body.error(error.clone());
-            if !already_reported {
+            if !already_reported && error.is_connection() {
                 conn.report(error, read_error);
             }
         });
@@ -257,10 +248,9 @@ where
         let writes = streams.clone();
         let conn = self.clone();
         tokio::spawn(async move {
-            let (error, forwarded) = tokio::select! {
+            let error = tokio::select! {
                 biased;
-                Ok(error) = from_read => (error, true),
-                Ok(error) = cancelled => (error, false),
+                Ok(error) = from_read => error,
                 result = writing => {
                     writes.remove_write(id);
                     if let Err(error) = result {
@@ -273,10 +263,7 @@ where
                 writer.cancel(error.code.into());
             }
             write_head.error(error.clone());
-            write_body.error(error.clone());
-            if !forwarded {
-                conn.report(error, write_error);
-            }
+            write_body.error(error);
         });
     }
 

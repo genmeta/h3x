@@ -100,7 +100,9 @@ header waiter can be pending per message.
   The other direction can continue.
 - Use `shutdown().await?` to finish writing while other handles exist or to
   send an empty message. Use `CancelStream::cancel` or `StopSending::stop` to
-  abort immediately with a specific code.
+  abort with a specific code. Local body I/O sees the error immediately.
+  A background task waiting on QUIC observes cancellation the next time it
+  accesses the body window.
 
 ```rust,no_run
 # async fn serve(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
