@@ -1,8 +1,8 @@
-use http::{Method, StatusCode};
+use http::Method;
 use qtransport::{CancelStream, GetStreamId};
 use tokio::io::AsyncWriteExt;
 
-use super::{super::ArcH3WriteStream, WriteRequest, WriteResponse};
+use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
 use crate::{
     ArcHead, ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
     core::{
@@ -15,14 +15,25 @@ use crate::{
 };
 
 impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
-    async fn write_body(&mut self, qpack: &ArcQpack, body: &ArcWndBuf, trailers: &Trailers) -> Result<()> {
+    async fn write_body(
+        &mut self,
+        qpack: &ArcQpack,
+        body: &mut ArcWndBuf,
+        trailers: &Trailers,
+        mut length: BodyLength,
+    ) -> Result<()> {
+        if matches!(length, BodyLength::NoBody) {
+            return body.shutdown().await.map_err(H3Error::from_stream_io);
+        }
         loop {
             let chunk = body.read_chunk(MAX_DATA_CHUNK).await.map_err(H3Error::from_stream_io)?;
             if chunk.is_empty() {
                 break;
             }
+            length.consume(chunk.len())?;
             self.write_data_frame(&chunk).await?;
         }
+        length.finish()?;
         self.write_trailer_frame(qpack, trailers).await
     }
 
@@ -36,17 +47,18 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
         async {
             request.head_ready().await?;
-            let (method, headers) = request.head.map(|head| -> Result<_> {
+            let (length, headers) = request.head.map(|head| -> Result<_> {
                 Safe::Request.validate(&head.headers)?;
+                let mut length = BodyLength::request(head)?;
+                if head.method == Method::GET {
+                    length.finish()?;
+                    length = BodyLength::NoBody;
+                }
                 let headers = self.encode_headers(&qpack, || request::fields(head))?;
-                Ok((head.method.clone(), headers))
+                Ok((length, headers))
             })??;
             self.write_header_frame(headers).await?;
-            if method == Method::GET {
-                request.body.shutdown().await.map_err(H3Error::from_stream_io)?;
-            } else {
-                self.write_body(&qpack, &request.body, &request.trailers).await?;
-            }
+            self.write_body(&qpack, &mut request.body, &request.trailers, length).await?;
             self.shutdown().await.map_err(H3Error::from_stream_io)
         }
         .await
@@ -65,20 +77,18 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             response.head_ready().await?;
             let method = request.map(|parts| parts.method.clone())?;
             drop(request);
-            let (status, headers) = response.head.map(|head| -> Result<_> {
+            let (length, headers) = response.head.map(|head| -> Result<_> {
                 Safe::Response.validate(&head.headers)?;
+                let mut length = BodyLength::response(&method, head)?;
+                if method == Method::OPTIONS {
+                    length.finish()?;
+                    length = BodyLength::NoBody;
+                }
                 let headers = self.encode_headers(&qpack, || response::fields(head))?;
-                Ok((head.status, headers))
+                Ok((length, headers))
             })??;
             self.write_header_frame(headers).await?;
-            if matches!(method, Method::HEAD | Method::OPTIONS)
-                || status.is_informational()
-                || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-            {
-                response.body.shutdown().await.map_err(H3Error::from_stream_io)?;
-            } else {
-                self.write_body(&qpack, &response.body, &response.trailers).await?;
-            }
+            self.write_body(&qpack, &mut response.body, &response.trailers, length).await?;
             self.shutdown().await.map_err(H3Error::from_stream_io)
         }
         .await

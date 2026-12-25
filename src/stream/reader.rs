@@ -11,16 +11,10 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::rejected;
 use crate::{
-    ArcQpack, Goaway, H3Error, H3ErrorCode, Trailers, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Transport,
     frame::{self, FrameType, H3Frame},
     qpack::Field,
 };
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NextFrame {
-    Data(usize),
-    Trailer(http::HeaderMap),
-}
 
 pub(crate) struct ArcH3ReadStream<T: Transport>(Arc<Mutex<Result<T::StreamReader, Goaway>>>);
 
@@ -57,7 +51,8 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         Ok(None)
     }
 
-    async fn read_frame(&mut self) -> io::Result<Option<H3Frame>> {
+    /// DATA payloads remain on the stream. HEADERS can be checked before waiting on QPACK.
+    pub(crate) async fn read_frame(&mut self) -> io::Result<Option<H3Frame>> {
         let Some(ty) = self.next_known_type().await? else {
             return Ok(None);
         };
@@ -65,7 +60,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         frame::be_frame_payload(self, ty, length).await.map(Some)
     }
 
-    async fn decode<R>(
+    pub(super) async fn decode<R>(
         &self,
         qpack: &ArcQpack,
         headers: frame::Headers,
@@ -94,19 +89,6 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         match self.read_frame().await.map_err(H3Error::from_stream_io)? {
             Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload, parse).await.map(Some),
             Some(_) => Err(H3ErrorCode::FrameUnexpected.connection("expected HEADERS before message body")),
-            None => Ok(None),
-        }
-    }
-
-    /// Consume the declared DATA length before reading the next frame.
-    pub(crate) async fn read_next_frame(&mut self, qpack: &ArcQpack) -> crate::Result<Option<NextFrame>> {
-        match self.read_frame().await.map_err(H3Error::from_stream_io)? {
-            Some(H3Frame::Headers(frame)) => {
-                let fields = self.decode(qpack, frame.payload, Trailers::parse_fields).await?;
-                Ok(Some(NextFrame::Trailer(fields)))
-            }
-            Some(H3Frame::Data(frame)) => Ok(Some(NextFrame::Data(frame.payload.0))),
-            Some(_) => Err(H3ErrorCode::FrameUnexpected.connection("frame is not allowed on a request stream")),
             None => Ok(None),
         }
     }
