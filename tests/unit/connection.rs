@@ -840,7 +840,7 @@ async fn dropping_blocked_decode_reports_feedback_exhaustion() {
     conn.qpack.cancel_decode(ids).unwrap();
     let mut decode = Box::pin(
         conn.qpack
-            .decode(0, bytes::Bytes::from_static(&[2, 0, 0x80])),
+            .decode(0, bytes::Bytes::from_static(&[2, 0, 0x80]), |_| Ok(())),
     );
     assert!(futures::poll!(&mut decode).is_pending());
     drop(decode);

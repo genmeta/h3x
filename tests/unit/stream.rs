@@ -448,7 +448,10 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     send.write_data_frame(&data).await.unwrap();
     write_headers(&mut send, &qa, &tail).await;
     send.shutdown().await.unwrap();
-    assert_eq!(recv.read_header_frame(&qb).await.unwrap(), Some(head.into()));
+    assert_eq!(
+        recv.read_header_frame(&qb, |fields| Ok(fields.eq(head.iter().cloned()))).await.unwrap(),
+        Some(true)
+    );
     assert_eq!(
         recv.read_next_frame(&qb).await.unwrap(),
         Some(NextFrame::Data(data.len()))
@@ -456,16 +459,20 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     let mut payload = vec![0; data.len()];
     recv.read_exact(&mut payload).await.unwrap();
     assert_eq!(payload, data);
-    assert_eq!(
-        recv.read_next_frame(&qb).await.unwrap(),
-        Some(NextFrame::Trailer(tail.into()))
-    );
+    let Some(NextFrame::Trailer(trailers)) = recv.read_next_frame(&qb).await.unwrap() else {
+        panic!("expected trailers");
+    };
+    assert_eq!(trailers.len(), 1);
+    assert_eq!(trailers["x-trailer"], "ok");
     assert_eq!(recv.read_next_frame(&qb).await.unwrap(), None);
     let status = [field(b":status", b"200")];
     write_headers(&mut reply, &qb, &status).await;
     reply.write_trailer_frame(&qb, &crate::Trailers::default()).await.unwrap();
     reply.shutdown().await.unwrap();
-    assert_eq!(response.read_header_frame(&qa).await.unwrap(), Some(status.into()));
+    assert_eq!(
+        response.read_header_frame(&qa, |fields| Ok(fields.eq(status.iter().cloned()))).await.unwrap(),
+        Some(true)
+    );
     assert_eq!(response.read_next_frame(&qa).await.unwrap(), None);
     drop((send, response, reply, recv));
     assert!(feedback(&qa).is_empty() && feedback(&qb).is_empty());
@@ -482,7 +489,7 @@ async fn blocked_decode_releases_its_budget_on_drop_or_goaway() {
         read.0.bytes.lock().unwrap().extend([1, 3, 2, 0, 0x80]);
         let (id, (w, mut r)) = client.open_bi().await.unwrap();
         {
-            let mut decoding = pin!(r.read_header_frame(&qpack));
+            let mut decoding = pin!(r.read_header_frame(&qpack, |_| Ok(())));
             assert!(futures::poll!(&mut decoding).is_pending());
             if !cancel_future_first {
                 client.on_goaway(sid(0)).unwrap();
@@ -500,7 +507,7 @@ async fn blocked_decode_releases_its_budget_on_drop_or_goaway() {
             feedback(&qpack),
             [DecoderInstruction::StreamCancellation(8)]
         );
-        let next = qpack.decode(4, Bytes::from_static(&[2, 0, 0x80]));
+        let next = qpack.decode(4, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(()));
         assert!(
             next.now_or_never().is_none(),
             "blocked-stream slot must have been returned"

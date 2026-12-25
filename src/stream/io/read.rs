@@ -39,8 +39,12 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         })
     }
 
-    async fn read_head(&mut self, qpack: &ArcQpack) -> Result<Vec<Field>> {
-        self.receive(qpack, async |stream| stream.read_header_frame(qpack).await)
+    async fn read_head<R>(
+        &mut self,
+        qpack: &ArcQpack,
+        parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> Result<R>,
+    ) -> Result<R> {
+        self.receive(qpack, async |stream| stream.read_header_frame(qpack, parse).await)
             .await?
             .ok_or_else(|| {
                 H3ErrorCode::RequestIncomplete.stream("stream ended before final HEADERS")
@@ -62,7 +66,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
                 match frame {
                     Some(NextFrame::Data(len)) => self.read_data(qpack, len, body).await?,
                     Some(NextFrame::Trailer(fields)) => {
-                        trailers.extend_fields(&fields)?;
+                        *trailers.lock() = fields;
                         break;
                     }
                     None => return body.shutdown().await.map_err(H3Error::from_stream_io),
@@ -135,9 +139,8 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
 impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T> {
     async fn read_request(mut self, mut request: Request<Read>, qpack: ArcQpack) -> Result<()> {
         let head = self
-            .read_head(&qpack)
+            .read_head(&qpack, Request::parse_head)
             .await
-            .and_then(|fields| Request::parse_head(&fields))
             .map_err(|error| {
                 let error = self.fail(&qpack, &request.body, error);
                 request.head.error(error.clone());
@@ -160,7 +163,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
     ) -> Result<()> {
         let (head, allowed) = async {
             loop {
-                let head = Response::parse_head(&self.read_head(&qpack).await?)?;
+                let head = self.read_head(&qpack, Response::parse_head).await?;
                 if !head.status.is_informational() {
                     let allowed = request.map(|parts| response_body_allowed(&parts.method, head.status))?;
                     break Ok((head, allowed));

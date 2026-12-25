@@ -77,20 +77,22 @@ impl Decoder {
         Ok((offset, prefix))
     }
 
-    pub(crate) fn poll_registered_decode(
+    pub(crate) fn poll_registered_decode<T>(
         &mut self,
+        cx: &mut Context<'_>,
         id: u64,
         prefix: FieldSectionPrefix,
         payload: &[u8],
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<Vec<Field>>> {
+        parse: impl FnOnce(&mut dyn Iterator<Item = Field>) -> T,
+    ) -> Poll<Result<T>> {
         if !self.decoding_stream.contains(&id) {
             return Poll::Ready(Err(
                 H3ErrorCode::RequestCancelled.stream("request cancelled")
             ));
         }
-        let result = self.poll_decode(id, prefix, payload, cx);
+        let result = self.poll_decode(cx, id, prefix, payload, parse);
         if result.is_ready() {
+            self.finish(id);
             self.decoding_stream.remove(&id);
         }
         result
@@ -122,21 +124,24 @@ impl Decoder {
         Ok((bytes, prefix))
     }
 
-    fn poll_decode(
+    fn poll_decode<T>(
         &mut self,
+        cx: &mut Context<'_>,
         id: u64,
         prefix: FieldSectionPrefix,
         bytes: &[u8],
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<Vec<Field>>> {
+        parse: impl FnOnce(&mut dyn Iterator<Item = Field>) -> T,
+    ) -> Poll<Result<T>> {
         if prefix.required_insert_count <= self.table.insert_count() {
-            let fields = self.decode_fields(prefix, bytes)?;
-            if self.acknowledge(id, prefix.required_insert_count)? {
-                self.finish(id);
-                return Poll::Ready(Ok(fields));
+            // Validate even when feedback is full, but only invoke the parser on the final poll.
+            let ready = self.can_acknowledge(prefix.required_insert_count);
+            let parsed = self.decode_fields(prefix, bytes, |fields| ready.then(|| parse(fields)))?;
+            if let Some(parsed) = parsed {
+                if prefix.required_insert_count != 0 {
+                    self.send_feedback(vec![DecoderInstruction::SectionAcknowledgment(id)])?;
+                }
+                return Poll::Ready(Ok(parsed));
             }
-            // The field section is valid, but its mandatory ACK needs space.
-            // Retain the caller's encoded bytes and waker; never await under the lock.
         }
 
         // A pending future may be polled again; only refresh its waker.
@@ -235,16 +240,9 @@ impl Decoder {
             .collect()
     }
 
-    fn acknowledge(&mut self, stream_id: u64, required_insert_count: u64) -> Result<bool> {
-        if required_insert_count == 0 {
-            return Ok(true);
-        }
+    fn can_acknowledge(&self, required_insert_count: u64) -> bool {
         let progress = usize::from(self.table.insert_count() != self.reported_insert_count);
-        if self.feedback.len() + progress + 1 > MAX_PENDING_ACKS {
-            return Ok(false);
-        }
-        self.send_feedback(vec![DecoderInstruction::SectionAcknowledgment(stream_id)])?;
-        Ok(true)
+        required_insert_count == 0 || self.feedback.len() + progress < MAX_PENDING_ACKS
     }
 
     fn send_feedback(&mut self, instructions: Batch) -> Result<()> {
@@ -305,13 +303,18 @@ impl Decoder {
         (instructions, wakes)
     }
 
-    /// Shared by immediate and resumed decoding: reject evicted/out-of-range references,
-    /// check the highest referenced absolute index against RIC, and retain N flags.
-    fn decode_fields(&self, prefix: FieldSectionPrefix, mut input: &[u8]) -> Result<Vec<Field>> {
-        let mut fields = Vec::new();
+    fn decode_fields<T>(
+        &self,
+        prefix: FieldSectionPrefix,
+        mut input: &[u8],
+        parse: impl FnOnce(&mut dyn Iterator<Item = Field>) -> T,
+    ) -> Result<T> {
         let mut required_insert_count = 0;
         let mut decoded_size = 0usize;
-        while !input.is_empty() {
+        let mut next = || -> Result<Option<Field>> {
+            if input.is_empty() {
+                return Ok(None);
+            }
             let (rest, line) = be_field_line(input).map_err(H3Error::connection)?;
             if let Some(absolute) = line.dynamic_index(prefix).map_err(H3Error::connection)? {
                 required_insert_count = required_insert_count.max(absolute + 1);
@@ -330,13 +333,28 @@ impl Decoder {
                     H3ErrorCode::ExcessiveLoad
                         .stream("decoded field section exceeds the advertised size limit")
                 })?;
-            fields.push(field);
             input = rest;
+            Ok(Some(field))
+        };
+
+        let mut error = None;
+        let mut fields = std::iter::from_fn(|| match next() {
+            Ok(field) => field,
+            Err(cause) => {
+                error = Some(cause);
+                None
+            }
+        }).fuse();
+        let parsed = parse(&mut fields);
+        // HTTP may reject a field early. QPACK must still validate the rest before any ACK.
+        fields.for_each(drop);
+        if let Some(error) = error {
+            return Err(error);
         }
         if required_insert_count != prefix.required_insert_count {
             return Err(H3ErrorCode::QpackDecompressionFailed
                 .connection("Required Insert Count does not match the largest dynamic reference"));
         }
-        Ok(fields)
+        Ok(parsed)
     }
 }

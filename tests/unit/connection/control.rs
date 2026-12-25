@@ -65,7 +65,7 @@ async fn peer_settings_limit_subsequent_encoding_only() {
         qpack.encode(4, borrow_fields(&fields)).unwrap_err().code,
         H3ErrorCode::ExcessiveLoad
     );
-    assert_eq!(qpack.decode(0, encoded).await.unwrap(), fields);
+    assert!(qpack.decode(0, encoded, |decoded| Ok(decoded.eq(fields.iter().cloned()))).await.unwrap());
 }
 
 #[tokio::test]

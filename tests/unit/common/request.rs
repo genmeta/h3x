@@ -13,15 +13,12 @@ use crate::{
     unit::borrow_field,
 };
 
-fn fields(values: &[(&'static str, &'static str)]) -> Vec<Field> {
-    values
-        .iter()
-        .map(|(name, value)| Field {
-            name: Bytes::from_static(name.as_bytes()),
-            value: Bytes::from_static(value.as_bytes()),
-            never_index: false,
-        })
-        .collect()
+fn field((name, value): (&'static str, &'static str)) -> Field {
+    Field {
+        name: Bytes::from_static(name.as_bytes()),
+        value: Bytes::from_static(value.as_bytes()),
+        never_index: false,
+    }
 }
 
 fn stream_id() -> StreamId {
@@ -31,7 +28,7 @@ fn stream_id() -> StreamId {
 fn parse(values: &[(&'static str, &'static str)]) -> Result<Request<Read>> {
     Ok(Request::from_parts(
         stream_id(),
-        Request::parse_head(&fields(values))?,
+        Request::parse_head(&mut values.iter().copied().map(field))?,
         ArcWndBuf::new(1),
     ))
 }
@@ -185,7 +182,7 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
     let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
     let mut response = Response::<Read>::from_parts(
         id,
-        Response::parse_head(&fields(&[(":status", "200")])).unwrap(),
+        Response::parse_head(&mut std::iter::once(field((":status", "200")))).unwrap(),
         ArcWndBuf::new(1),
     );
     request.cancel(H3ErrorCode::RequestCancelled.into());
@@ -209,7 +206,7 @@ fn request_clone_encodes_changes_made_after_cloning() {
     assert_eq!(writer.uri().unwrap(), "https://example.com/chat?room=1");
     assert_eq!(writer.path().unwrap(), "/chat?room=1");
     assert_eq!(writer.headers().unwrap().get_all(header::ACCEPT).iter().count(), 2);
-    let expected = fields(&[
+    let expected = [
         (":method", "CONNECT"),
         (":scheme", "https"),
         (":authority", "example.com"),
@@ -217,7 +214,7 @@ fn request_clone_encodes_changes_made_after_cloning() {
         (":protocol", "websocket"),
         ("accept", "text/plain"),
         ("accept", "application/json"),
-    ]);
+    ].map(field);
     let (head, _) = writer.into_parts().unwrap();
     assert!(crate::core::request::fields(&head).eq(expected.iter().map(borrow_field)));
     request.set_method(Method::GET);
@@ -236,11 +233,11 @@ fn response_clone_observes_status_and_sensitive_headers() {
         .set_header(header::SET_COOKIE, cookie)
         .append_header(header::SET_COOKIE, HeaderValue::from_static("b=2"));
 
-    let mut expected = fields(&[
+    let mut expected = [
         (":status", "201"),
         ("set-cookie", "a=1"),
         ("set-cookie", "b=2"),
-    ]);
+    ].map(field);
     expected[1].never_index = true;
     assert_eq!(writer.status().unwrap(), StatusCode::CREATED);
     assert!(writer.headers().unwrap()[header::SET_COOKIE].is_sensitive());

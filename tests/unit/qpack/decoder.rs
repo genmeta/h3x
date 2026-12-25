@@ -53,11 +53,11 @@ fn blocked_decode_resumes_after_insert_and_emits_ordered_feedback() {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     assert!(matches!(
-        decoder.poll_registered_decode(0, prefix, &wire[offset..], &mut cx),
+        decoder.poll_registered_decode(&mut cx, 0, prefix, &wire[offset..], |_| ()),
         Poll::Pending
     ));
     assert!(matches!(
-        decoder.poll_registered_decode(0, prefix, &wire[offset..], &mut cx),
+        decoder.poll_registered_decode(&mut cx, 0, prefix, &wire[offset..], |_| ()),
         Poll::Pending
     ));
 
@@ -68,13 +68,13 @@ fn blocked_decode_resumes_after_insert_and_emits_ordered_feedback() {
         })
         .unwrap();
     assert_eq!(wakes.len(), 1);
-    let Poll::Ready(Ok(fields)) =
-        decoder.poll_registered_decode(0, prefix, &wire[offset..], &mut cx)
+    let Poll::Ready(Ok(Some(field))) =
+        decoder.poll_registered_decode(&mut cx, 0, prefix, &wire[offset..], |fields| fields.next())
     else {
         panic!("inserted section should decode")
     };
-    assert_eq!(fields[0].name, "x-dynamic");
-    assert_eq!(fields[0].value, "value");
+    assert_eq!(field.name, "x-dynamic");
+    assert_eq!(field.value, "value");
 
     assert_eq!(
         decoder.take_feedback().0,
@@ -94,7 +94,7 @@ fn unblocked_unpolled_decode_does_not_consume_blocked_stream_slot() {
     let mut cx = Context::from_waker(waker);
     assert!(
         decoder
-            .poll_registered_decode(0, first_prefix, &first[first_offset..], &mut cx)
+            .poll_registered_decode(&mut cx, 0, first_prefix, &first[first_offset..], |_| ())
             .is_pending()
     );
 
@@ -111,7 +111,7 @@ fn unblocked_unpolled_decode_does_not_consume_blocked_stream_slot() {
     let (second_offset, second_prefix) = decoder.begin_decode(4, &second).unwrap();
     assert!(
         decoder
-            .poll_registered_decode(4, second_prefix, &second[second_offset..], &mut cx)
+            .poll_registered_decode(&mut cx, 4, second_prefix, &second[second_offset..], |_| ())
             .is_pending()
     );
 }
@@ -127,7 +127,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     assert!(decoder.begin_decode(4, &wire).is_err());
     assert!(
         decoder
-            .poll_registered_decode(4, prefix, &wire[offset..], &mut cx)
+            .poll_registered_decode(&mut cx, 4, prefix, &wire[offset..], |_| ())
             .is_pending()
     );
     assert_eq!(decoder.cancel_registered(4).unwrap().len(), 1);
@@ -138,7 +138,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     ));
     assert!(
         decoder
-            .poll_registered_decode(4, prefix, &wire[offset..], &mut cx)
+            .poll_registered_decode(&mut cx, 4, prefix, &wire[offset..], |_| ())
             .is_ready()
     );
     assert_eq!(
@@ -149,7 +149,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     let mut no_stream_slots = make_decoder(0, 1024, 1024);
     let (offset, prefix) = no_stream_slots.begin_decode(8, &wire).unwrap();
     let Poll::Ready(Err(error)) =
-        no_stream_slots.poll_registered_decode(8, prefix, &wire[offset..], &mut cx)
+        no_stream_slots.poll_registered_decode(&mut cx, 8, prefix, &wire[offset..], |_| ())
     else {
         panic!("blocked-stream limit must reject")
     };
@@ -158,7 +158,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
     let mut no_bytes = make_decoder(1, 0, 1024);
     let (offset, prefix) = no_bytes.begin_decode(12, &wire).unwrap();
     let Poll::Ready(Err(error)) =
-        no_bytes.poll_registered_decode(12, prefix, &wire[offset..], &mut cx)
+        no_bytes.poll_registered_decode(&mut cx, 12, prefix, &wire[offset..], |_| ())
     else {
         panic!("blocked-byte limit must reject")
     };
@@ -169,7 +169,7 @@ fn cancellation_and_blocking_budgets_clean_up_waiters() {
         let (offset, prefix) = waiting.begin_decode(id, &wire).unwrap();
         assert!(
             waiting
-                .poll_registered_decode(id, prefix, &wire[offset..], &mut cx)
+                .poll_registered_decode(&mut cx, id, prefix, &wire[offset..], |_| ())
                 .is_pending()
         );
     }
@@ -240,7 +240,7 @@ fn malformed_sections_and_settings_are_rejected() {
     let (offset, prefix) = decoder.begin_decode(4, &wire).unwrap();
     let mut cx = Context::from_waker(Waker::noop());
     let Poll::Ready(Err(error)) =
-        decoder.poll_registered_decode(4, prefix, &wire[offset..], &mut cx)
+        decoder.poll_registered_decode(&mut cx, 4, prefix, &wire[offset..], |_| ())
     else {
         panic!("RIC mismatch must reject")
     };
@@ -265,7 +265,7 @@ fn malformed_sections_and_settings_are_rejected() {
         .unwrap();
     let (offset, prefix) = decoder.begin_decode(8, &oversized).unwrap();
     let Poll::Ready(Err(error)) =
-        decoder.poll_registered_decode(8, prefix, &oversized[offset..], &mut cx)
+        decoder.poll_registered_decode(&mut cx, 8, prefix, &oversized[offset..], |_| ())
     else {
         panic!("decoded size limit must reject")
     };

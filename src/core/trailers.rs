@@ -28,8 +28,8 @@ impl Trailers {
         self.lock().append(name, value);
     }
 
-    pub(crate) fn extend_fields(&self, fields: &[Field]) -> Result<()> {
-        let mut trailers = self.lock();
+    pub(crate) fn parse_fields(fields: &mut dyn Iterator<Item = Field>) -> Result<HeaderMap> {
+        let mut trailers = HeaderMap::new();
         for field in fields {
             if field.name.starts_with(b":") {
                 return Err(
@@ -41,12 +41,12 @@ impl Trailers {
             }
             let name = HeaderName::from_lowercase(&field.name)
                 .map_err(|_| H3ErrorCode::MessageError.stream("invalid trailer name"))?;
-            let mut value = HeaderValue::from_bytes(&field.value)
+            let mut value = HeaderValue::from_maybe_shared(field.value)
                 .map_err(|_| H3ErrorCode::MessageError.stream("invalid trailer value"))?;
             value.set_sensitive(field.never_index);
             trailers.append(name, value);
         }
-        Ok(())
+        Ok(trailers)
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HeaderMap> {

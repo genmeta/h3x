@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::rejected;
 use crate::{
-    ArcQpack, Goaway, H3Error, H3ErrorCode, Transport,
+    ArcQpack, Goaway, H3Error, H3ErrorCode, Trailers, Transport,
     frame::{self, FrameType, H3Frame},
     qpack::Field,
 };
@@ -19,7 +19,7 @@ use crate::{
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NextFrame {
     Data(usize),
-    Trailer(Vec<Field>),
+    Trailer(http::HeaderMap),
 }
 
 pub(crate) struct ArcH3ReadStream<T: Transport>(Arc<Mutex<Result<T::StreamReader, Goaway>>>);
@@ -65,7 +65,12 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         frame::be_frame_payload(self, ty, length).await.map(Some)
     }
 
-    async fn decode(&self, qpack: &ArcQpack, headers: frame::Headers) -> crate::Result<Vec<Field>> {
+    async fn decode<R>(
+        &self,
+        qpack: &ArcQpack,
+        headers: frame::Headers,
+        parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> crate::Result<R>,
+    ) -> crate::Result<R> {
         let id = {
             let guard = self.0.lock().unwrap();
             let reader = guard
@@ -73,7 +78,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
                 .map_err(|goaway| rejected(goaway.id.into()))?;
             reader.stream_id()
         };
-        let mut decoding = pin!(qpack.decode(id.into(), headers.field_section));
+        let mut decoding = pin!(qpack.decode(id.into(), headers.field_section, parse));
         // Serialize registration with GOAWAY, but release the half lock on every Pending.
         poll_fn(|cx| {
             let guard = self.0.lock().unwrap();
@@ -85,12 +90,13 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         .await
     }
 
-    pub(crate) async fn read_header_frame(
+    pub(crate) async fn read_header_frame<R>(
         &mut self,
         qpack: &ArcQpack,
-    ) -> crate::Result<Option<Vec<Field>>> {
+        parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> crate::Result<R>,
+    ) -> crate::Result<Option<R>> {
         match self.read_frame().await.map_err(H3Error::from_stream_io)? {
-            Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload).await.map(Some),
+            Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload, parse).await.map(Some),
             Some(_) => {
                 Err(H3ErrorCode::FrameUnexpected.connection("expected HEADERS before message body"))
             }
@@ -105,7 +111,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
     ) -> crate::Result<Option<NextFrame>> {
         match self.read_frame().await.map_err(H3Error::from_stream_io)? {
             Some(H3Frame::Headers(frame)) => {
-                let fields = self.decode(qpack, frame.payload).await?;
+                let fields = self.decode(qpack, frame.payload, Trailers::parse_fields).await?;
                 Ok(Some(NextFrame::Trailer(fields)))
             }
             Some(H3Frame::Data(frame)) => Ok(Some(NextFrame::Data(frame.payload.0))),
