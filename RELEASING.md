@@ -6,18 +6,19 @@
 
 ## Dependency order
 
-This release targets dquic 0.11.0 and uses the following published dependencies.
+This release targets dquic 0.12.0 and uses the following published dependencies.
 
 | Dependency | Required version |
 | --- | --- |
-| `qbase` | 0.10.0 |
-| `qtransport` | 0.5.0 |
+| `qbase` | 0.11.0 |
+| `qtransport` | 0.6.0 |
 
-Only the standalone ESP-IDF example depends directly on dquic and qtls 0.3.1.
+Only the standalone ESP-IDF example depends directly on dquic and qtls 0.4.0.
 Confirm that dquic and h3x resolve to a single version of each crate above.
 
-h3x re-exports `Transport` and `Role` from qtransport 0.5. Upgrade h3x and
-dquic together and keep passing the native `ArcConnection` to `H3Connection::new`.
+h3x re-exports `Transport` and `Role` from qtransport 0.6. Upgrade h3x and
+dquic together and pass the native `ArcConnection` and HTTPS authority to
+`H3Connection::new`. See the [migration notes](CHANGELOG.md#breaking-changes).
 Applications staying on dquic 0.10 can keep `h3x = "0.9"`.
 
 Manifest versions use Cargo's compatible-version requirements, without `=`.
@@ -36,9 +37,11 @@ Run the CI checks and publication dry run against the registry dependencies.
 ```sh
 cargo generate-lockfile
 cargo tree --locked --edges normal
+cargo tree --manifest-path examples/espidf/Cargo.toml --features wifi --locked --edges normal
 cargo build --locked
 cargo +1.89.0 build --workspace --release --locked
 cargo test --workspace --all-features --all-targets --locked
+cargo test --doc --locked
 cargo test --manifest-path examples/espidf/Cargo.toml --features wifi --tests --locked
 cargo run --manifest-path examples/espidf/Cargo.toml --features echo --example esp-loopback --locked
 cargo +nightly fmt --all -- --check
