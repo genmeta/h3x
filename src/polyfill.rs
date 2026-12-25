@@ -1,13 +1,21 @@
 //! Standard HTTP message and streaming body adapters for Axum, Wasmtime and ESP.
 //!
-//! Keep a clone of the native message if you might abandon the operation.
-//! You must call `stop` on it before discarding an unread body or `cancel` before
-//! dropping an unfinished write future. Writes complete at local body EOF.
+//! Incoming bodies retain the reader until EOF or drop. Keep a native clone to
+//! stop or cancel with a specific code. Writes complete at local body EOF.
+use std::{
+    future::poll_fn,
+    io,
+    task::{Context, Poll},
+};
+
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt, StreamBody};
 use tokio::io::AsyncWriteExt;
 
-use crate::{ArcWndBuf, H3Error, H3ErrorCode, Read, Request, Response, Result, Trailers, Write};
+use crate::{
+    ArcRequest, ArcResponse, ArcWndBuf, H3Error, H3ErrorCode, Read, Result, Trailers, Write,
+    core::request::Request, frame::MAX_DATA_CHUNK,
+};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type Body = http_body_util::combinators::UnsyncBoxBody<bytes::Bytes, BoxError>;
@@ -39,85 +47,100 @@ pub trait WriteResponse: Sized + Send {
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
-impl ReadRequest for Request<Read> {
+impl ReadRequest for ArcRequest<Read> {
     async fn read_request(self) -> Result<http::Request<Body>> {
         self.head_ready().await?;
+        let head = self.head.lock().clone();
+        let trailers = self.trailers.clone();
         Ok(http::Request::from_parts(
-            self.head.into_inner(),
-            incoming_body(self.body, self.trailers),
+            head,
+            incoming_body(
+                move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK),
+                trailers,
+            ),
         ))
     }
 }
 
-impl<B> WriteRequest<B> for Request<Write>
+impl<B> WriteRequest<B> for ArcRequest<Write>
 where
     B: http_body::Body<Data = bytes::Bytes> + Send,
     B::Error: Into<BoxError>,
 {
-    async fn write_request(mut self, request: http::Request<B>) -> Result<()> {
+    async fn write_request(self, request: http::Request<B>) -> Result<()> {
         let (mut head, source) = request.into_parts();
         head.version = http::Version::HTTP_3;
-        Self::normalize_websocket_scheme(&mut head);
+        Request::normalize_websocket_scheme(&mut head);
         let method = head.method.clone();
         *self.head.lock() = head;
         self.head_ready().submit();
+        let trailers = self.trailers.clone();
+        let mut body = self.body().clone();
         if method == Method::GET {
             drop(source);
-            return self.body.shutdown().await.map_err(H3Error::from_stream_io);
+            return body.shutdown().await.map_err(H3Error::from_stream_io);
         }
-        send_body(source, self.body, self.trailers).await
+        send_body(source, body, trailers).await
     }
 }
 
-impl WriteRequest<ArcWndBuf> for Request<Write> {
+impl WriteRequest<ArcWndBuf> for ArcRequest<Write> {
     async fn write_request(self, request: http::Request<ArcWndBuf>) -> Result<()> {
         let (mut head, source) = request.into_parts();
         let trailers = head.extensions.remove::<Trailers>().unwrap_or_default();
         self.write_request(http::Request::from_parts(
             head,
-            incoming_body(source, trailers),
+            incoming_body(
+                move |cx| source.poll_read_chunk(cx, MAX_DATA_CHUNK),
+                trailers,
+            ),
         ))
         .await
     }
 }
 
-impl ReadResponse for Response<Read> {
+impl ReadResponse for ArcResponse<Read> {
     async fn read_response(self, _method: Method) -> Result<http::Response<Body>> {
         self.head_ready().await?;
+        let head = self.head.lock().clone();
+        let trailers = self.trailers.clone();
         Ok(http::Response::from_parts(
-            self.head.into_inner(),
-            incoming_body(self.body, self.trailers),
+            head,
+            incoming_body(
+                move |cx| self.body().poll_read_chunk(cx, MAX_DATA_CHUNK),
+                trailers,
+            ),
         ))
     }
 }
 
-impl WriteResponse for Response<Write> {
-    async fn write_response(
-        mut self,
-        response: http::Response<Body>,
-        method: Method,
-    ) -> Result<()> {
+impl WriteResponse for ArcResponse<Write> {
+    async fn write_response(self, response: http::Response<Body>, method: Method) -> Result<()> {
         let (mut head, source) = response.into_parts();
         head.version = http::Version::HTTP_3;
         let status = head.status;
         *self.head.lock() = head;
         self.head_ready().submit();
+        let trailers = self.trailers.clone();
+        let mut body = self.body().clone();
         if matches!(method, Method::HEAD | Method::OPTIONS)
             || status.is_informational()
             || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
         {
             drop(source);
-            return self.body.shutdown().await.map_err(H3Error::from_stream_io);
+            return body.shutdown().await.map_err(H3Error::from_stream_io);
         }
-        send_body(source, self.body, self.trailers).await
+        send_body(source, body, trailers).await
     }
 }
 
-fn incoming_body(window: ArcWndBuf, trailers: Trailers) -> Body {
+fn incoming_body(
+    mut read: impl FnMut(&mut Context<'_>) -> Poll<io::Result<bytes::Bytes>> + Send + 'static,
+    trailers: Trailers,
+) -> Body {
     let frames = async_stream::try_stream! {
         loop {
-            let bytes = window.read_chunk(crate::frame::MAX_DATA_CHUNK)
-                .await.map_err(H3Error::from_stream_io)?;
+            let bytes = poll_fn(&mut read).await.map_err(H3Error::from_stream_io)?;
             if bytes.is_empty() { break; }
             yield http_body::Frame::data(bytes);
         }

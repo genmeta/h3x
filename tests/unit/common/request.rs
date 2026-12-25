@@ -145,7 +145,7 @@ fn websocket_uri_schemes_are_normalized() {
     );
 
     // Metadata setters apply the same normalization as initial construction.
-    let mut request = request("https://example.com/chat", "websocket");
+    let request = request("https://example.com/chat", "websocket");
     request.set_uri("ws://example.com/other".parse().unwrap());
     assert_eq!(request.scheme(), "http");
 
@@ -155,7 +155,7 @@ fn websocket_uri_schemes_are_normalized() {
         .extension(Arc::<str>::from("websocket"))
         .body(ArcWndBuf::new(1))
         .unwrap();
-    let mut request = Request::from_http(stream_id(), request);
+    let request = Request::from_http(stream_id(), request);
     assert_eq!(request.scheme(), "wss");
     request.set_method(Method::CONNECT);
     assert_eq!(request.scheme(), "https");
@@ -165,7 +165,7 @@ fn websocket_uri_schemes_are_normalized() {
         .uri("wss://example.com/chat")
         .body(ArcWndBuf::new(1))
         .unwrap();
-    let mut request = Request::from_http(stream_id(), request);
+    let request = Request::from_http(stream_id(), request);
     request.set_protocol("websocket");
     assert_eq!(request.protocol().as_deref(), Some("websocket"));
     assert_eq!(request.scheme(), "https");
@@ -195,7 +195,7 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
 
 #[test]
 fn request_clone_encodes_changes_made_after_cloning() {
-    let mut request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
+    let request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
     let writer = request.clone();
     request
         .set_method(Method::CONNECT)
@@ -228,7 +228,7 @@ fn request_clone_encodes_changes_made_after_cloning() {
 
 #[test]
 fn response_clone_observes_status_and_sensitive_headers() {
-    let mut response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
+    let response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
     let writer = response.clone();
     let mut cookie = HeaderValue::from_static("a=1");
     cookie.set_sensitive(true);

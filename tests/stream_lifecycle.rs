@@ -227,15 +227,39 @@ async fn no_error_stop_or_cancel_allows_an_early_response() {
 }
 
 #[tokio::test]
-async fn dropping_a_message_does_not_cancel_the_pair() {
+async fn dropping_listener_releases_a_stream_still_waiting_for_headers() {
     tokio::time::timeout(Duration::from_secs(2), async {
         let (client, server) = support::connection_pair();
-        let (request, mut response) = client.post("/").await.unwrap();
+        let (_request, response) = client.post("/").await.unwrap();
+        let mut listening =
+            Box::pin(server.listen(|_, _| async { panic!("no request head was submitted") }));
+        assert!(futures::poll!(&mut listening).is_pending());
+        drop(listening);
+        assert_eq!(
+            response.head_ready().await.unwrap_err().code,
+            H3ErrorCode::RequestCancelled
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_the_last_unsubmitted_writer_cancels_the_pair() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (request, response) = client.post("/").await.unwrap();
         let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
-        drop(request);
+        drop(request.clone());
         tokio::task::yield_now().await;
         assert!(futures::poll!(std::pin::pin!(read.read_u8())).is_pending());
-        response.stop(H3ErrorCode::RequestCancelled.into());
+        let head = request.head_ready();
+        drop(request);
+        assert_eq!(head.await.unwrap_err().code, H3ErrorCode::RequestCancelled);
+        assert_eq!(
+            response.head_ready().await.unwrap_err().code,
+            H3ErrorCode::RequestCancelled
+        );
         assert_eq!(
             H3Error::from_stream_io(read.read_u8().await.unwrap_err()).code,
             H3ErrorCode::RequestCancelled
@@ -245,11 +269,106 @@ async fn dropping_a_message_does_not_cancel_the_pair() {
             H3ErrorCode::RequestCancelled
         );
 
+        let (mut request, response) = client.get("/").await.unwrap();
+        request.shutdown().await.unwrap();
+        let (_incoming, reply) = support::incoming(&server).await;
+        drop(reply);
+        assert_eq!(
+            response.head_ready().await.unwrap_err().code,
+            H3ErrorCode::RequestCancelled
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_the_last_reader_stops_only_the_read_direction() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
         let (mut request, response) = client.post("/").await.unwrap();
-        let (_, (mut read, _write)) = server.quic_connection().accept_bi().await.unwrap();
+        let (_, (mut read, mut write)) = server.quic_connection().accept_bi().await.unwrap();
+        drop(response.clone());
+        tokio::task::yield_now().await;
+        let mut head = response.head_ready();
+        assert!(futures::poll!(&mut head).is_pending());
         drop(response);
+        assert_eq!(head.await.unwrap_err().code, H3ErrorCode::NoError);
         request.shutdown().await.unwrap();
         assert_eq!(read.read_u8().await.unwrap(), 1); // HEADERS
+        assert_eq!(
+            H3Error::from_stream_io(write.write_u8(1).await.unwrap_err()).code,
+            H3ErrorCode::NoError
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_submitted_writers_finishes_queued_body_and_trailers() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut request, mut response): (
+            h3x::ArcRequest<h3x::Write>,
+            h3x::ArcResponse<h3x::Read>,
+        ) = client.put("/").await.unwrap();
+        request.write_all(b"one").await.unwrap();
+        let mut tail = request.clone();
+        drop(request);
+        tokio::spawn(async move {
+            tail.write_all(b"two").await.unwrap();
+            tail.set_trailer(http::header::ETAG, "done".parse().unwrap());
+        })
+        .await
+        .unwrap();
+        let (mut incoming, reply) = support::incoming(&server).await;
+        let mut bytes = Vec::new();
+        incoming.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"onetwo");
+        assert_eq!(incoming.trailers()[http::header::ETAG], "done");
+        let mut writer = reply.clone();
+        drop(reply);
+        tokio::spawn(async move { writer.flush().await.unwrap() })
+            .await
+            .unwrap();
+        response.head_ready().await.unwrap();
+        assert_eq!(response.read(&mut [0]).await.unwrap(), 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn native_body_borrows_the_reader_and_http_body_keeps_it_alive() {
+    use h3x::ReadResponse;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for standard in [false, true] {
+            let (client, server) = support::connection_pair();
+            let (mut write, response) = support::raw_response(&client, &server).await;
+            write.write_all(&[1, 3, 0, 0, 0xd9]).await.unwrap(); // :status 200
+            response.head_ready().await.unwrap();
+            if standard {
+                let body = response
+                    .read_response(http::Method::GET)
+                    .await
+                    .unwrap()
+                    .into_body();
+                tokio::task::yield_now().await;
+                write.write_all(&[0, 1, 42]).await.unwrap();
+                drop(body);
+            } else {
+                let body: &h3x::ArcWndBuf = response.body();
+                write.write_all(&[0, 1, 42]).await.unwrap();
+                assert_eq!(body.read_chunk(1).await.unwrap().as_ref(), &[42]);
+                drop(response);
+            }
+            // A write larger than the transport window waits for the STOP.
+            let mut data = vec![0, 0x80, 0x02, 0, 0]; // DATA, 128 KiB
+            data.resize(5 + 128 * 1024, 0);
+            let error = write.write_all(&data).await.unwrap_err();
+            assert_eq!(H3Error::from_stream_io(error).code, H3ErrorCode::NoError);
+        }
     })
     .await
     .unwrap();

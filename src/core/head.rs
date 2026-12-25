@@ -62,6 +62,15 @@ impl Future for ArcHeadReady {
 }
 
 impl ArcHeadReady {
+    pub(super) fn has_submitted(&self) -> Option<bool> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok()
+            .map(|head| head.is_ready)
+    }
+
     pub fn submit(&self) {
         let waker = {
             let mut state = self.0.lock().unwrap();
