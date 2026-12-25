@@ -13,9 +13,9 @@ pub(crate) mod stream;
 pub use core::{ArcRequest, ArcResponse, Read, Write, head::ArcHeadReady};
 pub use core::{ArcRequest as Request, ArcResponse as Response};
 
-pub use conn::{H3Connection, Settings};
+pub use conn::H3Connection;
 pub use error::{Error, H3Error, H3ErrorCode, Result};
-pub use frame::Goaway;
+pub use frame::{Goaway, Settings};
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub(crate) use qpack::ArcQpack;
 pub use qtransport::{CancelStream, Role, StopSending, Transport};

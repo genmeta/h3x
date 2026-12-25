@@ -190,9 +190,9 @@ fn field(name: &'static [u8], value: &'static [u8], never_index: bool) -> Field 
 
 #[test]
 fn extracts_qpack_limits_and_classifies_sensitive_fields() {
-    let settings = crate::Settings::new(1234, 5678, 9).unwrap();
+    let settings = crate::Settings::new(1234u32.into(), 5678u32.into(), 9u32.into());
     assert_eq!(
-        limits(&settings.0),
+        limits(&settings),
         (
             Settings {
                 max_table_capacity: 5678,
@@ -464,7 +464,7 @@ async fn insertion_write_and_completion_are_ordered_before_decoder_feedback() {
 
 #[tokio::test]
 async fn instruction_receivers_apply_valid_input_then_map_eof() {
-    let settings = crate::Settings::new(4096, 128, 1).unwrap();
+    let settings = crate::Settings::new(4096u32.into(), 128u32.into(), 1u32.into());
     let qpack = ArcQpack::new(&settings).unwrap();
     let mut encoder_wire = Vec::new();
     encoder_wire
@@ -570,7 +570,7 @@ async fn qpack_stream_sync_returns_failures_to_the_connection() {
 
 #[tokio::test]
 async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
-    let settings = crate::Settings::new(4096, 128, 1).unwrap();
+    let settings = crate::Settings::new(4096u32.into(), 128u32.into(), 1u32.into());
     let qpack = ArcQpack::new(&settings).unwrap();
     qpack
         .with_state(|state| {

@@ -213,8 +213,8 @@ async fn settings_validate_ids_values_duplicates_and_truncation() {
     values.insert(vi(1), vi(64));
     values.insert(vi(8), vi(1));
     let expected = Frame::new(Settings { values }).unwrap();
-    assert_eq!(expected.payload.get(1, 0), 64);
-    assert_eq!(expected.payload.get(99, 7), 7);
+    assert_eq!(expected.payload.get(1), Some(64));
+    assert_eq!(expected.payload.get(99), None);
     let mut bytes = Vec::new();
     bytes.put_frame(&expected);
     assert!(matches!(

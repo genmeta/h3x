@@ -904,7 +904,7 @@ async fn goaway_completes_on_enqueue_and_follows_settings_on_wire() {
     let frame::Control::Settings(settings) = frame::be_control(&mut wire).await.unwrap() else {
         panic!("SETTINGS must be sent first");
     };
-    assert_eq!(settings.payload, Settings::default().0);
+    assert_eq!(settings.payload, Settings::default());
     let frame::Control::Goaway(goaway) = frame::be_control(&mut wire).await.unwrap() else {
         panic!("GOAWAY must follow SETTINGS without waiting for an ACK");
     };

@@ -57,16 +57,16 @@ pub(crate) fn limits(settings: &frame::Settings) -> (Settings, u64) {
     let defaults = Settings::default();
     (
         Settings {
-            max_table_capacity: settings.get(
-                frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY,
-                defaults.max_table_capacity,
-            ),
-            blocked_streams: settings.get(
-                frame::SETTINGS_QPACK_BLOCKED_STREAMS,
-                defaults.blocked_streams,
-            ),
+            max_table_capacity: settings
+                .get(crate::SETTINGS_QPACK_MAX_TABLE_CAPACITY)
+                .unwrap_or(defaults.max_table_capacity),
+            blocked_streams: settings
+                .get(crate::SETTINGS_QPACK_BLOCKED_STREAMS)
+                .unwrap_or(defaults.blocked_streams),
         },
-        settings.get(frame::SETTINGS_MAX_FIELD_SECTION_SIZE, VARINT_MAX),
+        settings
+            .get(crate::SETTINGS_MAX_FIELD_SECTION_SIZE)
+            .unwrap_or(VARINT_MAX),
     )
 }
 
@@ -110,8 +110,8 @@ impl ArcQpack {
     }
 
     /// Construct compression state. Register instruction callbacks before use.
-    pub(crate) fn new(settings: &super::conn::Settings) -> Result<Self> {
-        let (local, max_fields) = limits(&settings.0);
+    pub(crate) fn new(settings: &frame::Settings) -> Result<Self> {
+        let (local, max_fields) = limits(settings);
         Ok(Qpack {
             encoder: Encoder::new(Settings::default())?,
             decoder: Decoder::new(local, MAX_BLOCKED_FIELD_SECTION_BYTES, max_fields)?,

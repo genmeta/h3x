@@ -21,7 +21,7 @@ type Connection = H3Connection<ArcConnection>;
 #[derive(Clone)]
 pub(crate) struct CloseAfterResponse;
 
-const MAX_FIELD_SECTION_SIZE: u64 = 2 * 1024;
+const MAX_FIELD_SECTION_SIZE: u32 = 2 * 1024;
 const INITIAL_CONNECTION_WINDOW: u32 = 16 * 1024;
 const INITIAL_BIDI_STREAM_WINDOW: u32 = 8 * 1024;
 const INITIAL_UNI_STREAM_WINDOW: u32 = 4 * 1024;
@@ -97,7 +97,7 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
 
 pub(crate) fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
     // Use literal QPACK fields and a small field-section limit.
-    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE, 0, 0)?)
+    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE.into(), 0u32.into(), 0u32.into()))
 }
 
 pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {

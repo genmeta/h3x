@@ -200,7 +200,7 @@ fn sid(id: u64) -> StreamId {
 }
 
 fn qpack() -> ArcQpack {
-    ArcQpack::new(&Settings::new(65536, 128, 1).unwrap()).unwrap()
+    ArcQpack::new(&Settings::new(65536u32.into(), 128u32.into(), 1u32.into())).unwrap()
 }
 
 fn feedback(qpack: &ArcQpack) -> Vec<DecoderInstruction> {
@@ -403,7 +403,7 @@ async fn qpack_acknowledges_the_writers_full_stream_id() {
             Ok(())
         })
         .unwrap();
-    let (settings, max_fields) = crate::qpack::limits(&Settings::default().0);
+    let (settings, max_fields) = crate::qpack::limits(&Settings::default());
     qpack.configure(settings, max_fields).unwrap();
     let client = Active::new(io, qpack.clone());
     let (_, (mut writer, _)) = client.open_bi().await.unwrap();

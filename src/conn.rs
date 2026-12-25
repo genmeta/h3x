@@ -9,7 +9,7 @@ use qbase::{
 };
 
 use crate::{
-    Goaway, H3Error, H3ErrorCode, Result, Transport,
+    Goaway, H3Error, Result, Transport,
     control::Control,
     frame,
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
@@ -31,7 +31,7 @@ pub struct H3Connection<T: Transport> {
 
 impl<T: Transport> H3Connection<T> {
     /// Cloning the transport must produce a handle to the same QUIC connection.
-    pub fn new(quic_conn: T, settings: Settings) -> Result<Self>
+    pub fn new(quic_conn: T, settings: frame::Settings) -> Result<Self>
     where
         T: Clone,
     {
@@ -44,7 +44,7 @@ impl<T: Transport> H3Connection<T> {
     /// delivery. Callbacks run outside internal locks and should return promptly.
     pub fn reusable(
         quic_conn: T,
-        settings: Settings,
+        settings: frame::Settings,
         error_cb: Arc<dyn Fn(H3Error) + Send + Sync>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Result<Self>
@@ -141,63 +141,5 @@ impl<T: Transport> H3Connection<T> {
         reason: &str,
     ) -> impl Future<Output = qtransport::Error> + Send + 'static {
         self.quic_conn.close(code, reason)
-    }
-}
-
-// Local connection settings.
-
-/// HTTP/3 settings advertised locally or received from a peer.
-/// Local constructors always advertise Extended CONNECT support.
-#[derive(Clone, Debug)]
-pub struct Settings(pub(crate) frame::Settings);
-
-impl Settings {
-    /// Return the advertised value for a SETTINGS identifier, without applying defaults.
-    /// Missing identifiers and IDs outside the QUIC variable-integer range return `None`.
-    /// Unknown extension identifiers can be queried in the same way as known settings.
-    pub fn get(&self, id: u64) -> Option<u64> {
-        let id = VarInt::try_from(id).ok()?;
-        self.0.values.get(&id).map(|value| value.inner())
-    }
-
-    pub fn new(
-        max_field_section_size: u64,
-        max_table_capacity: u64,
-        blocked_streams: u64,
-    ) -> Result<Self> {
-        let values = [
-            (frame::SETTINGS_ENABLE_CONNECT_PROTOCOL, 1),
-            (frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY, max_table_capacity),
-            (
-                frame::SETTINGS_MAX_FIELD_SECTION_SIZE,
-                max_field_section_size,
-            ),
-            (frame::SETTINGS_QPACK_BLOCKED_STREAMS, blocked_streams),
-        ]
-        .into_iter()
-        .map(|(id, value)| {
-            Ok((
-                VarInt::from_u32(id),
-                VarInt::try_from(value).map_err(|error| {
-                    H3ErrorCode::SettingsError.connection(format!(
-                        "SETTINGS value exceeds the QUIC variable-integer range: {error}"
-                    ))
-                })?,
-            ))
-        })
-        .collect::<Result<_>>()?;
-        Ok(Self(frame::Settings { values }))
-    }
-}
-
-impl Default for Settings {
-    #[cfg(target_os = "espidf")]
-    fn default() -> Self {
-        Self::new(2 * 1024, 0, 0).unwrap()
-    }
-
-    #[cfg(not(target_os = "espidf"))]
-    fn default() -> Self {
-        Self::new(64 * 1024, 4096, 16).unwrap()
     }
 }
