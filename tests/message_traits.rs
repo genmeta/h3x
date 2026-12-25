@@ -1,10 +1,10 @@
 use support::connection_pair;
 mod support;
 
-use h3x::{Body, H3Error, H3ErrorCode, ReadResponse};
+use h3x::{Body, H3Error, H3ErrorCode, ReadResponse, Transport};
 use http_body_util::BodyExt;
 use qtransport::StopSending;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn headers(fields: &[(&str, &str)]) -> Vec<u8> {
     let mut block = vec![0, 0];
@@ -49,6 +49,99 @@ async fn informational_response_and_unknown_frames_before_final_headers() {
     let received = receive(wire).await.unwrap().into_body().collect().await.unwrap();
     assert_eq!(received.trailers().unwrap()["x-checksum"], "ok");
     assert_eq!(received.to_bytes(), "abc");
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_request_rejects_trailers_even_before_the_reply() {
+    let (client, server) = connection_pair();
+    let (_, (_response, mut wire)) = client.quic_connection().open_bi().await.unwrap().unwrap();
+    wire.write_all(&headers(&[(":method", "CONNECT"), (":authority", "example.org:443")])).await.unwrap();
+    let (mut request, _reply) = support::incoming(&server).await;
+    check_tunnel_reader(&mut request, &mut wire, &headers(&[("x-checksum", "early")])).await;
+}
+
+#[tokio::test]
+async fn connect_tunnel_truncated_data_remains_a_frame_error() {
+    let (client, server) = connection_pair();
+    let (mut request, mut response) = client.connect("example.org:443").await.unwrap();
+    request.flush().await.unwrap();
+    let (_, (_incoming, mut wire)) = server.quic_connection().accept_bi().await.unwrap();
+    wire.write_all(&headers(&[(":status", "200")])).await.unwrap();
+    wire.write_all(&[0, 2, 42]).await.unwrap();
+    wire.shutdown().await.unwrap();
+    response.head_ready().await.unwrap();
+    let error = H3Error::from_stream_io(response.read_to_end(&mut Vec::new()).await.unwrap_err());
+    assert!(matches!(error, H3Error::Connection(_)));
+    assert_eq!(error.code, H3ErrorCode::FrameError);
+}
+
+#[tokio::test]
+async fn connect_rejection_preserves_response_content_and_trailers() {
+    let (client, server) = connection_pair();
+    let (mut request, mut response) = client.connect("example.org:443").await.unwrap();
+    request.shutdown().await.unwrap();
+    let (_incoming, mut reply) = support::incoming(&server).await;
+    reply.set_status(http::StatusCode::FORBIDDEN);
+    reply.set_header(http::header::CONTENT_LENGTH, 2.into());
+    reply.set_trailer(http::header::ETAG, "denied".parse().unwrap());
+    reply.write_all(b"no").await.unwrap();
+    reply.shutdown().await.unwrap();
+    response.head_ready().await.unwrap();
+    assert_eq!(response.status().unwrap(), http::StatusCode::FORBIDDEN);
+    let mut data = Vec::new();
+    response.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, b"no");
+    assert_eq!(response.trailers()[http::header::ETAG], "denied");
+}
+
+async fn check_tunnel_reader(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    wire: &mut support::Stream,
+    suffix: &[u8],
+) {
+    // An unknown frame followed by one byte of tunnel DATA.
+    wire.write_all(&[0x21, 1, 42, 0, 1, 7]).await.unwrap();
+    assert_eq!(reader.read_u8().await.unwrap(), 7);
+    wire.write_all(suffix).await.unwrap();
+    // Keep the stream open. The reader must not wait for a length, FIN or QPACK.
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), reader.read_u8()).await;
+    let error = H3Error::from_stream_io(result.expect("tunnel reader stalled").unwrap_err());
+    assert!(matches!(error, H3Error::Connection(_)));
+    assert_eq!(error.code, H3ErrorCode::FrameUnexpected, "{suffix:?}");
+}
+
+const FORBIDDEN_TUNNEL_FRAMES: &[&[u8]] = &[&[1], &[1, 3, 2, 0, 0x80], &[1, 2, 0, 0], &[4]];
+
+#[tokio::test(start_paused = true)]
+async fn connect_tunnel_rejects_forbidden_response_frames_after_final_headers() {
+    for suffix in FORBIDDEN_TUNNEL_FRAMES {
+        let (client, server) = connection_pair();
+        let (mut request, mut response) = client.connect("/chat").await.unwrap();
+        request.set_protocol("websocket");
+        request.flush().await.unwrap();
+        let (_, (mut incoming, mut wire)) = server.quic_connection().accept_bi().await.unwrap();
+        assert_eq!(incoming.read_u8().await.unwrap(), 1);
+        wire.write_all(&headers(&[(":status", "103")])).await.unwrap();
+        wire.write_all(&headers(&[(":status", "201")])).await.unwrap();
+        response.head_ready().await.unwrap();
+        assert_eq!(response.status().unwrap(), http::StatusCode::CREATED);
+        check_tunnel_reader(&mut response, &mut wire, suffix).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_tunnel_rejects_forbidden_request_frames_after_acceptance() {
+    for suffix in FORBIDDEN_TUNNEL_FRAMES {
+        let (client, server) = connection_pair();
+        let (_, (mut response, mut wire)) = client.quic_connection().open_bi().await.unwrap().unwrap();
+        wire.write_all(&headers(&[(":method", "CONNECT"), (":authority", "example.org:443")])).await.unwrap();
+        let (mut request, mut reply) = support::incoming(&server).await;
+        reply.shutdown().await.unwrap();
+        let mut bytes = Vec::new();
+        response.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes[0], 1);
+        check_tunnel_reader(&mut request, &mut wire, suffix).await;
+    }
 }
 
 #[tokio::test]

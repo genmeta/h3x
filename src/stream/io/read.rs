@@ -7,7 +7,7 @@ use super::{super::ArcH3ReadStream, BodyLength, ReadRequest, ReadResponse};
 use crate::{
     ArcHead, ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{Read, request::Request, response::Response},
-    frame::{FrameType, H3Frame, MAX_DATA_CHUNK},
+    frame::{self, FrameType, H3Frame, MAX_DATA_CHUNK},
     qpack::Field,
 };
 
@@ -52,7 +52,16 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         if !matches!(length, BodyLength::NoBody) {
             loop {
                 let frame = self
-                    .receive(qpack, async |stream| stream.read_frame().await.map_err(H3Error::from_stream_io))
+                    .receive(qpack, async |stream| {
+                        let Some(ty) = stream.next_known_type().await.map_err(H3Error::from_stream_io)? else {
+                            return Ok(None);
+                        };
+                        if matches!(length, BodyLength::Tunnel) && ty != FrameType::Data {
+                            return Err(H3ErrorCode::FrameUnexpected.connection("unexpected frame in CONNECT tunnel"));
+                        }
+                        let len = frame::be_frame_length(stream).await.map_err(H3Error::from_stream_io)?;
+                        frame::be_frame_payload(stream, ty, len).await.map(Some).map_err(H3Error::from_stream_io)
+                    })
                     .await?;
                 match frame {
                     Some(H3Frame::Data(frame)) => {
