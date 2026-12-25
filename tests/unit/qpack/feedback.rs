@@ -17,7 +17,7 @@ async fn buffered_insert_burst_coalesces_before_feedback_storage() {
         .unwrap();
     }
     assert_eq!(
-        crate::control::Control::recv_and_deliver_encoder_stream(&mut wire.as_slice(), &qpack).await.unwrap_err().code,
+        crate::control::Control::recv_encoder_stream(&mut wire.as_slice(), &qpack).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     ); // Deliberate end of the test instruction input.
     let batch = qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap();

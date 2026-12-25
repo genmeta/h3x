@@ -7,7 +7,7 @@ use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    ArcWndBuf, H3ErrorCode, Result,
+    ArcWndBuf, H3ErrorCode, Result, Trailers,
     core::{Read, Write, request::Request, response::Response},
     qpack::Field,
     unit::borrow_field,
@@ -25,7 +25,7 @@ fn parse(values: &[(&'static str, &'static str)]) -> Result<Request<Read>> {
     Ok(Request::from_parts(
         stream_id(),
         Request::parse_head(&mut values.iter().copied().map(field))?,
-        ArcWndBuf::new(1),
+        ArcWndBuf::with_capacity(1),
     ))
 }
 
@@ -43,6 +43,78 @@ fn rejects_malformed_request_pseudo_headers() {
             Err(error) if error.code == H3ErrorCode::MessageError
         ));
     }
+}
+
+#[test]
+fn invalid_regular_fields_fail_only_the_message_stream() {
+    for invalid in [
+        ("connection", "close"),
+        ("proxy-connection", "keep-alive"),
+        ("keep-alive", "timeout=5"),
+        ("transfer-encoding", "chunked"),
+        ("upgrade", "websocket"),
+        ("http2-settings", "AAEAABAA"),
+        ("te", "trailers, gzip"),
+        ("te", ""),
+        ("X-Test", "value"),
+        ("bad name", "value"),
+        ("x-test", "a\rb"),
+        ("x-test", "a\nb"),
+        ("x-test", "a\0b"),
+        ("x-test", " leading"),
+        ("x-test", "trailing "),
+        ("x-test", "\tleading"),
+        ("x-test", "trailing\t"),
+    ] {
+        let request =
+            [(":method", "GET"), (":scheme", "https"), (":authority", "example.org"), (":path", "/"), invalid];
+        let response = [(":status", "200"), invalid];
+        for error in [
+            parse(&request).unwrap_err(),
+            Response::parse_head(&mut response.into_iter().map(field)).unwrap_err(),
+            Trailers::parse_fields(&mut std::iter::once(field(invalid))).unwrap_err(),
+        ] {
+            assert_eq!(error.code, H3ErrorCode::MessageError, "{invalid:?}");
+            assert!(!error.is_connection());
+        }
+    }
+}
+
+#[test]
+fn te_is_only_allowed_for_trailers_in_request_headers() {
+    let request =
+        [(":method", "GET"), (":scheme", "https"), (":authority", "example.org"), (":path", "/"), ("te", "Trailers")];
+    assert_eq!(parse(&request).unwrap().headers().unwrap()[header::TE], "Trailers");
+    let response = [(":status", "200"), ("te", "trailers")];
+    let error = Response::parse_head(&mut response.into_iter().map(field)).unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+}
+
+#[test]
+fn trailers_reject_header_only_fields_and_preserve_extension_values() {
+    for (name, value) in [
+        (":status", "200"),
+        ("te", "trailers"),
+        ("host", "example.org"),
+        ("content-length", "0"),
+        ("content-type", "text/plain"),
+        ("content-encoding", "gzip"),
+        ("trailer", "x-test"),
+        ("authorization", "Bearer token"),
+        ("cache-control", "no-cache"),
+    ] {
+        let error = Trailers::parse_fields(&mut std::iter::once(field((name, value)))).unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError, "{name}");
+        assert!(!error.is_connection());
+    }
+    let mut fields = [("x-test", ""), ("x-test", "a\tb")].map(field);
+    fields[1].never_index = true;
+    let trailers = Trailers::parse_fields(&mut fields.into_iter()).unwrap();
+    let mut values = trailers.get_all("x-test").iter();
+    assert_eq!(values.next().unwrap(), "");
+    let second = values.next().unwrap();
+    assert_eq!(second, "a\tb");
+    assert!(second.is_sensitive());
 }
 
 #[test]
@@ -76,7 +148,7 @@ fn websocket_uri_schemes_are_normalized() {
             .method(Method::CONNECT)
             .uri(uri)
             .extension(Arc::<str>::from(protocol))
-            .body(ArcWndBuf::new(1))
+            .body(ArcWndBuf::with_capacity(1))
             .unwrap();
         Request::from_http(stream_id(), request)
     }
@@ -98,15 +170,18 @@ fn websocket_uri_schemes_are_normalized() {
         .method(Method::GET)
         .uri("wss://example.com/chat")
         .extension(Arc::<str>::from("websocket"))
-        .body(ArcWndBuf::new(1))
+        .body(ArcWndBuf::with_capacity(1))
         .unwrap();
     let request = Request::from_http(stream_id(), request);
     assert_eq!(request.scheme().unwrap(), "wss");
     request.set_method(Method::CONNECT);
     assert_eq!(request.scheme().unwrap(), "https");
 
-    let request =
-        http::Request::builder().method(Method::CONNECT).uri("wss://example.com/chat").body(ArcWndBuf::new(1)).unwrap();
+    let request = http::Request::builder()
+        .method(Method::CONNECT)
+        .uri("wss://example.com/chat")
+        .body(ArcWndBuf::with_capacity(1))
+        .unwrap();
     let request = Request::from_http(stream_id(), request);
     request.set_protocol("websocket");
     assert_eq!(request.protocol().unwrap().as_deref(), Some("websocket"));
@@ -117,17 +192,17 @@ fn websocket_uri_schemes_are_normalized() {
 fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
     let id = stream_id();
     let mut request = parse(&[(":method", "GET"), (":path", "/")]).unwrap();
-    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
+    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(1)));
     request.stop(H3ErrorCode::RequestCancelled.into());
     response.cancel(H3ErrorCode::RequestCancelled.into());
     assert_eq!(request.stream_id(), id);
     assert_eq!(response.clone().stream_id(), id);
 
-    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
+    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::with_capacity(1)));
     let mut response = Response::<Read>::from_parts(
         id,
         Response::parse_head(&mut std::iter::once(field((":status", "200")))).unwrap(),
-        ArcWndBuf::new(1),
+        ArcWndBuf::with_capacity(1),
     );
     request.cancel(H3ErrorCode::RequestCancelled.into());
     response.stop(H3ErrorCode::RequestCancelled.into());
@@ -137,7 +212,7 @@ fn messages_keep_the_stream_id_across_cloning_and_cancellation() {
 
 #[test]
 fn request_clone_encodes_changes_made_after_cloning() {
-    let request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
+    let request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::with_capacity(1)));
     let writer = request.clone();
     request
         .set_method(Method::CONNECT)
@@ -169,7 +244,7 @@ fn request_clone_encodes_changes_made_after_cloning() {
 
 #[test]
 fn response_clone_observes_status_and_sensitive_headers() {
-    let response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
+    let response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::with_capacity(1)));
     let writer = response.clone();
     let mut cookie = HeaderValue::from_static("a=1");
     cookie.set_sensitive(true);
@@ -191,8 +266,8 @@ fn response_clone_observes_status_and_sensitive_headers() {
 
 #[tokio::test]
 async fn head_ready_precedes_body_backpressure_and_is_shared_by_clones() {
-    let mut request_body = ArcWndBuf::new(1);
-    let mut response_body = ArcWndBuf::new(1);
+    let mut request_body = ArcWndBuf::with_capacity(1);
+    let mut response_body = ArcWndBuf::with_capacity(1);
     request_body.write_all(b"a").await.unwrap();
     response_body.write_all(b"b").await.unwrap();
     let mut request = Request::from_http(stream_id(), http::Request::new(request_body));
@@ -215,8 +290,8 @@ async fn head_ready_precedes_body_backpressure_and_is_shared_by_clones() {
 #[tokio::test]
 async fn flush_and_shutdown_submit_heads_without_body_data() {
     for shutdown in [false, true] {
-        let mut request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::new(1)));
-        let mut response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::new(1)));
+        let mut request = Request::from_http(stream_id(), http::Request::new(ArcWndBuf::with_capacity(1)));
+        let mut response = Response::from_http(stream_id(), http::Response::new(ArcWndBuf::with_capacity(1)));
         if shutdown {
             request.shutdown().await.unwrap();
             response.shutdown().await.unwrap();
@@ -236,8 +311,8 @@ async fn flush_and_shutdown_submit_heads_without_body_data() {
 #[tokio::test]
 async fn cancelling_an_unsubmitted_message_fails_its_head_waiter() {
     let id = stream_id();
-    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::new(1)));
-    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::new(1)));
+    let mut request = Request::from_http(id, http::Request::new(ArcWndBuf::with_capacity(1)));
+    let mut response = Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(1)));
     let code = H3ErrorCode::RequestCancelled;
     request.cancel(code.into());
     response.cancel(code.into());

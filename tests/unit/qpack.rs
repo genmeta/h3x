@@ -409,10 +409,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
         })
         .unwrap();
     assert_eq!(
-        crate::control::Control::recv_and_deliver_encoder_stream(&mut encoder_wire.as_slice(), &qpack)
-            .await
-            .unwrap_err()
-            .code,
+        crate::control::Control::recv_encoder_stream(&mut encoder_wire.as_slice(), &qpack).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     );
     assert!(matches!(
@@ -423,10 +420,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
     let mut decoder_wire = Vec::new();
     decoder_wire.put_decoder_instruction(&DecoderInstruction::StreamCancellation(7)).unwrap();
     assert_eq!(
-        crate::control::Control::recv_and_deliver_decoder_stream(&mut decoder_wire.as_slice(), &qpack)
-            .await
-            .unwrap_err()
-            .code,
+        crate::control::Control::recv_decoder_stream(&mut decoder_wire.as_slice(), &qpack).await.unwrap_err().code,
         H3ErrorCode::ClosedCriticalStream
     );
 }

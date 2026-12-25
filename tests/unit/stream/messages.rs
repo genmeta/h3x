@@ -17,7 +17,7 @@ use crate::{
 };
 
 fn incoming_request() -> Request<Read> {
-    Request::from_parts(sid(8), http::Request::new(()).into_parts().0, ArcWndBuf::new(32))
+    Request::from_parts(sid(8), http::Request::new(()).into_parts().0, ArcWndBuf::with_capacity(32))
 }
 
 fn request_head(method: Method) -> ArcHead<http::request::Parts> {
@@ -27,7 +27,7 @@ fn request_head(method: Method) -> ArcHead<http::request::Parts> {
 }
 
 fn incoming_response() -> Response<Read> {
-    Response::from_parts(sid(8), http::Response::new(()).into_parts().0, ArcWndBuf::new(32))
+    Response::from_parts(sid(8), http::Response::new(()).into_parts().0, ArcWndBuf::with_capacity(32))
 }
 
 #[tokio::test]
@@ -41,7 +41,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         let (_, (send, recv)) = Active::new(client, qa.clone()).open_bi().await.unwrap();
         let (_, (mut reply, accept)) = Passive::new(server, qb.clone()).accept_bi().await.unwrap();
 
-        let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::new(128)));
+        let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::with_capacity(128)));
         let mut sending = Box::pin(send.write_request(request.clone(), qa.clone()));
         assert!(futures::poll!(&mut sending).is_pending());
         assert!(write.0.bytes.lock().unwrap().is_empty());
@@ -66,7 +66,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         assert_eq!(incoming.trailers()[header::ETAG], "done");
 
         write_headers(&mut reply, &qb, &[field(b":status", b"103")]).await;
-        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::new(8)));
+        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(8)));
         let sending = tokio::spawn(reply.write_response(response.clone(), incoming.head.clone(), qb));
         response.set_status(StatusCode::CREATED);
         response.write_all(b"ok").await.unwrap();
@@ -89,11 +89,65 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
 }
 
 #[tokio::test]
+async fn invalid_outgoing_fields_never_reach_the_wire() {
+    let io = Quic::new(Role::Client);
+    let (_, wire) = io.queue(8);
+    let (_, (send, _)) = Active::new(io, qpack()).open_bi().await.unwrap();
+    let mut request = Request::from_http(
+        sid(8),
+        http::Request::get("https://example.org/").body(ArcWndBuf::with_capacity(1)).unwrap(),
+    );
+    request.set_header(header::TE, HeaderValue::from_static("trailers"));
+    request.append_header(header::TE, HeaderValue::from_static("gzip"));
+    request.shutdown().await.unwrap();
+    let error = send.write_request(request, qpack()).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+    assert!(!error.is_connection());
+    assert!(wire.0.bytes.lock().unwrap().is_empty());
+    assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
+
+    let io = Quic::new(Role::Server);
+    let (_, wire) = io.queue(8);
+    let (_, (reply, _)) = Passive::new(io, qpack()).accept_bi().await.unwrap();
+    let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
+    response.set_header(header::TE, HeaderValue::from_static("trailers"));
+    response.shutdown().await.unwrap();
+    let error = reply.write_response(response, request_head(Method::GET), qpack()).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+    assert!(wire.0.bytes.lock().unwrap().is_empty());
+    assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
+}
+
+#[tokio::test]
+async fn invalid_trailers_fail_the_body_after_valid_headers() {
+    let client = Quic::new(Role::Client);
+    let server = Quic::new(Role::Server);
+    let (read, write) = client.queue(8);
+    server.push(write, read);
+    let (_, (_, recv)) = Active::new(client, qpack()).open_bi().await.unwrap();
+    let (_, (mut reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
+    write_headers(&mut reply, &qpack(), &[field(b":status", b"200")]).await;
+    let trailers = crate::Trailers::default();
+    trailers.set(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    let error = reply.write_trailer_frame(&qpack(), &trailers).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+    // Inject an invalid field section without the sender's HTTP validation.
+    write_headers(&mut reply, &qpack(), &[field(b"host", b"example.org")]).await;
+    let mut response = incoming_response();
+    let error = recv.read_response(response.clone(), request_head(Method::GET), qpack()).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+    assert!(!error.is_connection());
+    response.head_ready().await.unwrap();
+    assert!(response.trailers().is_empty());
+    assert_eq!(H3Error::from_stream_io(response.read_u8().await.unwrap_err()), error);
+}
+
+#[tokio::test]
 async fn cancellation_before_submission_wakes_the_writer_without_sending_headers() {
     let io = Quic::new(Role::Client);
     let (_, wire) = io.queue(8);
     let (_, (send, _)) = Active::new(io, qpack()).open_bi().await.unwrap();
-    let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::new(1)));
+    let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::with_capacity(1)));
     let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack()));
     assert!(futures::poll!(&mut sending).is_pending());
     request.cancel(H3ErrorCode::RequestCancelled.into());
@@ -124,7 +178,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     server.push(write, read);
     let (_, (send, _)) = Active::new(client, qpack()).open_bi().await.unwrap();
     let (_, (_, mut recv)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
-    let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::new(1)));
+    let mut request = Request::from_http(sid(8), http::Request::new(ArcWndBuf::with_capacity(1)));
     request.set_method(Method::GET);
     request.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
     request.write_all(b"x").await.unwrap();
@@ -155,7 +209,7 @@ async fn options_and_informational_responses_send_only_headers() {
         server.push(write, read);
         let (_, (reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
         let (_, (_, mut recv)) = Active::new(client, qpack()).open_bi().await.unwrap();
-        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::new(1)));
+        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
         response.set_status(status);
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();
@@ -188,7 +242,7 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         server.push(write, read.clone());
         let (_, (reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
         let (_, (_, recv)) = Active::new(client, qpack()).open_bi().await.unwrap();
-        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::new(1)));
+        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
         response.set_status(status);
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();

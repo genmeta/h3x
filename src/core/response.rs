@@ -5,7 +5,7 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{self, ArcHead},
+    head::{self, ArcHead, Safe},
     trailers::Trailers,
 };
 use crate::{ArcWndBuf, H3Error, H3ErrorCode, Result, qpack::Field};
@@ -130,9 +130,6 @@ impl Response<Read> {
         let mut response = http::Response::new(());
 
         for field in fields {
-            if field.name.iter().any(u8::is_ascii_uppercase) {
-                return Err(H3ErrorCode::MessageError.stream("uppercase field name"));
-            }
             if !response.headers().is_empty() && field.name.starts_with(b":") {
                 return Err(H3ErrorCode::MessageError.stream("pseudo-header after regular header field"));
             }
@@ -147,14 +144,7 @@ impl Response<Read> {
                 name if name.starts_with(b":") => {
                     return Err(H3ErrorCode::MessageError.stream("undefined response pseudo-header"));
                 }
-                name => {
-                    let name = HeaderName::from_bytes(name)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header name"))?;
-                    let mut value = HeaderValue::from_maybe_shared(field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header value"))?;
-                    value.set_sensitive(field.never_index);
-                    response.headers_mut().append(name, value);
-                }
+                _ => Safe::Response.append(response.headers_mut(), field)?,
             }
         }
 
