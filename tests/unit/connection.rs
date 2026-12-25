@@ -276,6 +276,55 @@ async fn pooled_connections_bind_the_service_name_including_the_port() {
 }
 
 #[tokio::test]
+async fn pool_waiter_uses_a_replacement_after_goaway() {
+    let pool = crate::Pool::new(|_| async { Ok(TestTransport::new(None, None)) });
+    let mut waiting = std::pin::pin!(pool.get("example.com"));
+    assert!(futures::poll!(&mut waiting).is_pending());
+
+    // Evict the shared result after publication but before the first waiter resumes.
+    let original = pool.get("example.com").await.unwrap();
+    drop(original.goaway());
+    let replacement = TestTransport::new(None, None);
+    let id = pool.add("example.com", replacement.clone()).unwrap();
+    let connection = waiting.await.unwrap();
+    assert!(Arc::ptr_eq(&connection.quic_conn.closed, &replacement.closed));
+    assert!(pool.remove("example.com", id));
+}
+
+#[tokio::test]
+async fn pool_reuses_a_ready_connection_while_another_is_pending() {
+    let pool = crate::Pool::new(|_| std::future::pending());
+    let mut waiting = std::pin::pin!(pool.get("example.com"));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    pool.add("example.com", TestTransport::new(None, None)).unwrap();
+    let mut reuse = std::pin::pin!(pool.get("example.com"));
+    assert!(matches!(futures::poll!(&mut reuse), Poll::Ready(Ok(_))));
+}
+
+#[tokio::test]
+async fn pool_shares_a_factory_error_then_retries() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let pool = crate::Pool::new({
+        let attempts = attempts.clone();
+        move |_| {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    return Err(H3ErrorCode::InternalError.connection("dial failed"));
+                }
+                Ok(TestTransport::new(None, None))
+            }
+        }
+    });
+    let (first, second) = tokio::join!(pool.get("example.com"), pool.get("example.com"));
+    let error = H3ErrorCode::InternalError.connection("dial failed");
+    assert_eq!(first.err(), Some(error.clone()));
+    assert_eq!(second.err(), Some(error));
+    assert!(pool.get("example.com").await.is_ok());
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn bidirectional_admission_reports_transport_and_identifier_errors() {
     let error = connection(TestTransport::new(None, None))
         .client_streams
