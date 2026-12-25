@@ -13,8 +13,7 @@ use http_body_util::{BodyExt, StreamBody};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    ArcRequest, ArcResponse, ArcWndBuf, H3Error, H3ErrorCode, Read, Result, Trailers, Write, core::request::Request,
-    frame::MAX_DATA_CHUNK,
+    ArcRequest, ArcResponse, ArcWndBuf, H3Error, H3ErrorCode, Read, Result, Trailers, Write, frame::MAX_DATA_CHUNK,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -64,8 +63,7 @@ where
     async fn write_request(self, request: http::Request<B>) -> Result<()> {
         let (mut head, source) = request.into_parts();
         head.version = http::Version::HTTP_3;
-        Request::normalize_websocket_scheme(&mut head);
-        self.head.map_inplace(|parts| *parts = head);
+        self.head_map_replace(|parts| *parts = head);
         self.head.submit();
         let trailers = self.trailers.clone();
         let mut body = self.body().clone();

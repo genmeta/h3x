@@ -59,12 +59,12 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
                 PrivateKeyDer::from_pem_slice(key)?, ocsp.to_vec())?;
             let mut endpoint = QuicEndpoint::from(identity);
             configure(&mut endpoint, Role::Server)?;
-            endpoint.listen(scopes, move |(_, _, native)| {
+            endpoint.listen(scopes, move |accepted| {
                 tokio::spawn(async move {
                     if name == "init.device.dhttp.net" {
-                        let _ = serve_connection(native, crate::provisioning::respond).await;
+                        let _ = serve_connection(accepted, crate::provisioning::respond).await;
                     } else {
-                        let _ = serve_connection(native, |request| lamp(request, mock_lamp)).await;
+                        let _ = serve_connection(accepted, |request| lamp(request, mock_lamp)).await;
                     }
                 });
             })?;
@@ -77,9 +77,9 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let (_, remote, native) = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "walle.lamp.dhttp.net");
-        let connection = http3_connection(native.clone())?;
+        let connection = http3_connection(native.clone(), remote.name())?;
 
-        let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/on", b"").await?;
+        let (status, body) = request(&connection, Method::POST, "/lamp/on", b"").await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"{\"lamp\":\"on\",\"gpio\":6,\"level\":1}\n");
         assert!(LAMP.load(Ordering::SeqCst));
@@ -89,13 +89,13 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let mut clients = Vec::new();
         for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net", "walle.lamp.dhttp.net"] {
             let (_, _, other) = endpoint.connect(format!("{name}:{}", bound.port())).await?;
-            let client = http3_connection(other)?;
-            assert_eq!(request(&client, name, Method::GET, "/", b"").await?.0, StatusCode::OK);
+            let client = http3_connection(other, name)?;
+            assert_eq!(request(&client, Method::GET, "/", b"").await?.0, StatusCode::OK);
             clients.push(client);
         }
-        let (_, _, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
-        let extra = http3_connection(extra)?;
-        let busy = request(&extra, "init.device.dhttp.net", Method::GET, "/", b"").await.unwrap_err();
+        let (_, remote, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let extra = http3_connection(extra, remote.name())?;
+        let busy = request(&extra, Method::GET, "/", b"").await.unwrap_err();
         let busy = busy.downcast::<h3x::H3Error>().unwrap();
         assert_eq!(busy.code, H3ErrorCode::ExcessiveLoad);
         let leaving = clients.pop().unwrap();
@@ -115,13 +115,13 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
             client.close(H3ErrorCode::NoError.into(), "test complete").await;
         }
 
-        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
-        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/off", b"unexpected").await?.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(request(&connection, Method::GET, "/lamp/off", b"").await?.0, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(request(&connection, Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(request(&connection, Method::POST, "/lamp/off", b"unexpected").await?.0, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(LAMP.load(Ordering::SeqCst));
         assert_eq!(WRITES.load(Ordering::SeqCst), 1);
 
-        let (status, body) = request(&connection, "walle.lamp.dhttp.net", Method::POST, "/lamp/off", b"").await?;
+        let (status, body) = request(&connection, Method::POST, "/lamp/off", b"").await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"{\"lamp\":\"off\",\"gpio\":6,\"level\":0}\n");
         assert!(!LAMP.load(Ordering::SeqCst));
@@ -129,7 +129,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
 
         connection.clone().goaway().await?;
         // Local GOAWAY only stops requests initiated by the peer.
-        assert_eq!(request(&connection, "walle.lamp.dhttp.net", Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
+        assert_eq!(request(&connection, Method::POST, "/missing", b"").await?.0, StatusCode::NOT_FOUND);
         drop(connection);
         native.close(0u32.into(), "test complete").await;
 

@@ -43,7 +43,7 @@ where
         self.execute(Method::PATCH, path).await
     }
 
-    /// Use `host:port` for CONNECT. For Extended CONNECT, pass a full URI
+    /// Use `host:port` for CONNECT. For Extended CONNECT, pass a path or same-origin URI
     /// and call `request.set_protocol(...)` before submitting the headers.
     pub async fn connect(&self, target: impl TryInto<Uri>) -> Result<(ArcRequest<Write>, ArcResponse<Read>)> {
         self.execute(Method::CONNECT, target).await
@@ -62,8 +62,9 @@ where
         self.execute(Method::QUERY, path).await
     }
 
-    /// Open the request stream without waiting for a response. Write, flush or
-    /// shut down the returned request to submit its headers.
+    /// Open the request stream without waiting for a response. Paths resolve
+    /// against the connection's HTTPS authority. Write, flush or shut down
+    /// the returned request to submit its headers.
     pub async fn execute(
         &self,
         method: Method,
@@ -74,7 +75,7 @@ where
         let mut message = http::Request::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES));
         *message.method_mut() = method;
         *message.uri_mut() = uri;
-        let request = Request::from_http(id, message);
+        let request = Request::from_http(id, message, self.authority().clone());
         let response =
             Response::from_parts(id, http::Response::new(()).into_parts().0, ArcWndBuf::with_capacity(MAX_DATA_CHUNK));
         let reading = reader.clone().read_response(response.clone(), request.head.clone(), self.qpack.clone());

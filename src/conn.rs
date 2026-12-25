@@ -3,14 +3,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use http::uri::Authority;
 use qbase::{
     role::{Client, Server},
     varint::VarInt,
 };
 
 use crate::{
-    Goaway, H3Error, Result, Transport,
+    Goaway, H3Error, H3ErrorCode, Result, Transport,
     control::Control,
+    core::request::valid_authority,
     frame,
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
     stream::ArcH3Streams,
@@ -22,6 +24,7 @@ use crate::{
 #[derive(Clone)]
 pub struct H3Connection<T: Transport> {
     pub(crate) quic_conn: T,
+    authority: Authority,
     pub(crate) qpack: ArcQpack,
     pub(crate) control: Control,
     pub(crate) client_streams: ArcH3Streams<T, Client>,
@@ -30,12 +33,13 @@ pub struct H3Connection<T: Transport> {
 }
 
 impl<T: Transport> H3Connection<T> {
+    /// Bind locally initiated requests to an HTTPS authority, including any non-default port.
     /// Cloning the transport must produce a handle to the same QUIC connection.
-    pub fn new(quic_conn: T, settings: frame::Settings) -> Result<Self>
+    pub fn new(quic_conn: T, authority: impl TryInto<Authority>, settings: frame::Settings) -> Result<Self>
     where
         T: Clone,
     {
-        Self::reusable(quic_conn, settings, Arc::new(|_| {}), Arc::new(|_| {}))
+        Self::reusable(quic_conn, authority, settings, Arc::new(|_| {}), Arc::new(|_| {}))
     }
 
     /// The unidirectional accept loop invokes `error_cb` once when QUIC closes.
@@ -44,6 +48,7 @@ impl<T: Transport> H3Connection<T> {
     /// delivery. Callbacks run outside internal locks and should return promptly.
     pub fn reusable(
         quic_conn: T,
+        authority: impl TryInto<Authority>,
         settings: frame::Settings,
         error_cb: Arc<dyn Fn(H3Error) + Send + Sync>,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
@@ -51,6 +56,11 @@ impl<T: Transport> H3Connection<T> {
     where
         T: Clone,
     {
+        let authority = authority
+            .try_into()
+            .ok()
+            .filter(valid_authority)
+            .ok_or_else(|| H3ErrorCode::MessageError.stream("invalid connection authority"))?;
         let qpack = ArcQpack::new(&settings)?;
         let client_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
         let server_streams = ArcH3Streams::new(quic_conn.clone(), qpack.clone());
@@ -96,12 +106,17 @@ impl<T: Transport> H3Connection<T> {
             },
             goaway_cb.clone(),
         );
-        Ok(Self { quic_conn, qpack, control, client_streams, server_streams, goaway_cb })
+        Ok(Self { quic_conn, authority, qpack, control, client_streams, server_streams, goaway_cb })
     }
 
     /// Borrow the underlying transport.
     pub fn quic_connection(&self) -> &T {
         &self.quic_conn
+    }
+
+    /// The HTTPS authority used for locally initiated requests.
+    pub fn authority(&self) -> &Authority {
+        &self.authority
     }
 
     /// Stop admitting new peer requests immediately. The future completes

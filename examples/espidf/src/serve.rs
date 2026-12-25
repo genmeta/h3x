@@ -48,9 +48,9 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
     if native.alpn() != ALPN {
         return Err("server did not negotiate h3".into());
     }
-    let connection = http3_connection(native)?;
+    let connection = http3_connection(native, peer.name())?;
     let started = std::time::Instant::now();
-    let result = request(&connection, peer.name(), method, path, body).await;
+    let result = request(&connection, method, path, body).await;
     eprintln!("HTTP3 timing: response complete {:?}", started.elapsed());
     let reason = if result.is_ok() { "HTTP/3 request finished" } else { "HTTP/3 request failed" };
     connection.close(H3ErrorCode::NoError.into(), reason).await;
@@ -59,10 +59,10 @@ pub async fn fetch((_, peer, native): dquic::Connected, method: Method, path: &s
 }
 
 #[cfg(not(target_os = "espidf"))]
-async fn request(connection: &Connection, authority: &str, method: Method, path: &str, body: &[u8]) -> Result<(StatusCode, Vec<u8>), Error> {
+async fn request(connection: &Connection, method: Method, path: &str, body: &[u8]) -> Result<(StatusCode, Vec<u8>), Error> {
     let started = std::time::Instant::now();
     let request =
-        Request::builder().method(method.clone()).uri(format!("https://{authority}{path}"))
+        Request::builder().method(method.clone()).uri(path)
             .header(header::CONTENT_TYPE, "application/json").body(Full::new(Bytes::copy_from_slice(body)))?;
     let (writer, mut reader) = connection.execute(method.clone(), request.uri().clone()).await?;
     let writing = async {
@@ -95,9 +95,9 @@ async fn request(connection: &Connection, authority: &str, method: Method, path:
     Ok((parts.status, bytes))
 }
 
-pub(crate) fn http3_connection(native: ArcConnection) -> h3x::Result<Connection> {
+pub(crate) fn http3_connection(native: ArcConnection, authority: &str) -> h3x::Result<Connection> {
     // Use literal QPACK fields and a small field-section limit.
-    H3Connection::new(native, Settings::new(MAX_FIELD_SECTION_SIZE.into(), 0u32.into(), 0u32.into()))
+    H3Connection::new(native, authority, Settings::new(MAX_FIELD_SECTION_SIZE.into(), 0u32.into(), 0u32.into()))
 }
 
 pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {
@@ -118,7 +118,7 @@ pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {
 }
 
 /// Drive HTTP/3 on a connection accepted by a native dquic domain listener.
-pub async fn serve_connection<F, Fut>(native: ArcConnection, handler: F) -> Result<(), Error>
+pub async fn serve_connection<F, Fut>((_, local, native): dquic::Accepted, handler: F) -> Result<(), Error>
 where
     F: Fn(http::Request<Body>) -> Fut,
     Fut: std::future::Future<Output = Result<Response<Body>, Error>>,
@@ -130,7 +130,7 @@ where
     };
     #[cfg(target_os = "espidf")]
     crate::report_heap("HTTP/3 handshake complete");
-    let connection = http3_connection(native)?;
+    let connection = http3_connection(native, local.name())?;
     let (done, mut completed) = tokio::sync::mpsc::channel(1);
     let listening = connection.listen(|mut reader, writer| {
         let done = &done;

@@ -234,7 +234,7 @@ impl Transport for TestTransport {
 }
 
 fn connection(transport: TestTransport) -> H3Connection<TestTransport> {
-    H3Connection::new(transport, Settings::default()).unwrap()
+    H3Connection::new(transport, "example.com", Settings::default()).unwrap()
 }
 
 fn observe_errors(
@@ -243,12 +243,36 @@ fn observe_errors(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let conn = H3Connection::reusable(
         transport,
+        "example.com",
         Settings::default(),
         Arc::new(move |error| tx.send(error).unwrap()),
         Arc::new(|_| {}),
     )
     .unwrap();
     (conn, rx)
+}
+
+#[tokio::test]
+async fn pooled_connections_bind_the_service_name_including_the_port() {
+    let pool = crate::Pool::new(|name| async move {
+        assert_eq!(name, "example.com:8443");
+        Ok(TestTransport::new(
+            Some((
+                StreamId::new(Role::Client, Dir::Bi, 0),
+                (Io { pending_read: true, ..Io::default() }, Io::default()),
+            )),
+            None,
+        ))
+    });
+    let client = pool.get("example.com:8443").await.unwrap();
+    let (request, _response) = client.get("/items").await.unwrap();
+    assert_eq!(request.uri().unwrap(), "https://example.com:8443/items");
+    pool.add("[::1]:8443", TestTransport::new(None, None)).unwrap();
+    assert_eq!(pool.get("[::1]:8443").await.unwrap().authority(), "[::1]:8443");
+    for invalid in ["", "https://example.com", "name@example.com", "example.com:bad"] {
+        let error = H3Connection::new(TestTransport::new(None, None), invalid, Settings::default()).err().unwrap();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+    }
 }
 
 #[tokio::test]
@@ -531,7 +555,9 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
             active.fetch_sub(1, Ordering::SeqCst);
         })
     };
-    let conn = Arc::new(H3Connection::reusable(transport.clone(), Settings::default(), on_error, on_goaway).unwrap());
+    let conn = Arc::new(
+        H3Connection::reusable(transport.clone(), "example.com", Settings::default(), on_error, on_goaway).unwrap(),
+    );
     handle.set(Arc::downgrade(&conn)).unwrap();
     for expected in [Some(8), None] {
         assert_eq!(timeout(Duration::from_secs(1), observed.recv()).await.unwrap(), Some(expected));
@@ -556,6 +582,7 @@ async fn concurrent_local_and_peer_goaway_notify_once_and_apply_tighter_limits()
     let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let conn = H3Connection::reusable(
         transport,
+        "example.com",
         Settings::default(),
         Arc::new(|_| {}),
         Arc::new(move |frame| events.send(frame.id.inner()).unwrap()),
@@ -728,6 +755,7 @@ async fn short_writes_keep_queued_goaway_frames_in_order() {
     let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let connection = H3Connection::reusable(
         transport,
+        "example.com",
         Settings::default(),
         Arc::new(|_| {}),
         Arc::new(move |frame| events.send(frame.id.inner()).unwrap()),

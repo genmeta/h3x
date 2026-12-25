@@ -128,7 +128,7 @@ impl Session {
             drop(native.close(H3ErrorCode::GeneralProtocolError.into(), "DDNS requires h3"));
             return Err("DDNS did not negotiate h3".into());
         }
-        Ok(Self(serve::http3_connection(native)?))
+        Ok(Self(serve::http3_connection(native, authority)?))
     }
 
     async fn send(&self, request: Request<Full<Bytes>>) -> Result<Duration, Error> {

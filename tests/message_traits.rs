@@ -41,6 +41,7 @@ async fn receive(wire: Vec<u8>) -> h3x::Result<http::Response<Body>> {
 #[tokio::test]
 async fn informational_response_and_unknown_frames_before_final_headers() {
     let mut wire = vec![0x21, 2, 0xaa, 0xbb];
+    wire.extend(headers(&[(":status", "100")]));
     wire.extend(headers(&[(":status", "103"), ("link", "</style.css>")]));
     wire.extend(headers(&[(":status", "200"), ("content-length", "3")]));
     wire.extend([0, 3, b'a', b'b', b'c']);
@@ -104,12 +105,19 @@ async fn truncated_streaming_data_error_reaches_body_consumer() {
 #[tokio::test]
 async fn malformed_response_pseudo_headers_are_rejected() {
     for fields in [
+        vec![(":status", "099")],
+        vec![(":status", "600")],
+        vec![(":status", "999")],
         vec![(":status", "201"), (":status", "200")],
         vec![(":method", "GET"), (":status", "200")],
         vec![("x-tag", "a"), (":status", "200")],
     ] {
         assert_eq!(receive(headers(&fields)).await.unwrap_err().code, H3ErrorCode::MessageError);
     }
+    let mut wire = headers(&[(":status", "101")]);
+    wire.extend(headers(&[(":status", "200")]));
+    assert_eq!(receive(wire).await.unwrap_err().code, H3ErrorCode::MessageError);
+    assert_eq!(receive(headers(&[(":status", "599")])).await.unwrap().status(), 599);
 }
 
 #[tokio::test]

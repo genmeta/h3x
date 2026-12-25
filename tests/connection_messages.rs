@@ -18,6 +18,8 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             server
                 .listen(|mut request, mut response| async move {
                     assert_eq!(request.stream_id(), response.stream_id());
+                    assert_eq!(request.scheme()?, "https");
+                    assert_eq!(request.authority()?, "example.com");
                     let method = request.method()?;
                     if method == Method::OPTIONS {
                         assert_eq!(request.path()?, "*");
@@ -69,6 +71,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             }
             .unwrap();
             assert_eq!(req.method().unwrap(), method);
+            assert_eq!(req.authority().unwrap(), "example.com");
             assert_eq!(req.stream_id(), StreamId::new(Role::Client, qbase::sid::Dir::Bi, i as u64));
             assert_eq!(req.stream_id(), resp.stream_id());
             req.set_header(header::ACCEPT, HeaderValue::from_static("text/plain"));
@@ -91,6 +94,48 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             );
         }
         listening.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn submitted_target_is_validated_without_affecting_the_next_request() {
+    timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        for target in ["https://other.org/items", "https://example.com:8443/items", "http://example.com/items"] {
+            let (mut request, response) = client.get("/").await.unwrap();
+            request.set_uri(target.parse().unwrap());
+            request.shutdown().await.unwrap();
+            assert_eq!(response.head_ready().await.unwrap_err().code, H3ErrorCode::MessageError, "{target}");
+        }
+
+        let (empty, _) = client.get(http::Uri::builder().build().unwrap()).await.unwrap();
+        assert_eq!(empty.uri().unwrap(), "https://example.com/");
+        let (mut request, response) = client.get("https://EXAMPLE.com:443?q=1").await.unwrap();
+        request.shutdown().await.unwrap();
+        let (incoming, mut reply) = support::incoming(&server).await;
+        assert_eq!(incoming.path().unwrap(), "/?q=1");
+        reply.shutdown().await.unwrap();
+        response.head_ready().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn path_replacements_and_extended_connect_use_the_bound_authority() {
+    timeout(Duration::from_secs(2), async {
+        let (client, server) = support::connection_pair();
+        let (mut request, response) = client.connect("/chat").await.unwrap();
+        request.set_uri("/rooms?id=1".parse().unwrap()).set_protocol("websocket");
+        assert_eq!(request.uri().unwrap(), "https://example.com/rooms?id=1");
+        request.flush().await.unwrap();
+        let (incoming, mut reply) = support::incoming(&server).await;
+        assert_eq!(incoming.uri().unwrap(), "https://example.com/rooms?id=1");
+        assert_eq!(incoming.protocol().unwrap().as_deref(), Some("websocket"));
+        reply.shutdown().await.unwrap();
+        response.head_ready().await.unwrap();
     })
     .await
     .unwrap();
@@ -224,8 +269,8 @@ async fn pending_headers_and_slow_handlers_do_not_block_other_requests() {
         let _waiting = client.get("/waiting").await.unwrap();
         let (mut slow, _response) = client.get("/slow").await.unwrap();
         slow.shutdown().await.unwrap();
-        let (mut fast, response) = client.get("https://example.org/fast").await.unwrap();
-        assert_eq!(fast.authority().unwrap(), "example.org");
+        let (mut fast, response) = client.get("https://example.com/fast").await.unwrap();
+        assert_eq!(fast.authority().unwrap(), "example.com");
         fast.shutdown().await.unwrap();
         response.head_ready().await.unwrap();
         assert_eq!(response.status().unwrap(), StatusCode::NO_CONTENT);

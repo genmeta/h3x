@@ -87,6 +87,7 @@ impl Response<Write> {
         Self::from_parts(stream_id, head, body)
     }
 
+    /// Set the final response status (200–599) before submission.
     pub fn set_status(&self, status: StatusCode) -> &Self {
         self.head.map_inplace(|head| head.status = status);
         self
@@ -137,6 +138,9 @@ impl Response<Read> {
                 b":status" => {
                     let value = StatusCode::from_bytes(&field.value)
                         .map_err(|_| H3ErrorCode::MessageError.stream("invalid :status"))?;
+                    if value == StatusCode::SWITCHING_PROTOCOLS || value.as_u16() > 599 {
+                        return Err(H3ErrorCode::MessageError.stream("invalid HTTP/3 :status"));
+                    }
                     if status.replace(value).is_some() {
                         return Err(H3ErrorCode::MessageError.stream("duplicate :status"));
                     }
