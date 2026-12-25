@@ -3,14 +3,11 @@ use std::{future::poll_fn, pin::pin, task::Poll};
 use qtransport::{GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{
-    super::{ArcH3ReadStream, reader::NextFrame},
-    ReadRequest, ReadResponse, response_body_allowed,
-};
+use super::{super::ArcH3ReadStream, BodyLength, ReadRequest, ReadResponse};
 use crate::{
     ArcHead, ArcQpack, ArcWndBuf, H3Error, H3ErrorCode, Result, Trailers, Transport,
     core::{Read, request::Request, response::Response},
-    frame::{FrameType, MAX_DATA_CHUNK},
+    frame::{FrameType, H3Frame, MAX_DATA_CHUNK},
     qpack::Field,
 };
 
@@ -50,18 +47,36 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         qpack: &ArcQpack,
         body: &mut ArcWndBuf,
         trailers: &Trailers,
-        allowed: bool,
+        mut length: BodyLength,
     ) -> Result<()> {
-        if allowed {
+        if !matches!(length, BodyLength::NoBody) {
             loop {
-                let frame = self.receive(qpack, async |stream| stream.read_next_frame(qpack).await).await?;
+                let frame = self
+                    .receive(qpack, async |stream| stream.read_frame().await.map_err(H3Error::from_stream_io))
+                    .await?;
                 match frame {
-                    Some(NextFrame::Data(len)) => self.read_data(qpack, len, body).await?,
-                    Some(NextFrame::Trailer(fields)) => {
+                    Some(H3Frame::Data(frame)) => {
+                        let len = frame.payload.0;
+                        length.consume(len)?;
+                        self.read_data(qpack, len, body).await?;
+                    }
+                    Some(H3Frame::Headers(frame)) => {
+                        length.finish()?;
+                        let fields = self
+                            .receive(qpack, async |stream| {
+                                stream.decode(qpack, frame.payload, Trailers::parse_fields).await
+                            })
+                            .await?;
                         *trailers.lock() = fields;
                         break;
                     }
-                    None => return body.shutdown().await.map_err(H3Error::from_stream_io),
+                    Some(_) => {
+                        return Err(H3ErrorCode::FrameUnexpected.connection("frame is not allowed on a request stream"));
+                    }
+                    None => {
+                        length.finish()?;
+                        return body.shutdown().await.map_err(H3Error::from_stream_io);
+                    }
                 }
             }
         }
@@ -69,7 +84,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         let next =
             self.receive(qpack, async |stream| stream.next_known_type().await.map_err(H3Error::from_stream_io)).await?;
         if let Some(ty) = next {
-            if !allowed && matches!(ty, FrameType::Data | FrameType::Headers) {
+            if matches!(length, BodyLength::NoBody) && matches!(ty, FrameType::Data | FrameType::Headers) {
                 return Err(H3ErrorCode::MessageError.stream("response cannot have a body or trailers"));
             }
             return Err(H3ErrorCode::FrameUnexpected.connection("unexpected frame at end of message"));
@@ -109,14 +124,21 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
 
 impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T> {
     async fn read_request(mut self, mut request: Request<Read>, qpack: ArcQpack) -> Result<()> {
-        let head = self.read_head(&qpack, Request::parse_head).await.map_err(|error| {
-            let error = self.fail(&qpack, &request.body, error);
-            request.head.error(error.clone());
-            error
-        })?;
+        let (head, length) = self
+            .read_head(&qpack, Request::parse_head)
+            .await
+            .and_then(|head| {
+                let length = BodyLength::request(&head)?;
+                Ok((head, length))
+            })
+            .map_err(|error| {
+                let error = self.fail(&qpack, &request.body, error);
+                request.head.error(error.clone());
+                error
+            })?;
         request.head.map_inplace(|parts| *parts = head);
         request.head.submit();
-        self.read_body(&qpack, &mut request.body, &request.trailers, true)
+        self.read_body(&qpack, &mut request.body, &request.trailers, length)
             .await
             .map_err(|error| self.fail(&qpack, &request.body, error))
     }
@@ -129,12 +151,18 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
         request: ArcHead<http::request::Parts>,
         qpack: ArcQpack,
     ) -> Result<()> {
-        let (head, allowed) = async {
+        let (head, length) = async {
             loop {
-                let head = self.read_head(&qpack, Response::parse_head).await?;
+                let mut head = self.read_head(&qpack, Response::parse_head).await?;
+                let length = request.map(|parts| {
+                    // RFC 9110 §9.3.6: clients ignore Content-Length on successful CONNECT.
+                    if parts.method == http::Method::CONNECT && head.status.is_success() {
+                        head.headers.remove(http::header::CONTENT_LENGTH);
+                    }
+                    BodyLength::response(&parts.method, &head)
+                })??;
                 if !head.status.is_informational() {
-                    let allowed = request.map(|parts| response_body_allowed(&parts.method, head.status))?;
-                    break Ok((head, allowed));
+                    break Ok((head, length));
                 }
                 tokio::task::yield_now().await;
             }
@@ -148,7 +176,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
         drop(request);
         response.head.map_inplace(|parts| *parts = head);
         response.head.submit();
-        self.read_body(&qpack, &mut response.body, &response.trailers, allowed)
+        self.read_body(&qpack, &mut response.body, &response.trailers, length)
             .await
             .map_err(|error| self.fail(&qpack, &response.body, error))
     }

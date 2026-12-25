@@ -48,6 +48,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         let sending = tokio::spawn(sending);
         request.set_method(Method::POST).set_uri("https://example.com/upload".parse().unwrap());
         let payload = vec![42; MAX_DATA_CHUNK + 17];
+        request.set_header(header::CONTENT_LENGTH, payload.len().into());
         request.write_all(&payload).await.unwrap();
         request.set_trailer(header::ETAG, HeaderValue::from_static("done"));
         request.shutdown().await.unwrap();
@@ -69,6 +70,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(8)));
         let sending = tokio::spawn(reply.write_response(response.clone(), incoming.head.clone(), qb));
         response.set_status(StatusCode::CREATED);
+        response.set_header(header::CONTENT_LENGTH, 2.into());
         response.write_all(b"ok").await.unwrap();
         response.set_trailer(header::ETAG, HeaderValue::from_static("created"));
         response.shutdown().await.unwrap();
@@ -86,6 +88,134 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn request_length_errors_do_not_deliver_invalid_data_or_wait_for_trailers() {
+    for (length, tail) in [
+        ("+2", &[][..]),
+        ("3", &[]),
+        ("2", &[0, 2, b'x', b'y']),
+        // A premature trailer section references a dynamic entry that never arrives.
+        ("3", &[1, 3, 2, 0, 0x80]),
+    ] {
+        let client = Quic::new(Role::Client);
+        let server = Quic::new(Role::Server);
+        let (read, wire) = client.queue(8);
+        server.push(wire.clone(), read);
+        let (_, (mut send, _)) = Active::new(client, qpack()).open_bi().await.unwrap();
+        let (_, (_, recv)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
+        let fields = [
+            field(b":method", b"POST"),
+            field(b":scheme", b"https"),
+            field(b":authority", b"example.org"),
+            field(b":path", b"/"),
+            field(b"content-length", length.as_bytes()),
+        ];
+        write_headers(&mut send, &qpack(), &fields).await;
+        send.write_data_frame(b"ab").await.unwrap();
+        send.write_all(tail).await.unwrap();
+        let mut request = incoming_request();
+        let error = recv.read_request(request.clone(), qpack()).now_or_never().unwrap().unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+        assert!(!error.is_connection());
+        if length == "+2" {
+            assert_eq!(request.head_ready().await, Err(error.clone()));
+        } else {
+            request.head_ready().await.unwrap();
+        }
+        assert_eq!(H3Error::from_stream_io(request.read_u8().await.unwrap_err()), error);
+        assert!(request.trailers().is_empty());
+        if length == "2" {
+            assert_eq!(&*wire.0.bytes.lock().unwrap(), b"xy");
+        }
+    }
+}
+
+#[tokio::test]
+async fn outgoing_content_length_is_checked_before_headers_data_and_trailers() {
+    for (method, length) in [(Method::GET, "1"), (Method::POST, "+2"), (Method::POST, "1"), (Method::POST, "3")] {
+        let io = Quic::new(Role::Client);
+        let (_, wire) = io.queue(8);
+        let (_, (send, _)) = Active::new(io, qpack()).open_bi().await.unwrap();
+        let message = http::Request::builder()
+            .method(method.clone())
+            .uri("https://example.org/")
+            .header(header::CONTENT_LENGTH, length)
+            .body(ArcWndBuf::with_capacity(4))
+            .unwrap();
+        let mut request = Request::from_http(sid(8), message);
+        request.write_all(b"ab").await.unwrap();
+        request.set_trailer(header::ETAG, HeaderValue::from_static("done"));
+        request.shutdown().await.unwrap();
+        let error = send.write_request(request, qpack()).await.unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+        assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
+        let bytes = std::mem::take(&mut *wire.0.bytes.lock().unwrap());
+        if method == Method::GET || length == "+2" {
+            assert!(bytes.is_empty());
+        } else {
+            let mut frames = bytes.as_slice();
+            assert_eq!(crate::frame::be_frame_type(&mut frames).await.unwrap(), Some(crate::frame::FrameType::Headers));
+            let len = crate::frame::be_frame_length(&mut frames).await.unwrap().inner() as usize;
+            assert_eq!(
+                &frames[len..],
+                if length == "1" {
+                    &[][..]
+                } else {
+                    &[0, 2, b'a', b'b']
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn outgoing_responses_reject_illegal_or_mismatched_content_length() {
+    for (method, status, length) in [
+        (Method::GET, StatusCode::CONTINUE, "0"),
+        (Method::GET, StatusCode::NO_CONTENT, "0"),
+        (Method::CONNECT, StatusCode::OK, "0"),
+        (Method::HEAD, StatusCode::OK, "-1"),
+        (Method::GET, StatusCode::OK, "1"),
+        (Method::GET, StatusCode::OK, "3"),
+    ] {
+        let io = Quic::new(Role::Server);
+        let (_, wire) = io.queue(8);
+        let (_, (reply, _)) = Passive::new(io, qpack()).accept_bi().await.unwrap();
+        let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(4)));
+        response.set_status(status).set_header(header::CONTENT_LENGTH, HeaderValue::from_static(length));
+        response.write_all(b"ab").await.unwrap();
+        response.shutdown().await.unwrap();
+        let error = reply.write_response(response, request_head(method), qpack()).await.unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+        assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
+        assert_eq!(wire.0.bytes.lock().unwrap().is_empty(), matches!(length, "0" | "-1"));
+    }
+}
+
+#[tokio::test]
+async fn connect_response_length_is_ignored_only_for_successful_tunnels() {
+    for status in [b"200", b"403"] {
+        let client = Quic::new(Role::Client);
+        let server = Quic::new(Role::Server);
+        let (read, write) = client.queue(8);
+        server.push(write, read);
+        let (_, (_, recv)) = Active::new(client, qpack()).open_bi().await.unwrap();
+        let (_, (mut reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
+        write_headers(&mut reply, &qpack(), &[field(b":status", status), field(b"content-length", b"0")]).await;
+        reply.write_data_frame(b"data").await.unwrap();
+        let mut response = incoming_response();
+        let result = recv.read_response(response.clone(), request_head(Method::CONNECT), qpack()).await;
+        if status == b"200" {
+            result.unwrap();
+            let mut data = Vec::new();
+            response.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, b"data");
+        } else {
+            assert_eq!(result.unwrap_err().code, H3ErrorCode::MessageError);
+        }
+    }
 }
 
 #[tokio::test]
@@ -197,7 +327,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
         .unwrap(),
         Some(true)
     );
-    assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
+    assert_eq!(recv.read_frame().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -227,7 +357,7 @@ async fn options_and_informational_responses_send_only_headers() {
             .unwrap(),
             Some(true)
         );
-        assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
+        assert_eq!(recv.read_frame().await.unwrap(), None);
     }
 }
 
@@ -244,6 +374,9 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         let (_, (_, recv)) = Active::new(client, qpack()).open_bi().await.unwrap();
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
         response.set_status(status);
+        if status != StatusCode::NO_CONTENT {
+            response.set_header(header::CONTENT_LENGTH, 123.into());
+        }
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();
         let head = request_head(method);
@@ -253,6 +386,9 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         let mut result = incoming_response();
         recv.clone().read_response(result.clone(), head.clone(), qpack()).await.unwrap();
         assert_eq!(result.status().unwrap(), status);
+        if status != StatusCode::NO_CONTENT {
+            assert_eq!(result.headers().unwrap()[header::CONTENT_LENGTH], "123");
+        }
         assert_eq!(result.read(&mut [0]).await.unwrap(), 0);
         assert!(result.trailers().is_empty());
 

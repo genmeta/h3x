@@ -21,8 +21,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
     ArcQpack, H3Error, H3ErrorCode, Role, Settings, Transport,
+    frame::H3Frame,
     qpack::{Field, codec::instruction::DecoderInstruction},
-    stream::{ArcH3ReadStream, ArcH3Streams, ArcH3WriteStream, reader::NextFrame},
+    stream::{ArcH3ReadStream, ArcH3Streams, ArcH3WriteStream},
     unit::borrow_field,
 };
 
@@ -389,16 +390,17 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
     write_headers(&mut send, &qa, &tail).await;
     send.shutdown().await.unwrap();
     assert_eq!(recv.read_header_frame(&qb, |fields| Ok(fields.eq(head.iter().cloned()))).await.unwrap(), Some(true));
-    assert_eq!(recv.read_next_frame(&qb).await.unwrap(), Some(NextFrame::Data(data.len())));
+    let Some(H3Frame::Data(frame)) = recv.read_frame().await.unwrap() else {
+        panic!("expected DATA");
+    };
+    assert_eq!(frame.payload.0, data.len());
     let mut payload = vec![0; data.len()];
     recv.read_exact(&mut payload).await.unwrap();
     assert_eq!(payload, data);
-    let Some(NextFrame::Trailer(trailers)) = recv.read_next_frame(&qb).await.unwrap() else {
-        panic!("expected trailers");
-    };
+    let trailers = recv.read_header_frame(&qb, crate::Trailers::parse_fields).await.unwrap().unwrap();
     assert_eq!(trailers.len(), 1);
     assert_eq!(trailers["x-trailer"], "ok");
-    assert_eq!(recv.read_next_frame(&qb).await.unwrap(), None);
+    assert_eq!(recv.read_frame().await.unwrap(), None);
     let status = [field(b":status", b"200")];
     write_headers(&mut reply, &qb, &status).await;
     reply.write_trailer_frame(&qb, &crate::Trailers::default()).await.unwrap();
@@ -407,7 +409,7 @@ async fn qpack_fields_data_and_trailers_round_trip_in_both_directions() {
         response.read_header_frame(&qa, |fields| Ok(fields.eq(status.iter().cloned()))).await.unwrap(),
         Some(true)
     );
-    assert_eq!(response.read_next_frame(&qa).await.unwrap(), None);
+    assert_eq!(response.read_frame().await.unwrap(), None);
     drop((send, response, reply, recv));
     assert!(feedback(&qa).is_empty() && feedback(&qb).is_empty());
 }

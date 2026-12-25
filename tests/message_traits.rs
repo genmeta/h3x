@@ -1,9 +1,8 @@
 use support::connection_pair;
 mod support;
 
-use bytes::Bytes;
-use h3x::{Body, H3ErrorCode, ReadResponse, WriteResponse};
-use http_body_util::{BodyExt, Full};
+use h3x::{Body, H3Error, H3ErrorCode, ReadResponse};
+use http_body_util::BodyExt;
 use qtransport::StopSending;
 use tokio::io::AsyncWriteExt;
 
@@ -52,25 +51,51 @@ async fn informational_response_and_unknown_frames_before_final_headers() {
 }
 
 #[tokio::test]
-async fn content_length_does_not_change_body_storage_or_current_validation() {
-    for length in ["0", "2", "4", "invalid"] {
-        let (client, server) = connection_pair();
-        let (mut req, rs) = client.get("/").await.unwrap();
-        req.shutdown().await.unwrap();
-        let (_request, ws) = support::incoming(&server).await;
-        let response = http::Response::builder()
-            .header("content-length", length)
-            .body(Full::new(Bytes::from_static(b"abc")).map_err(Into::into).boxed_unsync())
-            .unwrap();
-        ws.write_response(response, http::Method::GET).await.unwrap();
-        let response = rs.read_response(http::Method::GET).await.unwrap();
-        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "abc");
+async fn invalid_content_length_fails_before_publishing_headers() {
+    for length in ["", "-1", "+1", "1.0", "1 2", "1, 1", "invalid", "18446744073709551616"] {
+        let error = receive(headers(&[(":status", "200"), ("content-length", length)])).await.unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError, "{length:?}");
+        assert!(matches!(error, H3Error::Stream(_)));
+    }
+    for second in ["0", "1"] {
+        let error = receive(headers(&[(":status", "200"), ("content-length", "0"), ("content-length", second)]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, H3ErrorCode::MessageError);
+    }
+    for status in ["103", "204"] {
+        let mut wire = headers(&[(":status", status), ("content-length", "0")]);
+        if status == "103" {
+            wire.extend(headers(&[(":status", "200")]));
+        }
+        assert_eq!(receive(wire).await.unwrap_err().code, H3ErrorCode::MessageError);
+    }
+}
+
+#[tokio::test]
+async fn content_length_counts_only_data_and_checks_fin_and_trailers() {
+    for (length, trailers) in [("0", false), ("2", false), ("4", false), ("4", true), ("003", true)] {
+        let mut wire = headers(&[(":status", "200"), ("content-length", length)]);
+        wire.extend([0, 1, b'a', 0x21, 1, 42, 0, 2, b'b', b'c', 0, 0]);
+        if trailers {
+            wire.extend(headers(&[("x-checksum", "ok")]));
+        }
+        let received = receive(wire).await.unwrap().into_body().collect().await;
+        if length == "003" {
+            let received = received.unwrap();
+            assert_eq!(received.trailers().unwrap()["x-checksum"], "ok");
+            assert_eq!(received.to_bytes(), "abc");
+        } else {
+            let error = received.unwrap_err().downcast::<H3Error>().unwrap();
+            assert_eq!(error.code, H3ErrorCode::MessageError, "{length}");
+            assert!(matches!(*error, H3Error::Stream(_)));
+        }
     }
 }
 
 #[tokio::test]
 async fn truncated_streaming_data_error_reaches_body_consumer() {
-    let mut wire = headers(&[(":status", "200")]);
+    let mut wire = headers(&[(":status", "200"), ("content-length", "4")]);
     wire.extend([0, 4, b'a']);
     let error = receive(wire).await.unwrap().into_body().collect().await.unwrap_err();
     assert_eq!(error.downcast_ref::<h3x::H3Error>().unwrap().code, H3ErrorCode::FrameError);
