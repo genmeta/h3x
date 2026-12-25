@@ -5,7 +5,7 @@ use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,
-    head::{self, ArcHead},
+    head::{self, ArcHead, Safe},
     trailers::Trailers,
 };
 use crate::{ArcWndBuf, H3Error, H3ErrorCode, Result, qpack::Field};
@@ -246,14 +246,7 @@ impl Request<Read> {
                 name if name.starts_with(b":") => {
                     return Err(H3ErrorCode::MessageError.stream("undefined request pseudo-header"));
                 }
-                name => {
-                    let name = HeaderName::from_lowercase(name)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header name"))?;
-                    let mut value = HeaderValue::from_maybe_shared(field.value)
-                        .map_err(|_| H3ErrorCode::MessageError.stream("invalid header value"))?;
-                    value.set_sensitive(field.never_index);
-                    request.headers_mut().append(name, value);
-                }
+                _ => Safe::Request.append(request.headers_mut(), field)?,
             }
         }
 

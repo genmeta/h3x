@@ -11,7 +11,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::rejected;
 use crate::{
     ArcQpack, Goaway, H3Error, H3ErrorCode, Trailers, Transport,
-    core::head,
+    core::head::{self, Safe},
     frame::{Data, Frame, Headers, Write as _},
     qpack::Field,
 };
@@ -73,6 +73,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
             if trailers.is_empty() {
                 return Ok(());
             }
+            Safe::Trailers.validate(&trailers)?;
             self.encode_headers(qpack, || head::fields([], &trailers))?
         };
         self.write_header_frame(headers).await

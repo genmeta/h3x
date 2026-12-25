@@ -11,7 +11,7 @@ use crate::{ArcWndBuf, H3Error, H3ErrorCode};
 #[tokio::test]
 async fn dropping_window_clones_does_not_change_io_or_terminal_state() {
     use tokio::io::AsyncWriteExt;
-    let mut window = ArcWndBuf::new(1);
+    let mut window = ArcWndBuf::with_capacity(1);
     drop(window.clone());
     window.write_bytes(Bytes::from_static(b"a")).await.unwrap();
     window.shutdown().await.unwrap();
@@ -19,7 +19,7 @@ async fn dropping_window_clones_does_not_change_io_or_terminal_state() {
     assert_eq!(window.read_chunk(1).await.unwrap(), "a");
     assert!(window.read_chunk(1).await.unwrap().is_empty());
 
-    let failed = ArcWndBuf::new(1);
+    let failed = ArcWndBuf::with_capacity(1);
     failed.error(H3ErrorCode::MessageError.stream("invalid message"));
     drop(failed.clone());
     assert_eq!(H3Error::from_stream_io(failed.read_chunk(1).await.unwrap_err()).code, H3ErrorCode::MessageError);
@@ -30,7 +30,7 @@ async fn owned_bytes_are_shared_and_backpressure_subsequent_writes() {
     use tokio::io::AsyncWriteExt;
     let initial = Bytes::from(vec![42; 4]);
     let address = initial.as_ptr();
-    let window = ArcWndBuf::new(4);
+    let window = ArcWndBuf::with_capacity(4);
     window.write_bytes(initial).await.unwrap();
     let mut writer = window.clone();
     let mut cx = Context::from_waker(Waker::noop());
@@ -49,7 +49,7 @@ async fn owned_bytes_are_shared_and_backpressure_subsequent_writes() {
 async fn mixed_writes_preserve_order_across_chunk_and_async_reads() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut window = ArcWndBuf::new(6);
+    let mut window = ArcWndBuf::with_capacity(6);
     window.write_all(b"ab").await.unwrap();
     window.write_bytes(Bytes::from_static(b"cd")).await.unwrap();
     window.write_all(b"ef").await.unwrap();
@@ -96,7 +96,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
             })
             .collect::<Vec<_>>(),
     );
-    let mut window = ArcWndBuf::new(capacity);
+    let mut window = ArcWndBuf::with_capacity(capacity);
     let mut cx = Context::from_waker(Waker::noop());
     let mut written = 0;
     let mut read = 0;
@@ -176,7 +176,7 @@ fn exercise_window(capacity: usize, input_size: usize, read_sizes: &[usize], cop
 async fn resumed_owned_write_shares_one_chunk_and_exposes_only_accepted_bytes() {
     use tokio::io::AsyncWriteExt;
 
-    let mut window = ArcWndBuf::new(4);
+    let mut window = ArcWndBuf::with_capacity(4);
     let backing = Bytes::from(vec![1, 2, 3, 4, 5, 6, 7, 8]);
     let mut input = backing.clone();
     let mut cx = Context::from_waker(Waker::noop());

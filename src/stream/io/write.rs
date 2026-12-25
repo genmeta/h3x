@@ -7,6 +7,7 @@ use crate::{
     ArcHead, ArcQpack, ArcWndBuf, H3Error, Result, Trailers, Transport,
     core::{
         Write,
+        head::Safe,
         request::{self, Request},
         response::{self, Response},
     },
@@ -35,10 +36,12 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
     async fn write_request(mut self, mut request: Request<Write>, qpack: ArcQpack) -> Result<()> {
         async {
             request.head_ready().await?;
-            let (method, headers) = request
-                .head
-                .map(|head| (head.method.clone(), self.encode_headers(&qpack, || request::fields(head))))?;
-            self.write_header_frame(headers?).await?;
+            let (method, headers) = request.head.map(|head| -> Result<_> {
+                Safe::Request.validate(&head.headers)?;
+                let headers = self.encode_headers(&qpack, || request::fields(head))?;
+                Ok((head.method.clone(), headers))
+            })??;
+            self.write_header_frame(headers).await?;
             if method == Method::GET {
                 request.body.shutdown().await.map_err(H3Error::from_stream_io)?;
             } else {
@@ -62,9 +65,12 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             response.head_ready().await?;
             let method = request.map(|parts| parts.method.clone())?;
             drop(request);
-            let (status, headers) =
-                response.head.map(|head| (head.status, self.encode_headers(&qpack, || response::fields(head))))?;
-            self.write_header_frame(headers?).await?;
+            let (status, headers) = response.head.map(|head| -> Result<_> {
+                Safe::Response.validate(&head.headers)?;
+                let headers = self.encode_headers(&qpack, || response::fields(head))?;
+                Ok((head.status, headers))
+            })??;
+            self.write_header_frame(headers).await?;
             if matches!(method, Method::HEAD | Method::OPTIONS)
                 || status.is_informational()
                 || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)

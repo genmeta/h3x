@@ -4,9 +4,81 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName, HeaderValue};
 
-use crate::{H3Error, Result, qpack::Field};
+use crate::{H3Error, H3ErrorCode, Result, qpack::Field};
+
+pub(crate) enum Safe {
+    Request,
+    Response,
+    Trailers,
+}
+
+impl Safe {
+    fn validate_field(&self, name: &HeaderName, value: &HeaderValue) -> Result<()> {
+        let value = value.as_bytes();
+        if matches!(value, [b' ' | b'\t', ..] | [.., b' ' | b'\t']) {
+            return Err(H3ErrorCode::MessageError.stream("field value starts or ends with whitespace"));
+        }
+
+        // RFC 9114 §4.2 only permits TE in request headers, with the value "trailers".
+        match name.as_str() {
+            "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "http2-settings" => {
+                return Err(H3ErrorCode::MessageError.stream("connection-specific field in HTTP/3"));
+            }
+            "te" if !matches!(self, Self::Request) || !value.eq_ignore_ascii_case(b"trailers") => {
+                return Err(H3ErrorCode::MessageError.stream("invalid TE field in HTTP/3"));
+            }
+            _ => {}
+        }
+
+        // RFC 9110 §6.5.1: these fields must be processed before the content.
+        if matches!(self, Self::Trailers)
+            && matches!(
+                name.as_str(),
+                "host"
+                    | "content-length"
+                    | "trailer"
+                    | "content-encoding"
+                    | "content-range"
+                    | "content-type"
+                    | "authorization"
+                    | "proxy-authorization"
+                    | "proxy-authenticate"
+                    | "www-authenticate"
+                    | "cookie"
+                    | "set-cookie"
+                    | "cache-control"
+                    | "expect"
+                    | "max-forwards"
+                    | "range"
+                    | "if-match"
+                    | "if-none-match"
+                    | "if-modified-since"
+                    | "if-unmodified-since"
+                    | "if-range"
+            )
+        {
+            return Err(H3ErrorCode::MessageError.stream("header field is not allowed in trailers"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate(&self, headers: &HeaderMap) -> Result<()> {
+        headers.iter().try_for_each(|(name, value)| self.validate_field(name, value))
+    }
+
+    pub(super) fn append(&self, headers: &mut HeaderMap, field: Field) -> Result<()> {
+        let name = HeaderName::from_lowercase(&field.name)
+            .map_err(|_| H3ErrorCode::MessageError.stream("invalid field name"))?;
+        let mut value = HeaderValue::from_maybe_shared(field.value)
+            .map_err(|_| H3ErrorCode::MessageError.stream("invalid field value"))?;
+        self.validate_field(&name, &value)?;
+        value.set_sensitive(field.never_index);
+        headers.try_append(name, value).map_err(|_| H3ErrorCode::ExcessiveLoad.stream("too many fields"))?;
+        Ok(())
+    }
+}
 
 /// Pseudo-headers precede regular fields, including repeated values.
 pub(crate) fn fields<'a>(
