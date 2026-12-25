@@ -161,8 +161,10 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     );
     let decoder = qpack();
     assert_eq!(
-        recv.read_header_frame(&decoder).await.unwrap(),
-        Some(vec![field(b":method", b"GET"), field(b":path", b"/")])
+        recv.read_header_frame(&decoder, |fields| {
+            Ok(fields.eq([field(b":method", b"GET"), field(b":path", b"/")]))
+        }).await.unwrap(),
+        Some(true)
     );
     assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
 }
@@ -190,8 +192,10 @@ async fn options_and_informational_responses_send_only_headers() {
             .unwrap();
         let decoder = qpack();
         assert_eq!(
-            recv.read_header_frame(&decoder).await.unwrap(),
-            Some(vec![field(b":status", status.as_str().as_bytes())])
+            recv.read_header_frame(&decoder, |fields| {
+                Ok(fields.eq([field(b":status", status.as_str().as_bytes())]))
+            }).await.unwrap(),
+            Some(true)
         );
         assert_eq!(recv.read_next_frame(&decoder).await.unwrap(), None);
     }

@@ -78,7 +78,7 @@ async fn merged_counts_and_every_section_ack_are_accepted_by_the_real_encoder() 
     for (id, payload) in sections {
         let (offset, prefix) = decoder.begin_decode(id, &payload).unwrap();
         assert!(matches!(
-            decoder.poll_registered_decode(id, prefix, &payload[offset..], &mut cx),
+            decoder.poll_registered_decode(&mut cx, id, prefix, &payload[offset..], |_| ()),
             Poll::Ready(Ok(_))
         ));
     }
@@ -139,7 +139,7 @@ async fn count_progress_stays_before_ack_even_with_interleaved_insertions() {
             .unwrap();
         let (offset, prefix) = decoder.begin_decode(n * 4, &payload).unwrap();
         assert!(matches!(
-            decoder.poll_registered_decode(n * 4, prefix, &payload[offset..], &mut cx),
+            decoder.poll_registered_decode(&mut cx, n * 4, prefix, &payload[offset..], |_| ()),
             Poll::Ready(Ok(_))
         ));
     }
@@ -197,7 +197,7 @@ async fn blocked_feedback_writer_backpressures_ack_burst_and_preserves_cancellat
             let complete = complete.clone();
             tokio::spawn(async move {
                 for n in 0..10000 {
-                    qpack.decode(n * 4, payload.clone()).await?;
+                    qpack.decode(n * 4, payload.clone(), |_| Ok(())).await?;
                     complete.store(n as usize + 1, Ordering::SeqCst);
                 }
                 Ok::<_, H3Error>(())
@@ -315,7 +315,7 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
     for n in 0..filled {
         let (offset, prefix) = decoder.begin_decode(n as u64 * 4, &payload).unwrap();
         assert!(matches!(
-            decoder.poll_registered_decode(n as u64 * 4, prefix, &payload[offset..], &mut cx),
+            decoder.poll_registered_decode(&mut cx, n as u64 * 4, prefix, &payload[offset..], |_| ()),
             Poll::Ready(Ok(_))
         ));
     }
@@ -325,7 +325,7 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
     // advertised dynamic-blocked limit is zero.
     assert!(
         decoder
-            .poll_registered_decode(id, prefix, &payload[offset..], &mut cx)
+            .poll_registered_decode(&mut cx, id, prefix, &payload[offset..], |_| panic!("no ACK space"))
             .is_pending()
     );
     decoder
@@ -345,7 +345,7 @@ fn insertion_progress_remains_available_when_ack_storage_is_full() {
     );
     assert_eq!(wakes.len(), 1);
     assert!(matches!(
-        decoder.poll_registered_decode(id, prefix, &payload[offset..], &mut cx),
+        decoder.poll_registered_decode(&mut cx, id, prefix, &payload[offset..], |_| ()),
         Poll::Ready(Ok(_))
     ));
     assert_eq!(
@@ -406,7 +406,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
         let prefilled = decoder::MAX_PENDING_FEEDBACK / 2 - 1;
         for id in 0..prefilled {
             qpack
-                .decode(id as u64 * 4, payload.clone())
+                .decode(id as u64 * 4, payload.clone(), |_| Ok(()))
                 .now_or_never()
                 .expect("initial ACKs must fit without a writer")
                 .unwrap();
@@ -423,7 +423,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
             let blocked = blocked.clone();
             decoding.spawn(async move {
                 let first_id = ((prefilled + worker * sections_per_worker) * 4) as u64;
-                let first = qpack.decode(first_id, payload.clone());
+                let first = qpack.decode(first_id, payload.clone(), |_| Ok(()));
                 tokio::pin!(first);
                 assert!(futures::poll!(&mut first).is_pending());
                 blocked.send(()).await.unwrap();
@@ -432,7 +432,7 @@ async fn check_concurrent_feedback(workers: usize, sections_per_worker: usize) {
                 complete.fetch_add(1, Ordering::SeqCst);
                 for sequence in 1..sections_per_worker {
                     let id = first_id + sequence as u64 * 4;
-                    qpack.decode(id, payload.clone()).await?;
+                    qpack.decode(id, payload.clone(), |_| Ok(())).await?;
                     complete.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok::<_, H3Error>(())
@@ -568,8 +568,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
                 // table update and emit a self-contained literal field section.
                 let (offset,prefix)=peer.begin_decode(n*4,&wire).unwrap();
                 assert_eq!(prefix.required_insert_count,0);
-                let Poll::Ready(Ok(fields))=peer.poll_registered_decode(n*4,prefix,&wire[offset..],&mut cx) else { panic!("literal fallback blocked or failed"); };
-                assert_eq!(fields,vec![expected]);
+                let Poll::Ready(Ok(true))=peer.poll_registered_decode(&mut cx, n*4,prefix,&wire[offset..], |fields| fields.eq([expected])) else { panic!("literal fallback blocked or failed"); };
             }
         }
         assert_eq!(full.load(Ordering::SeqCst),100_000-(MAX_PENDING_INSTRUCTION-1));
@@ -587,8 +586,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         }
         for (id,wire,expected) in dynamic {
             let (offset,prefix)=peer.begin_decode(id,&wire).unwrap();
-            let Poll::Ready(Ok(fields))=peer.poll_registered_decode(id,prefix,&wire[offset..],&mut cx) else { panic!("queued dynamic section failed"); };
-            assert_eq!(fields,vec![expected]);
+            let Poll::Ready(Ok(true))=peer.poll_registered_decode(&mut cx, id,prefix,&wire[offset..], |fields| fields.eq([expected])) else { panic!("queued dynamic section failed"); };
         }
         for instruction in peer.take_feedback().0 {
             qpack.with_state(|state|state.encoder.on_decoder_instruction(instruction)).unwrap();
@@ -600,8 +598,7 @@ async fn blocked_encoder_queue_falls_back_without_failure_and_resumes_dynamic_en
         peer.on_encoder_instruction(instruction).unwrap();
         let (offset,prefix)=peer.begin_decode(400_000,&wire).unwrap();
         assert!(prefix.required_insert_count>0);
-        let Poll::Ready(Ok(fields))=peer.poll_registered_decode(400_000,prefix,&wire[offset..],&mut cx) else { panic!("dynamic compression did not resume"); };
-        assert_eq!(fields,vec![expected]);
+        let Poll::Ready(Ok(true))=peer.poll_registered_decode(&mut cx, 400_000,prefix,&wire[offset..], |fields| fields.eq([expected])) else { panic!("dynamic compression did not resume"); };
         for instruction in peer.take_feedback().0 {
             qpack.with_state(|state|state.encoder.on_decoder_instruction(instruction)).unwrap();
         }

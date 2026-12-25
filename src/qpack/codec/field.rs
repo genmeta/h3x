@@ -109,12 +109,12 @@ impl FieldLine {
     /// Resolve name/value through the static or dynamic table; reject invalid or evicted
     /// indices as QpackDecompressionFailed. Pure lookup: no ACKs or table mutations.
     pub(crate) fn resolve(
-        &self,
+        self,
         prefix: FieldSectionPrefix,
         table: &DynamicTable,
     ) -> Result<Field> {
         if let Self::Literal(field) = self {
-            return Ok(field.clone());
+            return Ok(field);
         }
         let mut field = if let Some(absolute) = self.dynamic_index(prefix)? {
             table.get(absolute).cloned().ok_or_else(|| {
@@ -123,9 +123,7 @@ impl FieldLine {
             })?
         } else {
             let index = match self {
-                Self::Indexed { index, .. } | Self::LiteralWithNameReference { index, .. } => {
-                    *index
-                }
+                Self::Indexed { index, .. } | Self::LiteralWithNameReference { index, .. } => index,
                 _ => unreachable!("only static references have no dynamic dependency here"),
             };
             let (name, value) = table::get(index).ok_or_else(|| {
@@ -145,8 +143,8 @@ impl FieldLine {
             never_index, value, ..
         } = self
         {
-            field.never_index = *never_index;
-            field.value = value.clone();
+            field.never_index = never_index;
+            field.value = value;
         }
         Ok(field)
     }

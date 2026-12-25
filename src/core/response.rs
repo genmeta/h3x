@@ -134,7 +134,7 @@ impl Response<Write> {
 }
 
 impl Response<Read> {
-    pub(crate) fn parse_head(fields: &[Field]) -> Result<http::response::Parts> {
+    pub(crate) fn parse_head(fields: &mut dyn Iterator<Item = Field>) -> Result<http::response::Parts> {
         let mut status = None;
 
         let mut response = http::Response::new(());
@@ -164,7 +164,7 @@ impl Response<Read> {
                 name => {
                     let name = HeaderName::from_bytes(name)
                         .map_err(|_| H3ErrorCode::MessageError.stream("invalid header name"))?;
-                    let mut value = HeaderValue::from_bytes(&field.value)
+                    let mut value = HeaderValue::from_maybe_shared(field.value)
                         .map_err(|_| H3ErrorCode::MessageError.stream("invalid header value"))?;
                     value.set_sensitive(field.never_index);
                     response.headers_mut().append(name, value);

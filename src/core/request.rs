@@ -224,7 +224,7 @@ impl Request<Write> {
 }
 
 impl Request<Read> {
-    pub(crate) fn parse_head(fields: &[Field]) -> Result<http::request::Parts> {
+    pub(crate) fn parse_head(fields: &mut dyn Iterator<Item = Field>) -> Result<http::request::Parts> {
         let mut method = None;
         let mut scheme = None;
         let mut authority = None;
@@ -284,7 +284,7 @@ impl Request<Read> {
                 name => {
                     let name = HeaderName::from_lowercase(name)
                         .map_err(|_| H3ErrorCode::MessageError.stream("invalid header name"))?;
-                    let mut value = HeaderValue::from_bytes(&field.value)
+                    let mut value = HeaderValue::from_maybe_shared(field.value)
                         .map_err(|_| H3ErrorCode::MessageError.stream("invalid header value"))?;
                     value.set_sensitive(field.never_index);
                     request.headers_mut().append(name, value);

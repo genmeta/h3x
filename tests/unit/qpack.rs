@@ -224,15 +224,41 @@ async fn static_and_literal_fields_round_trip_without_dynamic_state() {
     ];
 
     let encoded = qpack.encode(0, borrow_fields(&fields)).unwrap();
-    let decoded = qpack.decode(0, encoded).await.unwrap();
     fields[2].never_index = true;
-    assert_eq!(decoded, fields);
+    assert!(qpack.decode(0, encoded, |decoded| Ok(decoded.eq(fields.iter().cloned()))).await.unwrap());
+}
+
+#[tokio::test]
+async fn early_http_error_still_checks_the_remaining_fields_before_ack() {
+    use crate::core::request::Request;
+
+    let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
+    qpack.recv_encoder_instruction(EncoderInstruction::SetDynamicTableCapacity(128)).unwrap();
+    qpack.recv_encoder_instruction(EncoderInstruction::InsertWithLiteralName {
+        name: Bytes::from_static(b"x-test"),
+        value: Bytes::from_static(b"ok"),
+    }).unwrap();
+
+    // Two :method fields, a dynamic reference, then a truncated static index.
+    let wire = Bytes::from_static(&[2, 0, 0xd1, 0xd1, 0x80, 0xff]);
+    let error = qpack.decode(0, wire.clone(), Request::parse_head).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
+    assert!(error.is_connection());
+
+    // Without the truncated index the compression is valid, so only this stream gets an ACK.
+    let error = qpack.decode(4, wire.slice(..5), Request::parse_head).await.unwrap_err();
+    assert_eq!(error.code, H3ErrorCode::MessageError);
+    assert!(!error.is_connection());
+    assert_eq!(
+        qpack.with_state(|state| Ok(state.decoder.take_feedback().0)).unwrap(),
+        [DecoderInstruction::InsertCountIncrement(1), DecoderInstruction::SectionAcknowledgment(4)]
+    );
 }
 
 #[tokio::test]
 async fn connection_failure_is_sticky_and_wakes_blocked_decoding() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
-    let mut waiting = Box::pin(qpack.decode(0, Bytes::from_static(&[2, 0, 0x80])));
+    let mut waiting = Box::pin(qpack.decode(0, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(())));
     assert!(futures::poll!(&mut waiting).is_pending());
 
     let first = H3ErrorCode::QpackDecompressionFailed.connection("first");
@@ -306,7 +332,7 @@ async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
 
         tokio::task::yield_now().await;
         qpack
-            .decode(0, Bytes::from_static(&[2, 0, 0x80]))
+            .decode(0, Bytes::from_static(&[2, 0, 0x80]), |_| Ok(()))
             .await
             .unwrap();
         assert_eq!(
@@ -322,7 +348,7 @@ async fn idle_decoder_writer_resumes_for_each_kind_of_feedback_and_close() {
         );
 
         tokio::task::yield_now().await;
-        let mut blocked = Box::pin(qpack.decode(8, Bytes::from_static(&[3, 0, 0x80])));
+        let mut blocked = Box::pin(qpack.decode(8, Bytes::from_static(&[3, 0, 0x80]), |_| Ok(())));
         assert!(futures::poll!(&mut blocked).is_pending());
         drop(blocked);
         assert_eq!(
@@ -516,7 +542,7 @@ async fn instruction_receivers_apply_valid_input_then_map_eof() {
 async fn malformed_field_section_returns_a_connection_error() {
     let qpack = ArcQpack::new(&crate::Settings::default()).unwrap();
     let error = qpack
-        .decode(0, Bytes::from_static(&[0xff]))
+        .decode(0, Bytes::from_static(&[0xff]), |_| Ok(()))
         .await
         .unwrap_err();
     assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
@@ -603,7 +629,7 @@ async fn configure_cancel_waiters_and_writer_io_errors_are_propagated() {
         .unwrap();
     let decoding = {
         let qpack = qpack.clone();
-        tokio::spawn(async move { qpack.decode(4, wire.into()).await })
+        tokio::spawn(async move { qpack.decode(4, wire.into(), |_| Ok(())).await })
     };
     tokio::task::yield_now().await;
     qpack.cancel_decode(vec![4]).unwrap();

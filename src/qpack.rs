@@ -168,7 +168,13 @@ impl ArcQpack {
         self.with_state(|state| state.encoder.encode(id, fields))
     }
 
-    pub(crate) async fn decode(&self, id: u64, payload: Bytes) -> Result<Vec<Field>> {
+    /// Parse under the QPACK lock. Publish the result only after the whole section validates.
+    pub(crate) async fn decode<T>(
+        &self,
+        id: u64,
+        payload: Bytes,
+        mut parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> Result<T>,
+    ) -> Result<T> {
         let (offset, prefix) = self.with_state(|state| state.decoder.begin_decode(id, &payload))?;
         let mut decoding = StreamDecoder {
             qpack: self,
@@ -177,10 +183,7 @@ impl ArcQpack {
         };
         let result = poll_fn(|cx| {
             let (result, wake) = self.with_state(|state| {
-                let result =
-                    state
-                        .decoder
-                        .poll_registered_decode(id, prefix, &payload[offset..], cx);
+                let result = state.decoder.poll_registered_decode(cx, id, prefix, &payload[offset..], &mut parse);
                 Ok((result, state.decoder.take_feedback_waker()))
             })?;
             if let Some(wake) = wake {
@@ -189,9 +192,9 @@ impl ArcQpack {
             result
         })
         .await;
-        // A completed poll has already removed its registration.
+        // A valid section is acknowledged even if HTTP parsing failed.
         decoding.pending = false;
-        result
+        result?
     }
 
     pub(crate) fn cancel_decode(&self, ids: Vec<u64>) -> Result<()> {
