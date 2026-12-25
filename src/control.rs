@@ -24,12 +24,7 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Control(mpsc::Sender<Command>);
-
-enum Command {
-    Settings(Settings),
-    Goaway(StreamId),
-}
+pub(crate) struct Control(mpsc::Sender<StreamId>);
 
 impl Control {
     pub(crate) fn new<T: Transport + Clone>(
@@ -40,10 +35,7 @@ impl Control {
         error_cb: impl FnOnce(H3Error) + Send + 'static,
         goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
     ) -> Self {
-        let (tx, mut rx) = mpsc::channel(1);
-        // Queue SETTINGS before publishing the handle, even if open_uni stalls.
-        tx.try_send(Command::Settings(settings))
-            .expect("new control queue is empty and connected");
+        let (tx, rx) = mpsc::channel(1);
         let sender = tokio::spawn({
             let quic_conn = quic_conn.clone();
             async move {
@@ -58,7 +50,7 @@ impl Control {
                     }
                     Err(_) => return,
                 };
-                if let Err(error) = Self::send_control(&mut writer, &mut rx).await {
+                if let Err(error) = Self::send_control(&mut writer, settings, rx).await {
                     if !error.is_transport() {
                         drop(quic_conn.close(error.code.into(), &error.reason));
                     }
@@ -70,7 +62,7 @@ impl Control {
         });
         tokio::spawn(async move {
             let error = Self::always_accept_uni(quic_conn, qpack, client_streams, goaway_cb).await;
-            // The sender may be idle waiting for commands.
+            // The sender may be idle waiting for GOAWAY.
             sender.abort();
             error_cb(error);
         });
@@ -79,30 +71,23 @@ impl Control {
 
     pub(crate) async fn goaway(&self, max_sid: StreamId) -> Result<()> {
         self.0
-            .send(Command::Goaway(max_sid))
+            .send(max_sid)
             .await
             .map_err(|_| H3ErrorCode::ClosedCriticalStream.connection("control sender stopped"))
     }
 
     async fn send_control(
         writer: &mut (impl AsyncWrite + Unpin),
-        rx: &mut mpsc::Receiver<Command>,
+        settings: Settings,
+        mut rx: mpsc::Receiver<StreamId>,
     ) -> Result<()> {
-        let Some(Command::Settings(settings)) = rx.recv().await else {
-            return Err(H3ErrorCode::InternalError.connection("missing local SETTINGS"));
-        };
         let mut bytes = vec![StreamType::Control as u8];
         bytes.put_control(&ControlFrame::Settings(Frame::new(settings)?));
         // Writes drive transmission. Only GOAWAY waits for acknowledgement.
         writer.write_all(&bytes).await.map_err(write_error)?;
-        while let Some(command) = rx.recv().await {
-            let Command::Goaway(id) = command else {
-                return Err(H3ErrorCode::InternalError.connection("duplicate local SETTINGS"));
-            };
+        while let Some(id) = rx.recv().await {
             bytes.clear();
-            bytes.put_control(&ControlFrame::Goaway(Frame::new(frame::Goaway {
-                id: id.into(),
-            })?));
+            bytes.put_control(&ControlFrame::Goaway(Frame::new(Goaway { id: id.into() })?));
             writer.write_all(&bytes).await.map_err(write_error)?;
             writer.flush().await.map_err(write_error)?;
         }
@@ -169,7 +154,7 @@ impl Control {
         }
         match stream_type {
             StreamType::Control => {
-                Self::recv_and_deliver_control_stream(
+                Self::recv_control_stream(
                     &mut recv,
                     role,
                     qpack,
@@ -179,16 +164,16 @@ impl Control {
                 .await
             }
             StreamType::QpackEncoder => {
-                Self::recv_and_deliver_encoder_stream(&mut recv, qpack).await
+                Self::recv_encoder_stream(&mut recv, qpack).await
             }
             StreamType::QpackDecoder => {
-                Self::recv_and_deliver_decoder_stream(&mut recv, qpack).await
+                Self::recv_decoder_stream(&mut recv, qpack).await
             }
             StreamType::Push => Err(reject_push_stream(role)),
         }
     }
 
-    pub(crate) async fn recv_and_deliver_control_stream<T: Transport>(
+    pub(crate) async fn recv_control_stream<T: Transport>(
         recv: &mut (impl AsyncRead + Unpin),
         role: Role,
         qpack: &ArcQpack,
@@ -254,7 +239,7 @@ impl Control {
         }
     }
 
-    pub(crate) async fn recv_and_deliver_encoder_stream(
+    pub(crate) async fn recv_encoder_stream(
         recv: &mut (impl AsyncRead + Unpin),
         qpack: &ArcQpack,
     ) -> Result<()> {
@@ -266,7 +251,7 @@ impl Control {
         }
     }
 
-    pub(crate) async fn recv_and_deliver_decoder_stream(
+    pub(crate) async fn recv_decoder_stream(
         recv: &mut (impl AsyncRead + Unpin),
         qpack: &ArcQpack,
     ) -> Result<()> {
