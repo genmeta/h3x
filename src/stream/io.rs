@@ -6,27 +6,28 @@ use http::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH};
 
 use crate::{
     ArcHead, ArcQpack, FutureResult, H3ErrorCode, Result,
+    conn::AddHeader,
     core::{Read, Write, request::Request, response::Response},
 };
 
 pub(crate) trait ReadRequest {
-    fn read_request(self, request: Request<Read>, qpack: ArcQpack) -> impl Future<Output = Result<()>> + Send;
+    fn read_request(self, qpack: ArcQpack, request: Request<Read>) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub(crate) trait ReadResponse {
     fn read_response(
         self,
+        qpack: ArcQpack,
         response: Response<Read>,
         request: ArcHead<http::request::Parts>,
-        qpack: ArcQpack,
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub(crate) trait WriteRequest {
     fn write_request(
         self,
-        request: Request<Write>,
         qpack: ArcQpack,
+        request: Request<Write>,
         extended_connect: FutureResult<bool>,
     ) -> impl Future<Output = Result<()>> + Send;
 }
@@ -34,9 +35,10 @@ pub(crate) trait WriteRequest {
 pub(crate) trait WriteResponse {
     fn write_response(
         self,
+        qpack: ArcQpack,
         response: Response<Write>,
         request: ArcHead<http::request::Parts>,
-        qpack: ArcQpack,
+        add_header_cb: AddHeader,
     ) -> impl Future<Output = Result<()>> + Send;
 }
 

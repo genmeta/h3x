@@ -78,8 +78,8 @@ where
         let request = Request::from_http(id, message, self.authority().clone());
         let response =
             Response::from_parts(id, http::Response::new(()).into_parts().0, ArcWndBuf::with_capacity(MAX_DATA_CHUNK));
-        let reading = reader.clone().read_response(response.clone(), request.head.clone(), self.qpack.clone());
-        let writing = writer.write_request(request.clone(), self.qpack.clone(), self.control.extended_connect.clone());
+        let reading = reader.clone().read_response(self.qpack.clone(), response.clone(), request.head.clone());
+        let writing = writer.write_request(self.qpack.clone(), request.clone(), self.control.extended_connect.clone());
         self.start_tasks(
             &self.client_streams,
             id,
@@ -108,8 +108,13 @@ where
                 ArcWndBuf::with_capacity(MAX_DATA_CHUNK),
             );
             let response = Response::from_http(id, http::Response::new(ArcWndBuf::with_capacity(SEND_WINDOW_BYTES)));
-            let reading = reader.clone().read_request(request.clone(), self.qpack.clone());
-            let writing = writer.write_response(response.clone(), request.head.clone(), self.qpack.clone());
+            let reading = reader.clone().read_request(self.qpack.clone(), request.clone());
+            let writing = writer.write_response(
+                self.qpack.clone(),
+                response.clone(),
+                request.head.clone(),
+                self.add_header_cb.clone(),
+            );
             self.start_tasks(
                 &self.server_streams,
                 id,

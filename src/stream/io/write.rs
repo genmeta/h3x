@@ -7,6 +7,7 @@ use tokio::io::AsyncWriteExt;
 use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
 use crate::{
     ArcHead, ArcQpack, ArcWndBuf, FutureResult, H3Error, H3ErrorCode, Result, Trailers, Transport,
+    conn::AddHeader,
     core::{
         Write,
         head::Safe,
@@ -65,8 +66,8 @@ async fn wait_for_extended_connect(extended_connect: FutureResult<bool>, body: &
 impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<T> {
     async fn write_request(
         mut self,
-        mut request: Request<Write>,
         qpack: ArcQpack,
+        mut request: Request<Write>,
         extended_connect: FutureResult<bool>,
     ) -> Result<()> {
         async {
@@ -115,20 +116,23 @@ fn check_tunnel_trailers(trailers: &Trailers) -> Result<()> {
 impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream<T> {
     async fn write_response(
         mut self,
+        qpack: ArcQpack,
         mut response: Response<Write>,
         request: ArcHead<http::request::Parts>,
-        qpack: ArcQpack,
+        add_header_cb: AddHeader,
     ) -> Result<()> {
         async {
             response.head_ready().await?;
             let method = request.map(|parts| parts.method.clone())?;
             drop(request);
-            let (length, headers) = response.head.map(|head| -> Result<_> {
+            let (length, headers) = {
+                let mut head = response.head.map(Clone::clone)?;
+                add_header_cb(&mut head.headers);
                 Safe::Response.validate(&head.headers)?;
                 if !(200..=599).contains(&head.status.as_u16()) {
                     return Err(H3ErrorCode::MessageError.stream("expected a final response status"));
                 }
-                let mut length = BodyLength::response(&method, head)?;
+                let mut length = BodyLength::response(&method, &head)?;
                 if method == Method::OPTIONS {
                     length.finish()?;
                     length = BodyLength::NoBody;
@@ -136,9 +140,9 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
                 if matches!(length, BodyLength::Tunnel) {
                     check_tunnel_trailers(&response.trailers)?;
                 }
-                let headers = self.encode_headers(&qpack, || response::fields(head))?;
-                Ok((length, headers))
-            })??;
+                let headers = self.encode_headers(&qpack, || response::fields(&head))?;
+                (length, headers)
+            };
             self.write_header_frame(headers).await?;
             self.write_body(&qpack, &mut response.body, &response.trailers, length).await?;
             self.shutdown().await.map_err(H3Error::from_conn_io::<T>)

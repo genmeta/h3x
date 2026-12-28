@@ -100,6 +100,62 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
 }
 
 #[tokio::test]
+async fn listen_applies_response_headers_once_before_encoding() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use h3x::{Body, WriteResponse};
+
+    timeout(Duration::from_secs(2), async {
+        let (client, mut server) = support::connection_pair();
+        let dates = ["Mon, 28 Dec 2026 00:00:00 GMT", "Mon, 28 Dec 2026 00:00:01 GMT"];
+        let count = AtomicUsize::new(0);
+        server.on_header_responsed(move |headers| {
+            headers.entry(header::SERVER).or_insert(HeaderValue::from_static("default"));
+            headers.insert(header::DATE, HeaderValue::from_static(dates[count.fetch_add(1, Ordering::Relaxed)]));
+        });
+        let (mut request, response) = client.get("/cancel").await.unwrap();
+        request.shutdown().await.unwrap();
+        let (_incoming, reply) = support::incoming(&server).await;
+        drop(reply);
+        assert_eq!(response.head_ready().await.unwrap_err().code, H3ErrorCode::RequestCancelled);
+
+        for (i, expected) in ["default", "app"].into_iter().enumerate() {
+            let (mut request, response) = client.get("/").await.unwrap();
+            request.shutdown().await.unwrap();
+            let (incoming, mut reply) = support::incoming(&server).await;
+            if i == 0 {
+                reply.flush().await.unwrap();
+                response.head_ready().await.unwrap();
+                assert!(!reply.headers().unwrap().contains_key(header::DATE));
+                reply.shutdown().await.unwrap();
+            } else {
+                let message = http::Response::builder().header(header::SERVER, "app").body(Body::default()).unwrap();
+                reply.write_response(message, incoming.method().unwrap()).await.unwrap();
+            }
+            response.head_ready().await.unwrap();
+            let headers = response.headers().unwrap();
+            assert_eq!(headers[header::SERVER], expected);
+            assert_eq!(headers[header::DATE], dates[i]);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn response_callback_fields_are_validated_before_encoding() {
+    let (client, mut server) = support::connection_pair();
+    server.on_header_responsed(|headers| {
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    });
+    let (mut request, response) = client.get("/").await.unwrap();
+    request.shutdown().await.unwrap();
+    let (_incoming, mut reply) = support::incoming(&server).await;
+    reply.shutdown().await.unwrap();
+    assert_eq!(response.head_ready().await.unwrap_err().code, H3ErrorCode::MessageError);
+}
+
+#[tokio::test]
 async fn submitted_target_is_validated_without_affecting_the_next_request() {
     timeout(Duration::from_secs(2), async {
         let (client, server) = support::connection_pair();
