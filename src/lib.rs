@@ -6,7 +6,6 @@ pub(crate) mod core;
 mod error;
 mod exec;
 pub(crate) mod frame;
-pub mod future;
 pub mod polyfill;
 pub mod pool;
 pub(crate) mod qpack;
@@ -15,13 +14,24 @@ pub(crate) mod stream;
 pub use core::{ArcRequest, ArcRequest as Request, ArcResponse, ArcResponse as Response, Read, Write, head::ArcHead};
 
 pub use conn::H3Connection;
-pub use dmaterial::{CancelStream, Role, StopSending, Transport};
+pub use dmaterial::{CancelStream, Cancelled, Role, StopSending, Transport};
 pub use error::{Error, H3Error, H3ErrorCode, Result};
 pub use frame::{Goaway, Settings};
-pub use future::{Cancelled, FutureResult};
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
+
+/// A shared [`dmaterial::FutureResult`] whose error defaults to [`H3Error`].
+///
+/// ```
+/// # futures::executor::block_on(async {
+/// let value = h3x::FutureResult::<u32, &str>::default();
+/// assert!(value.with_result(Err("unavailable")));
+/// assert!(!value.with_result(Ok(42)));
+/// assert!(matches!(value.await, Err(Ok("unavailable"))));
+/// # });
+/// ```
+pub type FutureResult<T, E = H3Error> = dmaterial::FutureResult<T, E>;
 
 /// SETTINGS identifier for the peer's QPACK dynamic-table capacity, in bytes.
 pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY as u64;

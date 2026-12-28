@@ -108,7 +108,7 @@ impl Control {
                     let error = H3Error::from(&error);
                     // Idle QPACK writers are waiting on queues.
                     qpack.on_conn_error(error.clone());
-                    extended_connect.set(Err(error.clone()));
+                    extended_connect.with_result(Err(error.clone()));
                     return error;
                 }
             };
@@ -176,7 +176,7 @@ impl Control {
         match be_control(recv).await {
             Ok(ControlFrame::Settings(frame)) => {
                 qpack.on_settings(&frame.payload)?;
-                extended_connect.set(Ok(frame.payload.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1)));
+                extended_connect.with_result(Ok(frame.payload.get(crate::SETTINGS_ENABLE_CONNECT_PROTOCOL) == Some(1)));
             }
             Err(error) if error.code != H3ErrorCode::FrameUnexpected => return Err(error),
             Err(error) => {
