@@ -19,7 +19,7 @@ http-body-util = "0.1"
 async-stream = "0.3"
 httlib-huffman = "0.3"
 thiserror = "2"
-dbasis = { version = "0.1.0", path = "../dquic/dbasis" }
+dbasis = { version = "1.0.0", path = "../dquic/dbasis" }
 tokio = { version = "1", features = ["macros", "rt", "io-util", "sync", "time"] }
 tracing = "0.1"
 

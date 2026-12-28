@@ -37,8 +37,12 @@ nix = { version = "0.32", optional = true, features = ["net"] }
 esp-idf-sys = "0.39.0"
 
 [dev-dependencies]
-dbasis = { path = "../../../dquic/dbasis", version = "0.1.0" }
+dbasis = "1.0.0"
 tokio = { version = "1", features = ["test-util"] }
+
+# Use the same Transport trait as the local dquic workspace.
+[patch.crates-io]
+dbasis = { path = "../../../dquic/dbasis" }
 
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
