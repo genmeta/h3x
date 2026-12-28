@@ -2,9 +2,9 @@ mod support;
 
 use std::time::Duration;
 
+use dmaterial::{GetStreamId, StreamId};
 use h3x::{H3Connection, H3ErrorCode, Role, Settings, Transport};
 use http::{HeaderValue, Method, StatusCode, header};
-use qtransport::{GetStreamId, StreamId};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -72,7 +72,7 @@ async fn method_helpers_deliver_decoded_heads_and_independent_bodies() {
             .unwrap();
             assert_eq!(req.method().unwrap(), method);
             assert_eq!(req.authority().unwrap(), "example.com");
-            assert_eq!(req.stream_id(), StreamId::new(Role::Client, qbase::sid::Dir::Bi, i as u64));
+            assert_eq!(req.stream_id(), StreamId::new(Role::Client, dmaterial::Dir::Bi, i as u64));
             assert_eq!(req.stream_id(), resp.stream_id());
             req.set_header(header::ACCEPT, HeaderValue::from_static("text/plain"));
             if matches!(method, Method::POST | Method::QUERY) {

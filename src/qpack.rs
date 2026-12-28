@@ -10,7 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use codec::instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction};
-use qbase::varint::VARINT_MAX;
+use dmaterial::varint::VARINT_MAX;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::{frame, frame::StreamType};
@@ -201,7 +201,8 @@ impl ArcQpack {
     ) -> Result<()> {
         let (_, mut send) = quic_conn
             .open_uni()
-            .await?
+            .await
+            .map_err(|error| H3Error::from(&error))?
             .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("unable to create the required stream"))?;
         self.write_encoder(instructions, &mut send).await
     }
@@ -209,7 +210,8 @@ impl ArcQpack {
     pub(crate) async fn sync_decoder_with<T: crate::Transport>(&self, quic_conn: T) -> Result<()> {
         let (_, mut send) = quic_conn
             .open_uni()
-            .await?
+            .await
+            .map_err(|error| H3Error::from(&error))?
             .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("unable to create the required stream"))?;
         self.write_decoder(&mut send).await
     }

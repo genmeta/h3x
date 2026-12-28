@@ -7,11 +7,11 @@ use std::{
 };
 
 use bytes::Bytes;
+use dmaterial::StopSending;
 use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{HeaderValue, Method};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty};
-use qtransport::StopSending;
 use support::{Connection, connection_pair};
 use wasmtime::{
     Engine, Store,

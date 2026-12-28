@@ -15,9 +15,9 @@ pub async fn run() -> Result<(), Error> {
     let identity = Endpoint::new(
         "localhost",
         vec![CertificateDer::from(include_bytes!("../keychain/server.der").as_slice())],
-        PrivateKeyDer::try_from(include_bytes!("../keychain/server.key.der").as_slice())?,
+        qtls::load_private_key(PrivateKeyDer::try_from(include_bytes!("../keychain/server.key.der").as_slice())?)?,
         include_bytes!("../keychain/server.ocsp").to_vec(),
-    )?;
+    );
     let dock = Dock::global();
     let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
     let client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;

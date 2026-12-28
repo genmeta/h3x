@@ -15,13 +15,13 @@ pub(crate) mod stream;
 pub use core::{ArcRequest, ArcRequest as Request, ArcResponse, ArcResponse as Response, Read, Write, head::ArcHead};
 
 pub use conn::H3Connection;
+pub use dmaterial::{CancelStream, Role, StopSending, Transport};
 pub use error::{Error, H3Error, H3ErrorCode, Result};
 pub use frame::{Goaway, Settings};
 pub use future::{Cancelled, FutureResult};
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
-pub use qtransport::{CancelStream, Role, StopSending, Transport};
 
 /// SETTINGS identifier for the peer's QPACK dynamic-table capacity, in bytes.
 pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY as u64;

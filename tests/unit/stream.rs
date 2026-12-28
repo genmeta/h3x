@@ -10,13 +10,13 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{FutureExt, task::AtomicWaker};
-use qbase::{
+use dmaterial::{
+    dir::Dir,
     role::{Client, Server},
-    sid::{Dir, StreamId},
+    stream::{CancelStream, GetStreamId, StopSending, StreamId},
     varint::VarInt,
 };
-use qtransport::{CancelStream, GetStreamId, StopSending};
+use futures::{FutureExt, task::AtomicWaker};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
@@ -137,16 +137,17 @@ impl Quic {
 }
 
 impl Transport for Quic {
+    type Error = std::convert::Infallible;
     type StreamReader = Half;
     type StreamWriter = Half;
 
     fn role(&self) -> Role {
         self.role
     }
-    async fn open_bi(&self) -> Result<Option<Pair>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<Pair>, Self::Error> {
         self.accept_bi().await.map(Some)
     }
-    async fn accept_bi(&self) -> Result<Pair, qtransport::Error> {
+    async fn accept_bi(&self) -> Result<Pair, Self::Error> {
         loop {
             if let Some(pair) = self.pairs.lock().unwrap().pop_front() {
                 return Ok(pair);
@@ -154,13 +155,13 @@ impl Transport for Quic {
             self.available.notified().await;
         }
     }
-    async fn open_uni(&self) -> Result<Option<(StreamId, Half)>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Half)>, Self::Error> {
         pending().await
     }
-    async fn accept_uni(&self) -> Result<(StreamId, Half), qtransport::Error> {
+    async fn accept_uni(&self) -> Result<(StreamId, Half), Self::Error> {
         pending().await
     }
-    fn close(&self, _: VarInt, _: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, _: VarInt, _: &str) -> impl Future<Output = Self::Error> + Send + 'static {
         pending()
     }
 }

@@ -4,10 +4,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use qbase::{
-    role::Client,
-    sid::{Dir, StreamId},
-};
+use dmaterial::{dir::Dir, role::Client, stream::StreamId};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
@@ -51,7 +48,7 @@ impl Control {
                     Err(_) => return,
                 };
                 if let Err(error) = Self::send_control(&mut writer, settings, rx).await {
-                    if !error.is_transport() {
+                    if error.is_connection() {
                         drop(quic_conn.close(error.code.into(), &error.reason));
                     }
                     return;
@@ -108,7 +105,7 @@ impl Control {
             let recv = match quic_conn.accept_uni().await {
                 Ok((_, recv)) => recv,
                 Err(error) => {
-                    let error = H3Error::from(error);
+                    let error = H3Error::from(&error);
                     // Idle QPACK writers are waiting on queues.
                     qpack.on_conn_error(error.clone());
                     extended_connect.set(Err(error.clone()));
@@ -133,7 +130,7 @@ impl Control {
                     &*goaway_cb,
                 )
                 .await
-                    && !error.is_transport()
+                    && error.is_connection()
                 {
                     drop(quic_conn.close(error.code.into(), &error.reason));
                 }

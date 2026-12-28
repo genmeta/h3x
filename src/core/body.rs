@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use qtransport::VarInt;
+use dmaterial::VarInt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::H3Error;
@@ -285,25 +285,25 @@ impl AsyncWrite for ArcWndBuf {
     }
 }
 
-impl qtransport::StopSending for &ArcWndBuf {
+impl dmaterial::StopSending for &ArcWndBuf {
     fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qtransport::StopSending for ArcWndBuf {
+impl dmaterial::StopSending for ArcWndBuf {
     fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qtransport::CancelStream for &ArcWndBuf {
+impl dmaterial::CancelStream for &ArcWndBuf {
     fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl qtransport::CancelStream for ArcWndBuf {
+impl dmaterial::CancelStream for ArcWndBuf {
     fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }

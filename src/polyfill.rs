@@ -147,7 +147,7 @@ where
     loop {
         let frame = match source.frame().await {
             Some(frame) => frame.map_err(|source| {
-                let error = H3ErrorCode::RequestCancelled.stream("outgoing body failed").with_source(source.into());
+                let error = H3ErrorCode::RequestCancelled.stream(format!("outgoing body failed: {}", source.into()));
                 window.error(error.clone());
                 error
             })?,

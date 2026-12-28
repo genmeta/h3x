@@ -2,7 +2,7 @@
 use std::io;
 
 use bytes::{BufMut, Bytes};
-use qbase::varint::{VarInt, WriteVarInt};
+use dmaterial::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{H3Error, H3ErrorCode, Result};

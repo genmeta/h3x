@@ -1,6 +1,6 @@
 use bytes::BufMut;
-use qbase::{
-    sid::StreamId,
+use dmaterial::{
+    stream::StreamId,
     varint::{VarInt, WriteVarInt},
 };
 use tokio::io::{AsyncRead, AsyncReadExt};

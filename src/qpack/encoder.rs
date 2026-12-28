@@ -2,7 +2,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use bytes::{Buf, Bytes, BytesMut};
-use qbase::varint::VARINT_MAX;
+use dmaterial::varint::VARINT_MAX;
 use tokio::sync::mpsc;
 
 use super::{

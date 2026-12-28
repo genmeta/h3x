@@ -5,8 +5,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use qbase::varint::{VarInt, WriteVarInt};
-use qtransport::StopSending;
+use dmaterial::{
+    StopSending,
+    varint::{VarInt, WriteVarInt},
+};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{H3ErrorCode, frame::*};
@@ -206,11 +208,11 @@ async fn stream_types_and_controls_cover_known_unknown_and_forbidden_values() {
     assert_code(be_control(&mut oversized.as_slice()).await.unwrap_err(), H3ErrorCode::ExcessiveLoad);
 }
 
-struct FailingReader(qtransport::StreamError);
+struct FailingReader(fn() -> io::Error);
 
 impl AsyncRead for FailingReader {
     fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Err(self.0.clone().into()))
+        Poll::Ready(Err((self.0)()))
     }
 }
 
@@ -220,19 +222,12 @@ impl StopSending for FailingReader {
 
 #[tokio::test]
 async fn io_failures_are_mapped_by_decoder_context() {
-    use qbase::{error::AppError, frame::ResetStreamError};
-    use qtransport::StreamError;
-
-    let mut reset = FailingReader(StreamError::Reset(ResetStreamError::new(
-        H3ErrorCode::RequestCancelled.into(),
-        VarInt::default(),
-    )));
+    let mut reset = FailingReader(|| io::Error::other("stream reset"));
     assert_code(be_frame_type(&mut reset).await.unwrap_err(), H3ErrorCode::InternalError);
     assert_eq!(be_stream_type(&mut reset).await.unwrap(), None);
     assert_code(be_control(&mut reset).await.unwrap_err(), H3ErrorCode::ClosedCriticalStream);
 
-    let mut closed =
-        FailingReader(StreamError::Connection(AppError::new(H3ErrorCode::IdError.into(), "closed").into()));
+    let mut closed = FailingReader(|| H3ErrorCode::IdError.connection("closed").into());
     assert_code(be_stream_type(&mut closed).await.unwrap_err(), H3ErrorCode::IdError);
     assert_code(be_control(&mut closed).await.unwrap_err(), H3ErrorCode::IdError);
 }

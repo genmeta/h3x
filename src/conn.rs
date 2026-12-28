@@ -3,11 +3,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use http::uri::Authority;
-use qbase::{
+use dmaterial::{
     role::{Client, Server},
     varint::VarInt,
 };
+use http::uri::Authority;
 
 use crate::{
     Goaway, H3Error, H3ErrorCode, Result, Transport,
@@ -78,7 +78,7 @@ impl<T: Transport> H3Connection<T> {
                     qpack.sync_decoder_with(quic_conn.clone()),
                 );
                 if let Err(error) = result
-                    && !error.is_transport()
+                    && error.is_connection()
                 {
                     drop(quic_conn.close(error.code.into(), &error.reason));
                 }
@@ -136,9 +136,9 @@ impl<T: Transport> H3Connection<T> {
     }
 
     /// Start closing QUIC for every clone immediately.
-    /// The accept loop closes both stream tables with the error reported by QUIC.
+    /// The accept loop closes both stream tables with the error reported by the transport.
     /// Await the future for the terminal QUIC error, or drop it to close in the background.
-    pub fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    pub fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = T::Error> + Send + 'static {
         self.quic_conn.close(code, reason)
     }
 }

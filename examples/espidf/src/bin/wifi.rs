@@ -107,15 +107,15 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     let init_identity = Endpoint::new(
         "init.device.dhttp.net",
         CertificateDer::pem_slice_iter(include_bytes!("../../keychain/init.device/ssl/fullchain.crt")).collect::<Result<Vec<_>, _>>()?,
-        PrivateKeyDer::from_pem_slice(include_bytes!("../../keychain/init.device/ssl/privkey.pem"))?,
+        qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("../../keychain/init.device/ssl/privkey.pem"))?)?,
         include_bytes!("../../keychain/init.device/ssl/stapling.ocsp").to_vec(),
-    )?;
+    );
     let lamp_identity = Endpoint::new(
         "walle.lamp.dhttp.net",
         CertificateDer::pem_slice_iter(include_bytes!("../../keychain/walle.lamp/ssl/fullchain.crt")).collect::<Result<Vec<_>, _>>()?,
-        PrivateKeyDer::from_pem_slice(include_bytes!("../../keychain/walle.lamp/ssl/privkey.pem"))?,
+        qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("../../keychain/walle.lamp/ssl/privkey.pem"))?)?,
         include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").to_vec(),
-    )?;
+    );
     let mut init = QuicEndpoint::from(init_identity.clone());
     serve::configure(&mut init, h3x::Role::Server)?;
     init.listen(Scope::Loopback | Scope::Internal, |accepted| {

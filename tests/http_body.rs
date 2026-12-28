@@ -4,10 +4,10 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
+use dmaterial::{CancelStream, StopSending};
 use h3x::{Body, BoxError, H3ErrorCode, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
-use qtransport::{CancelStream, StopSending};
 use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 
@@ -181,7 +181,7 @@ async fn explicit_stop_before_reading_ends_large_upload_and_allows_response() {
 }
 
 #[tokio::test]
-async fn producer_error_preserves_source_and_connection_remains_usable() {
+async fn producer_error_preserves_reason_and_connection_remains_usable() {
     bounded(async {
         let (client, server) = support::connection_pair();
         let (writer, reader) = client.post("/").await.unwrap();
@@ -189,7 +189,8 @@ async fn producer_error_preserves_source_and_connection_remains_usable() {
             StreamBody::new(futures::stream::iter([Err::<Frame<Bytes>, _>(std::io::Error::other("producer failed"))]));
         let error = writer.write_request(http::Request::post("/").body(failed).unwrap()).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::RequestCancelled);
-        assert_eq!(std::error::Error::source(&error).unwrap().to_string(), "producer failed");
+        assert_eq!(error.reason, "outgoing body failed: producer failed");
+        assert!(std::error::Error::source(&error).is_none());
         assert_eq!(reader.head_ready().await.unwrap_err().code, H3ErrorCode::RequestCancelled);
 
         let (writer, _unused_direction_1) = client.post("/").await.unwrap();

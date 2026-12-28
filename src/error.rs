@@ -1,12 +1,10 @@
 use std::{
-    fmt,
-    hash::Hash,
-    io,
+    fmt, io,
     ops::{Deref, DerefMut},
     sync::Arc,
 };
 
-use qtransport::{StreamError, VarInt};
+use dmaterial::{MaybeAppError, Transport, VarInt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u64)]
@@ -36,12 +34,12 @@ pub enum H3ErrorCode {
 impl H3ErrorCode {
     /// Create an error that aborts only the affected request stream.
     pub fn stream(self, reason: impl Into<String>) -> H3Error {
-        H3Error::Stream(Error { code: self, reason: reason.into(), source: None })
+        H3Error::Stream(Error { code: self, reason: reason.into() })
     }
 
     /// Create an error that terminates the HTTP/3 connection.
     pub fn connection(self, reason: impl Into<String>) -> H3Error {
-        H3Error::Connection(Error { code: self, reason: reason.into(), source: None })
+        H3Error::Connection(Error { code: self, reason: reason.into() })
     }
 
     pub const fn as_u64(self) -> u64 {
@@ -96,13 +94,11 @@ impl TryFrom<u64> for H3ErrorCode {
 
 /// The protocol code and diagnostic text carried by [`H3Error`].
 #[doc(hidden)]
-#[derive(Clone, Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{code}: {reason}")]
 pub struct Error {
     pub code: H3ErrorCode,
     pub reason: String,
-    #[source]
-    source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
 /// An HTTP/3 error with the transport action required by its context.
@@ -115,11 +111,6 @@ pub enum H3Error {
 }
 
 impl H3Error {
-    pub(crate) fn with_source(mut self, source: crate::BoxError) -> Self {
-        self.source = Some(Arc::from(source));
-        self
-    }
-
     pub fn stream(self) -> Self {
         let detail = match self {
             Self::Stream(detail) | Self::Connection(detail) => detail,
@@ -136,25 +127,6 @@ impl H3Error {
 
     pub(crate) fn is_connection(&self) -> bool {
         matches!(self, Self::Connection(_))
-    }
-
-    pub(crate) fn is_transport(&self) -> bool {
-        self.source.as_deref().is_some_and(|source| source.is::<qtransport::Error>())
-    }
-}
-
-// Equality identifies the protocol failure; local diagnostic sources are not compared.
-impl PartialEq for Error {
-    fn eq(&self, other: &Self) -> bool {
-        self.code == other.code && self.reason == other.reason
-    }
-}
-impl Eq for Error {}
-
-impl Hash for Error {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.code.hash(state);
-        self.reason.hash(state);
     }
 }
 
@@ -176,45 +148,49 @@ impl DerefMut for H3Error {
     }
 }
 
-impl From<qtransport::Error> for H3Error {
-    fn from(error: qtransport::Error) -> Self {
-        match &error {
-            qtransport::Error::App(error) => H3ErrorCode::try_from(error.error_code())
-                .unwrap_or(H3ErrorCode::InternalError)
-                .connection(error.reason()),
-            qtransport::Error::Quic(error) => H3ErrorCode::InternalError.connection(error.to_string()),
+/// A transport error reports a connection that has already closed.
+impl<E: MaybeAppError + std::error::Error> From<&E> for H3Error {
+    fn from(error: &E) -> Self {
+        match error.try_get_app_error() {
+            Some((code, reason)) => {
+                H3ErrorCode::try_from(code.inner()).unwrap_or(H3ErrorCode::InternalError).connection(reason)
+            }
+            None => H3ErrorCode::InternalError.connection(error.to_string()),
         }
-        .with_source(Box::new(error))
     }
 }
 
 impl H3Error {
+    /// Stream I/O can observe a connection close before the accept loop does.
+    pub(crate) fn from_conn_io<T: Transport>(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::ConnectionAborted
+            && let Some(inner) = error.get_ref()
+            && let Some(conn_error) =
+                inner.downcast_ref::<T::Error>().or_else(|| inner.source()?.downcast_ref::<T::Error>())
+        {
+            return Self::from(conn_error);
+        }
+        Self::from_stream_io(error)
+    }
+
     /// Preserve protocol and connection errors on critical streams.
     pub(crate) fn from_io(error: io::Error, code: H3ErrorCode) -> Self {
         Self::from_io_with(error, |error| code.connection(error.to_string()))
     }
 
-    /// A peer reset affects only this stream. Preserve the scope of embedded
-    /// HTTP/3 errors and QUIC connection failures.
+    /// Preserve HTTP/3 errors carried through a body or handler's I/O boundary.
     pub fn from_stream_io(error: io::Error) -> Self {
-        Self::from_io_with(error, |error| match error.get_ref().and_then(|e| e.downcast_ref::<StreamError>()) {
-            Some(StreamError::Reset(reset)) => H3ErrorCode::try_from(reset.error_code().inner())
-                .unwrap_or(H3ErrorCode::InternalError)
-                .stream(reset.to_string()),
-            _ => H3ErrorCode::InternalError.stream(error.to_string()),
-        })
+        Self::from_io_with(error, |error| H3ErrorCode::InternalError.stream(error.to_string()))
     }
 
     fn from_io_with(error: io::Error, fallback: impl FnOnce(&io::Error) -> Self) -> Self {
         let error =
             error.get_ref().and_then(|error| error.downcast_ref::<Arc<io::Error>>()).map_or(&error, Arc::as_ref);
-        if let Some(source) = error.get_ref() {
-            if let Some(error) = source.downcast_ref::<Self>() {
-                return error.clone();
-            }
-            if let Some(StreamError::Connection(error)) = source.downcast_ref::<StreamError>() {
-                return error.clone().into();
-            }
+        if let Some(error) = error.get_ref().and_then(|inner| inner.downcast_ref::<Self>()) {
+            return error.clone();
+        }
+        if error.kind() == io::ErrorKind::ConnectionAborted {
+            return Self::from(error);
         }
         fallback(error)
     }

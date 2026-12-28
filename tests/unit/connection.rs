@@ -1,6 +1,9 @@
 mod control;
 mod settings;
 
+#[path = "../fixtures/close.rs"]
+mod close;
+
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -14,8 +17,8 @@ use std::{
     task::{Context, Poll},
 };
 
-use qbase::{error::AppError, sid::Dir};
-use qtransport::{CancelStream, StopSending, StreamId, VarInt};
+use close::Close;
+use dmaterial::{CancelStream, Dir, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::oneshot,
@@ -30,7 +33,7 @@ use crate::{
 struct Io {
     bytes: VecDeque<u8>,
     pending_read: bool,
-    read_error: Option<qtransport::StreamError>,
+    read_error: Option<Close>,
     writes_before_failure: Option<usize>,
     flush_acked: Option<oneshot::Receiver<()>>,
     wire: Option<DuplexStream>,
@@ -56,7 +59,7 @@ impl Io {
     }
 }
 
-impl qtransport::GetStreamId for Io {
+impl dmaterial::GetStreamId for Io {
     fn stream_id(&self) -> StreamId {
         StreamId::new(Role::Client, Dir::Bi, 0)
     }
@@ -65,7 +68,7 @@ impl qtransport::GetStreamId for Io {
 impl AsyncRead for Io {
     fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if let Some(error) = self.read_error.take() {
-            return Poll::Ready(Err(error.into()));
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionAborted, error)));
         }
         if self.pending_read && self.bytes.is_empty() {
             return Poll::Pending;
@@ -128,12 +131,11 @@ struct TestTransport {
     open: Arc<Mutex<Option<Option<BiStream>>>>,
     accept: Arc<Mutex<Option<BiStream>>>,
     closes: Arc<AtomicUsize>,
-    closed: Arc<std::sync::OnceLock<qtransport::Error>>,
+    closed: Arc<std::sync::OnceLock<Close>>,
     uni_writer: Arc<Mutex<Option<Io>>>,
     opened_uni: Arc<AtomicUsize>,
     disconnect: Arc<tokio::sync::Notify>,
     uni_readers: Arc<Mutex<VecDeque<Io>>>,
-    fail_accept: bool,
     open_ready: Option<Arc<tokio::sync::Notify>>,
 }
 
@@ -148,7 +150,6 @@ impl TestTransport {
             opened_uni: Arc::default(),
             disconnect: Arc::default(),
             uni_readers: Arc::default(),
-            fail_accept: false,
             open_ready: None,
         }
     }
@@ -163,7 +164,7 @@ impl TestTransport {
         self
     }
 
-    async fn wait_for_bi(&self) -> Result<(), qtransport::Error> {
+    async fn wait_for_bi(&self) -> Result<(), Close> {
         if let Some(ready) = &self.open_ready {
             let notified = ready.notified();
             if self.closed.get().is_none() {
@@ -178,25 +179,22 @@ impl TestTransport {
 }
 
 impl Transport for TestTransport {
+    type Error = Close;
     type StreamReader = Io;
     type StreamWriter = Io;
 
     fn role(&self) -> crate::Role {
         crate::Role::Client
     }
-    async fn open_bi(&self) -> Result<Option<BiStream>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<BiStream>, Self::Error> {
         self.wait_for_bi().await?;
         Ok(self.open.lock().unwrap().take().unwrap())
     }
-    async fn accept_bi(&self) -> Result<BiStream, qtransport::Error> {
+    async fn accept_bi(&self) -> Result<BiStream, Self::Error> {
         self.wait_for_bi().await?;
-        self.accept
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| AppError::new(H3ErrorCode::InternalError.into(), "accept failed").into())
+        self.accept.lock().unwrap().take().ok_or_else(|| Close::new(H3ErrorCode::InternalError.into(), "accept failed"))
     }
-    async fn open_uni(&self) -> Result<Option<(StreamId, Io)>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Io)>, Self::Error> {
         let index = self.opened_uni.fetch_add(1, Ordering::SeqCst);
         let id = StreamId::new(self.role(), Dir::Uni, index as u64);
         // The QPACK task opens both streams before the control writer runs.
@@ -205,10 +203,7 @@ impl Transport for TestTransport {
         }
         Ok(self.uni_writer.lock().unwrap().take().map(|io| (id, io)))
     }
-    async fn accept_uni(&self) -> Result<(StreamId, Io), qtransport::Error> {
-        if self.fail_accept {
-            return Err(AppError::new(H3ErrorCode::InternalError.into(), "accept failed").into());
-        }
+    async fn accept_uni(&self) -> Result<(StreamId, Io), Self::Error> {
         if let Some(reader) = self.uni_readers.lock().unwrap().pop_front() {
             return Ok((StreamId::new(!self.role(), Dir::Uni, 0), reader));
         }
@@ -216,12 +211,12 @@ impl Transport for TestTransport {
         if let Some(error) = self.closed.get() {
             return Err(error.clone());
         }
-        Err(AppError::new(H3ErrorCode::NoError.into(), "finished").into())
+        Err(Close::new(H3ErrorCode::NoError.into(), "finished"))
     }
-    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Self::Error> + Send + 'static {
         self.closes.fetch_add(1, Ordering::SeqCst);
         // Like dquic, subsequent close calls wait for the first close reason.
-        let error = self.closed.get_or_init(|| AppError::new(code, reason.to_owned()).into()).clone();
+        let error = self.closed.get_or_init(|| Close::new(code, reason)).clone();
         if let Some(ready) = &self.open_ready {
             ready.notify_waiters();
         }
@@ -287,7 +282,7 @@ async fn pool_waiter_uses_a_replacement_after_goaway() {
     let replacement = TestTransport::new(None, None);
     let id = pool.add("example.com", replacement.clone()).unwrap();
     let connection = waiting.await.unwrap();
-    assert!(Arc::ptr_eq(&connection.quic_conn.closed, &replacement.closed));
+    assert!(Arc::ptr_eq(&connection.quic_connection().closed, &replacement.closed));
     assert!(pool.remove("example.com", id));
 }
 
@@ -489,7 +484,7 @@ async fn unidirectional_stream_types_and_duplicates_fail_the_connection() {
 async fn invalid_settings_close_quic_and_wake_pending_requests() {
     let transport = TestTransport::new(None, None).wait_to_open(Arc::default());
     transport.uni_readers.lock().unwrap().push_back(Io::from(&[0, 4, 2, 8, 2]));
-    let (conn, mut errors) = observe_errors(transport.clone());
+    let (conn, mut errors) = observe_errors(transport);
     let mut listen = std::pin::pin!(conn.listen(|_, _| async { Ok(()) }));
     let mut get = std::pin::pin!(conn.get("/"));
     assert!(futures::poll!(&mut listen).is_pending());
@@ -497,7 +492,6 @@ async fn invalid_settings_close_quic_and_wake_pending_requests() {
 
     let error = timeout(Duration::from_secs(1), errors.recv()).await.unwrap().unwrap();
     assert_eq!(error.code, H3ErrorCode::SettingsError);
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
     assert_eq!(timeout(Duration::from_secs(1), listen).await.unwrap(), Err(error.clone()));
     assert_eq!(timeout(Duration::from_secs(1), get).await.unwrap().err(), Some(error.clone()));
     assert_eq!(conn.post("/").await.err(), Some(error.clone()));
@@ -505,7 +499,7 @@ async fn invalid_settings_close_quic_and_wake_pending_requests() {
     let closing = conn.close(H3ErrorCode::NoError.into(), "finished");
     tokio::pin!(closing);
     assert!(futures::poll!(&mut closing).is_pending());
-    assert_eq!(H3Error::from(closing.await), error);
+    assert_eq!(closing.await, Close::new(error.code.into(), &error.reason));
     assert!(errors.try_recv().is_err());
 }
 
@@ -515,20 +509,20 @@ async fn close_starts_immediately_and_waits_for_transport_termination() {
     let code = VarInt::from_u32(0x1234);
     let reason = String::from("finished");
     let closing = connection.close(code, &reason);
-    assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(connection.quic_connection().closes.load(Ordering::SeqCst), 1);
     drop(reason);
     drop(connection);
 
     tokio::pin!(closing);
     assert!(futures::poll!(&mut closing).is_pending());
-    assert_eq!(closing.await, qtransport::Error::App(AppError::new(code, "finished")));
+    assert_eq!(closing.await, Close::new(code, "finished"));
 }
 
 #[tokio::test]
 async fn dropping_close_future_still_closes_the_transport() {
     let (connection, mut errors) = observe_errors(TestTransport::new(None, None));
     drop(connection.close(H3ErrorCode::NoError.into(), "finished"));
-    assert_eq!(connection.quic_conn.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(connection.quic_connection().closes.load(Ordering::SeqCst), 1);
     let expected = H3ErrorCode::NoError.connection("finished");
     assert_eq!(timeout(Duration::from_secs(1), errors.recv()).await.unwrap(), Some(expected.clone()));
     assert_eq!(connection.goaway().await.unwrap_err(), expected);
@@ -539,12 +533,30 @@ async fn application_close_preserves_the_first_quic_error_in_both_stream_tables(
     let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
     let first = H3ErrorCode::SettingsError.connection("invalid settings");
     // Close again before accept_uni has a chance to observe the protocol error.
-    drop(conn.quic_conn.close(first.code.into(), &first.reason));
+    drop(conn.close(first.code.into(), &first.reason));
     let closing = conn.close(H3ErrorCode::NoError.into(), "finished");
     assert_eq!(timeout(Duration::from_secs(1), errors.recv()).await.unwrap(), Some(first.clone()));
-    assert_eq!(H3Error::from(closing.await), first);
+    assert_eq!(closing.await, Close::new(first.code.into(), &first.reason));
     assert_eq!(conn.get("/").await.err().unwrap(), first);
     assert_eq!(conn.goaway().await.unwrap_err(), first);
+    assert!(errors.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn peer_application_close_takes_precedence_over_later_local_close() {
+    let transport = TestTransport::new(None, None);
+    let (conn, mut errors) = observe_errors(transport.clone());
+    let peer = H3ErrorCode::ExcessiveLoad.connection("server busy");
+    transport.closed.set(Close::new(peer.code.into(), &peer.reason)).unwrap();
+    transport.disconnect.notify_one();
+
+    // Close locally before the unidirectional accept loop can observe the peer's close.
+    let closing = conn.close(H3ErrorCode::NoError.into(), "finished");
+    assert_eq!(conn.get("/").await.err().unwrap(), peer);
+    assert_eq!(conn.listen(|_, _| async { Ok(()) }).await.unwrap_err(), peer);
+    assert_eq!(timeout(Duration::from_secs(1), errors.recv()).await.unwrap(), Some(peer.clone()));
+    assert_eq!(conn.goaway().await.unwrap_err(), peer);
+    assert_eq!(H3Error::from(&closing.await), peer);
     assert!(errors.try_recv().is_err());
 }
 
@@ -564,10 +576,11 @@ async fn concurrent_close_shares_the_first_result() {
         results.push(task.join().unwrap());
     }
     // Each caller asks QUIC for its own handle to the same termination.
-    assert_eq!(conn.quic_conn.closes.load(Ordering::SeqCst), results.len());
+    assert_eq!(conn.quic_connection().closes.load(Ordering::SeqCst), results.len());
     assert!(results.iter().all(|error| error == &results[0]));
     let error = timeout(Duration::from_secs(1), errors.recv()).await.unwrap();
-    assert_eq!(error, Some(results[0].clone().into()));
+    assert_eq!(results[0].code, VarInt::from(H3ErrorCode::NoError));
+    assert_eq!(error, Some(H3ErrorCode::NoError.connection(&results[0].reason)));
     assert!(errors.try_recv().is_err());
 }
 
@@ -611,7 +624,7 @@ async fn callbacks_can_reenter_without_recursion_or_holding_connection_locks() {
     for expected in [Some(8), None] {
         assert_eq!(timeout(Duration::from_secs(1), observed.recv()).await.unwrap(), Some(expected));
     }
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.closed.get(), Some(&Close::new(H3ErrorCode::NoError.into(), "done")));
     assert!(observed.try_recv().is_err());
 }
 
@@ -663,12 +676,12 @@ async fn admission_returns_errors_without_notifying_a_second_time() {
     assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
 
     let error = conn.listen(|_, _| async { Ok(()) }).await.unwrap_err();
-    assert!(error.is_transport());
+    assert_eq!(error, H3ErrorCode::InternalError.connection("accept failed"));
     assert!(errors.try_recv().is_err());
     assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
     conn.close(error.code.into(), &error.reason).await;
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
     assert_eq!(errors.try_recv().unwrap(), error);
+    assert!(errors.try_recv().is_err());
 
     let (conn, mut errors) = observe_errors(TestTransport::new(None, None));
     let error = conn.get("/").await.err().unwrap();
@@ -677,29 +690,26 @@ async fn admission_returns_errors_without_notifying_a_second_time() {
 }
 
 #[tokio::test]
-async fn request_io_leaves_quic_disconnect_to_accept_uni() {
-    let error = AppError::new(H3ErrorCode::FrameUnexpected.into(), "request read failed");
-    let reader = Io { read_error: Some(qtransport::StreamError::Connection(error.into())), ..Io::default() };
+async fn request_io_connection_error_closes_both_halves_and_notifies_once() {
+    let error = Close::new(H3ErrorCode::FrameUnexpected.into(), "request read failed");
+    let reader = Io { read_error: Some(error), ..Io::default() };
     let transport = TestTransport::new(Some((StreamId::new(Role::Client, Dir::Bi, 0), (reader, Io::default()))), None);
-    let (conn, mut errors) = observe_errors(transport.clone());
+    let (conn, mut errors) = observe_errors(transport);
     let (request, response) = conn.post("/").await.unwrap();
     let expected = H3ErrorCode::FrameUnexpected.connection("request read failed");
     assert_eq!(response.head_ready().await.unwrap_err(), expected);
-    assert!(errors.try_recv().is_err());
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 0);
-    assert_eq!(timeout(Duration::from_secs(1), request.head_ready()).await.unwrap(), Err(expected));
-
-    transport.disconnect.notify_one();
-    let error = timeout(Duration::from_secs(1), errors.recv()).await.unwrap().unwrap();
-    assert_eq!(error, H3ErrorCode::NoError.connection("finished"));
-    assert_eq!(conn.clone().get("/").await.err().unwrap(), error);
+    assert_eq!(timeout(Duration::from_secs(1), request.head_ready()).await.unwrap(), Err(expected.clone()));
+    assert_eq!(timeout(Duration::from_secs(1), errors.recv()).await.unwrap(), Some(expected.clone()));
+    let closed = conn.close(H3ErrorCode::NoError.into(), "finished").await;
+    assert_eq!(H3Error::from(&closed), expected);
+    assert_eq!(conn.clone().get("/").await.err().unwrap(), expected);
     assert!(errors.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn close_wakes_a_listener_on_another_clone_and_notifies_once() {
     let transport = TestTransport::new(None, None).wait_to_open(Arc::default());
-    let (conn, mut errors) = observe_errors(transport.clone());
+    let (conn, mut errors) = observe_errors(transport);
     let other = conn.clone();
     let listener = tokio::spawn(async move { other.listen(|_, _| async { Ok(()) }).await });
     tokio::task::yield_now().await;
@@ -712,8 +722,7 @@ async fn close_wakes_a_listener_on_another_clone_and_notifies_once() {
     assert_eq!(timeout(Duration::from_secs(1), errors.recv()).await.unwrap(), Some(first.clone()));
     assert_eq!(conn.get("/").await.err().unwrap(), first);
     assert_eq!(conn.goaway().await.unwrap_err(), first);
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
-    assert_eq!(H3Error::from(closing.await), first);
+    assert_eq!(closing.await, Close::new(first.code.into(), &first.reason));
     assert!(errors.try_recv().is_err());
 }
 
@@ -733,7 +742,7 @@ async fn dropping_blocked_decode_reports_feedback_exhaustion() {
     assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
     assert_eq!(conn.get("/").await.err().unwrap(), error);
     let closed = conn.close(error.code.into(), &error.reason).await;
-    assert_eq!(H3Error::from(closed), error);
+    assert_eq!(closed, Close::new(error.code.into(), &error.reason));
 }
 
 #[tokio::test]
@@ -742,16 +751,15 @@ async fn malformed_response_headers_report_once_and_wake_unsubmitted_request() {
         Some((StreamId::new(Role::Client, Dir::Bi, 0), (Io::from(&[1, 1, 0xff]), Io::default()))),
         None,
     );
-    let (conn, mut errors) = observe_errors(transport.clone());
+    let (conn, mut errors) = observe_errors(transport);
     let (request, response) = conn.post("/").await.unwrap();
     let error = timeout(Duration::from_secs(1), errors.recv()).await.unwrap().unwrap();
     assert_eq!(error.code, H3ErrorCode::QpackDecompressionFailed);
     assert_eq!(response.head_ready().await.unwrap_err(), error);
     assert_eq!(timeout(Duration::from_secs(1), request.head_ready()).await.unwrap(), Err(error.clone()));
     assert_eq!(conn.goaway().await.unwrap_err(), error);
-    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
-    let closed = conn.close(error.code.into(), &error.reason).await;
-    assert_eq!(H3Error::from(closed), error);
+    let closed = conn.close(H3ErrorCode::NoError.into(), "finished").await;
+    assert_eq!(closed, Close::new(error.code.into(), &error.reason));
     assert!(errors.try_recv().is_err());
 }
 
@@ -785,7 +793,7 @@ async fn dropping_the_last_handle_keeps_the_critical_writer_until_termination() 
     let (writer, mut wire) = tokio::io::duplex(128);
     let connection =
         connection(TestTransport::new(None, None).control_writer(Io { wire: Some(writer), ..Io::default() }));
-    let disconnect = connection.quic_conn.disconnect.clone();
+    let disconnect = connection.quic_connection().disconnect.clone();
     let qpack = connection.qpack.clone();
     assert_eq!(wire.read_u8().await.unwrap(), 0);
     assert!(matches!(frame::be_control(&mut wire).await.unwrap(), frame::Control::Settings(_)));
@@ -848,7 +856,7 @@ async fn terminal_error_reaches_goaway_waiting_for_queue_space() {
 async fn control_write_failure_closes_quic_and_rejects_new_work() {
     for writes in [0, 1] {
         let transport = TestTransport::new(None, None).control_writer(Io::fail_after_writes(writes));
-        let (connection, mut errors) = observe_errors(transport.clone());
+        let (connection, mut errors) = observe_errors(transport);
         if writes == 1 {
             connection.goaway().await.unwrap();
         }
@@ -858,27 +866,40 @@ async fn control_write_failure_closes_quic_and_rejects_new_work() {
         assert_eq!(connection.get("/").await.err().unwrap(), error);
         assert_eq!(connection.post("/").await.err().unwrap(), error);
         assert_eq!(connection.listen(|_, _| async { Ok(()) }).await.unwrap_err(), error);
-        assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
-        connection.close(error.code.into(), &error.reason).await;
+        let closed = connection.close(H3ErrorCode::NoError.into(), "finished").await;
+        assert_eq!(H3Error::from(&closed), error);
         assert_eq!(connection.qpack.error(), Some(error));
         assert!(errors.try_recv().is_err());
     }
 }
 
 #[tokio::test]
-async fn critical_stream_exhaustion_closes_quic_but_transport_failure_does_not_close_again() {
+async fn critical_stream_exhaustion_and_transport_failure_preserve_the_first_error() {
     let exhausted = TestTransport::new(None, None);
     exhausted.uni_writer.lock().unwrap().take();
-    let mut failed = TestTransport::new(None, None);
-    failed.fail_accept = true;
-    for (transport, code, closes) in
-        [(exhausted, H3ErrorCode::StreamCreationError, 1), (failed, H3ErrorCode::InternalError, 0)]
-    {
-        let (connection, mut errors) = observe_errors(transport.clone());
+    let failed = TestTransport::new(None, None);
+    failed.closed.set(Close::new(H3ErrorCode::InternalError.into(), "accept failed")).unwrap();
+    failed.disconnect.notify_one();
+    for (transport, code) in [(exhausted, H3ErrorCode::StreamCreationError), (failed, H3ErrorCode::InternalError)] {
+        let (connection, mut errors) = observe_errors(transport);
         let error = timeout(Duration::from_secs(1), errors.recv()).await.unwrap().unwrap();
         assert_eq!(error.code, code);
-        assert_eq!(transport.closes.load(Ordering::SeqCst), closes);
-        connection.close(error.code.into(), &error.reason).await;
+        let closed = connection.close(H3ErrorCode::NoError.into(), "finished").await;
+        assert_eq!(H3Error::from(&closed), error);
         assert!(errors.try_recv().is_err());
     }
+}
+
+#[test]
+fn unknown_application_code_preserves_reason() {
+    let error = H3Error::from(&Close::new(VarInt::MAX, "unknown code"));
+    assert_eq!(error, H3ErrorCode::InternalError.connection("unknown code"));
+}
+
+#[tokio::test]
+async fn connection_loss_before_stream_type_is_a_connection_error() {
+    let error = Close::new(H3ErrorCode::IdError.into(), "closed");
+    let mut reader = Io { read_error: Some(error), ..Io::default() };
+    let error = frame::be_stream_type(&mut reader).await.unwrap_err();
+    assert_eq!(error, H3ErrorCode::InternalError.connection("closed"));
 }

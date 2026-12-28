@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use qbase::varint::VARINT_MAX;
+use dmaterial::varint::VARINT_MAX;
 
 use super::{
     Field, Settings,
