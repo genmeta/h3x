@@ -103,7 +103,7 @@ impl<T: Transport + Clone> Pool<T> {
         let connection = Self::reusable(connections, servname.into(), id, quic_conn).inspect_err(|_| {
             self.remove(servname, id);
         })?;
-        if !value.set(Ok(connection)) {
+        if !value.with_result(Ok(connection)) {
             return Err(H3ErrorCode::RequestCancelled.connection("connection removed from pool"));
         }
         Ok(id)
@@ -139,10 +139,10 @@ impl<T: Transport + Clone> Pool<T> {
                 let factory = self.factory.clone();
                 let connections = Arc::downgrade(&self.connections.0);
                 let name = Arc::<str>::from(servname);
-                value.with(move || async move {
+                tokio::spawn(value.with_async(async move || {
                     let quic_conn = factory(name.to_string()).await?;
                     Self::reusable(connections, name, id, quic_conn)
-                });
+                }));
                 (id, value)
             }
         };
