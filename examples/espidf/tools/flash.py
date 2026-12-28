@@ -67,6 +67,8 @@ with serial.Serial(port, 115200, timeout=0.5) as monitor, (output / f"{binary}.t
             raise SystemExit(f"{chip} firmware crashed; see the captured serial log")
         if all(marker.encode() in captured for marker in markers):
             if binary == "wifi":
+                if b"heap DDNS starting:" in captured.partition(b"NETWORK: time synchronized")[0]:
+                    raise SystemExit(f"{chip} started DDNS before SNTP synchronization")
                 if ready_at is None:
                     ready_at = time.monotonic()
                 if time.monotonic() - ready_at < 5:

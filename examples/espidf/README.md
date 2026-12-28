@@ -318,6 +318,9 @@ python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
   的 A 和 AAAA。每族独立将非空结果传给 `Dock::bootstrap4` 或 `Dock::bootstrap6` 后退出。
   空结果、错误或超时按 10 秒间隔重试。STA 地址变化时取消旧任务并清除旧引导地址。
   此处是 dquic 的 STUN 服务，不是通用 RFC STUN。串口输出本地/公网映射和 NAT 类型。
+- 每次启动后，灯控等到 SNTP 首次校时成功才开始远程 DDNS 上报。校时回调会通知网络循环，
+  即使 STA 地址没有变化也能启动上报。校时期间，配网、局域网灯控、mDNS 和 STUN 照常运行。
+  串口应先出现 `NETWORK: time synchronized`，再出现 `heap DDNS starting`。
 - `init.device.dhttp.net` 仅经 mDNS 发现。灯控订阅 `ArcAddrBook` 的 External 地址，
   保留直连地址及中继的 outer、agent。固件参照 `genmeta/ddns` 的 v2 协议，
   用灯控 P-384 私钥签名并以灯控证书建立双向 TLS，通过 HTTP/3

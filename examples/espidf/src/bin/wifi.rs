@@ -153,6 +153,7 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     let mut sockets: BTreeMap<SocketAddr, Arc<dquic::UdpSocket>> = BTreeMap::new();
     let mut previous_station = Vec::new();
     let mut online = JoinSet::new();
+    let mut ddns_started = false;
     println!("READY: HTTP/3 init.device.dhttp.net and walle.lamp.dhttp.net on port {PORT}");
     println!("READY: Wi-Fi firmware running; provisioning available without Internet");
     loop {
@@ -165,6 +166,7 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         if changed {
             // New sockets must not start discovery with the previous network's servers.
             online.shutdown().await;
+            ddns_started = false;
             dock.bootstrap4([]);
             dock.bootstrap6([]);
         }
@@ -188,13 +190,17 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         }
         let active = current.into_iter().filter(|binding| sockets.contains_key(&binding.address)).collect::<Vec<_>>();
         if let Err(error) = mdns.reconcile(&active).await { eprintln!("MDNS: reconcile: {error}"); }
-        if changed {
-            if state.connected && !station.is_empty() {
+        if state.connected && !station.is_empty() {
+            if changed {
                 bootstrap::start(&mut online, dock, dns.clone());
-                online.spawn(publish::maintain(lamp_identity.clone(), "ddns.genmeta.net".into()));
             }
-            previous_station = station;
+            // SNTP can notify us without an address change. Wait for it before DDNS uses TLS.
+            if state.time_synced && !ddns_started {
+                online.spawn(publish::maintain(lamp_identity.clone(), "ddns.genmeta.net".into()));
+                ddns_started = true;
+            }
         }
+        previous_station = station;
     }
 }
 
