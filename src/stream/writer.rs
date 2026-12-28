@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use dmaterial::{CancelStream, GetStreamId, VarInt};
+use dbasis::{CancelStream, GetStreamId, VarInt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::rejected;

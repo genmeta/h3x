@@ -18,7 +18,7 @@ use std::{
 };
 
 use close::Close;
-use dmaterial::{CancelStream, Dir, StopSending, StreamId, VarInt};
+use dbasis::{CancelStream, Dir, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::oneshot,
@@ -59,7 +59,7 @@ impl Io {
     }
 }
 
-impl dmaterial::GetStreamId for Io {
+impl dbasis::GetStreamId for Io {
     fn stream_id(&self) -> StreamId {
         StreamId::new(Role::Client, Dir::Bi, 0)
     }

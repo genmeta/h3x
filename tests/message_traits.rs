@@ -1,7 +1,7 @@
 use support::connection_pair;
 mod support;
 
-use dmaterial::StopSending;
+use dbasis::StopSending;
 use h3x::{Body, H3Error, H3ErrorCode, ReadResponse, Transport};
 use http_body_util::BodyExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

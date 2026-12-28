@@ -10,7 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use codec::instruction::{DecoderInstruction, EncoderInstruction, WriteInstruction};
-use dmaterial::varint::VARINT_MAX;
+use dbasis::varint::VARINT_MAX;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::{frame, frame::StreamType};

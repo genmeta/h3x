@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dmaterial::{CancelStream, GetStreamId};
+use dbasis::{CancelStream, GetStreamId};
 use http::Method;
 use tokio::io::AsyncWriteExt;
 

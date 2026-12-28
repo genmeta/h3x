@@ -10,7 +10,7 @@ use axum::{
     routing::post,
 };
 use bytes::Bytes;
-use dmaterial::StopSending;
+use dbasis::StopSending;
 use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{Method, StatusCode};
 use http_body::Frame;

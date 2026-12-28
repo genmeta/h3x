@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use dmaterial::{dir::Dir, role::Client, stream::StreamId};
+use dbasis::{dir::Dir, role::Client, stream::StreamId};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,

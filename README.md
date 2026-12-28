@@ -12,12 +12,12 @@
   <a href="https://github.com/genmeta/h3x/blob/main/.github/workflows/rust.yml"><img src="https://img.shields.io/badge/MSRV-1.89.0-blue" alt="MSRV" /></a>
 </p>
 
-h3x is an HTTP/3 library for transports that implement `dmaterial::Transport`. It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.
+h3x is an HTTP/3 library for transports that implement `dbasis::Transport`. It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.
 
 ## Connection Lifecycle
 
-This checkout uses `../dquic/dmaterial` from the sibling [dquic workspace](https://github.com/genmeta/dquic).
-`dmaterial` always includes `Endpoint` and `Anonymous`. No endpoint feature is required.
+This checkout uses `../dquic/dbasis` from the sibling [dquic workspace](https://github.com/genmeta/dquic).
+`dbasis` always includes `Endpoint` and `Anonymous`. No endpoint feature is required.
 
 After negotiating ALPN `h3`, pass the established connection and the
 HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the
@@ -36,10 +36,10 @@ Each endpoint can initiate requests and listen for peer requests concurrently.
 Clone the connection to run `listen` in a spawned task. Calling `close(&self, ...)`
 on any handle starts closing the shared QUIC connection for every clone.
 Custom transports implement `Clone` and provide readers and writers implementing
-`dmaterial::GetStreamId` in addition to their usual transport traits.
-`StopSending::stop` and `CancelStream::cancel` take a `dmaterial::VarInt`.
+`dbasis::GetStreamId` in addition to their usual transport traits.
+`StopSending::stop` and `CancelStream::cancel` take a `dbasis::VarInt`.
 `Transport::Error` is the native connection error. It implements
-`dmaterial::MaybeAppError` to expose the code and reason of an application close.
+`dbasis::MaybeAppError` to expose the code and reason of an application close.
 Shutdown must wake pending opens, accepts and I/O.
 
 Use `reusable` to observe connection termination and the first GOAWAY in either
@@ -80,7 +80,7 @@ as aliases for these handles.
 
 ```rust,no_run
 # async fn fetch<T>(connection: &h3x::H3Connection<T>) -> h3x::Result<()>
-# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
+# where T: h3x::Transport<StreamReader: dbasis::GetStreamId, StreamWriter: dbasis::GetStreamId> + Clone {
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 let (mut request, mut response) = connection.get("/items?page=1").await?;
@@ -126,7 +126,7 @@ header waiter can be pending per message.
 
 ```rust,no_run
 # async fn serve<T>(connection: &h3x::H3Connection<T>) -> h3x::Result<()>
-# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
+# where T: h3x::Transport<StreamReader: dbasis::GetStreamId, StreamWriter: dbasis::GetStreamId> + Clone {
 use h3x::{H3ErrorCode, StopSending};
 use tokio::io::AsyncWriteExt;
 
@@ -179,7 +179,7 @@ traits and the boxed `Body` are also available at the crate root.
 
 ```rust,no_run
 # async fn upload<T>(connection: &h3x::H3Connection<T>) -> Result<(), h3x::BoxError>
-# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
+# where T: h3x::Transport<StreamReader: dbasis::GetStreamId, StreamWriter: dbasis::GetStreamId> + Clone {
 use bytes::Bytes;
 use h3x::polyfill::{ReadResponse, WriteRequest};
 use http_body_util::{BodyExt, Full};
@@ -232,7 +232,7 @@ assert_eq!(H3Error::from(std::io::Error::from(error.clone())), error);
 ```
 
 Awaiting `close` returns `T::Error` unchanged. When opening or accepting a stream
-fails, h3x calls `try_get_app_error()` on the transport error. For local and peer
+fails, h3x calls `is_app_error()` on the transport error. For local and peer
 application closes, it preserves the reason and maps known codes to `H3ErrorCode`.
 Unknown codes map to `InternalError`. If the transport reports no application
 code, h3x uses `InternalError` with the transport error's display text.

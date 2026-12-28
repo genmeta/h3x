@@ -14,7 +14,7 @@ use std::{
 
 use bytes::Bytes;
 use close::Close;
-use dmaterial::{
+use dbasis::{
     CancelStream, StopSending, StreamId,
     varint::{VarInt, WriteVarInt},
 };
@@ -161,7 +161,7 @@ impl Transport for IoFailureTransport {
     async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, Self::Error> {
         let (dropped, receiver) = watch::channel(false);
         self.writers.lock().unwrap().push(receiver);
-        Ok(Some((StreamId::new(self.role(), dmaterial::Dir::Uni, 0), Writer::Critical(dropped))))
+        Ok(Some((StreamId::new(self.role(), dbasis::Dir::Uni, 0), Writer::Critical(dropped))))
     }
 
     async fn accept_uni(&self) -> Result<(StreamId, Reader), Self::Error> {
@@ -182,15 +182,15 @@ struct ResponseTransport {
     progress: Arc<ReadProgress>,
 }
 
-impl dmaterial::GetStreamId for Writer {
+impl dbasis::GetStreamId for Writer {
     fn stream_id(&self) -> StreamId {
-        StreamId::new(Role::Client, dmaterial::Dir::Bi, 0)
+        StreamId::new(Role::Client, dbasis::Dir::Bi, 0)
     }
 }
 
-impl dmaterial::GetStreamId for Reader {
+impl dbasis::GetStreamId for Reader {
     fn stream_id(&self) -> StreamId {
-        StreamId::new(Role::Client, dmaterial::Dir::Bi, 0)
+        StreamId::new(Role::Client, dbasis::Dir::Bi, 0)
     }
 }
 
@@ -206,7 +206,7 @@ impl Transport for ResponseTransport {
     async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, Self::Error> {
         let reader = self.reader.lock().unwrap().take().unwrap();
         let writer = Writer::Request(self.progress.clone());
-        Ok(Some((StreamId::new(self.role(), dmaterial::Dir::Bi, 0), (reader, writer))))
+        Ok(Some((StreamId::new(self.role(), dbasis::Dir::Bi, 0), (reader, writer))))
     }
 
     async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), Self::Error> {

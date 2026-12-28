@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use dmaterial::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
+use dbasis::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use futures::FutureExt;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 

@@ -14,14 +14,14 @@ pub(crate) mod stream;
 pub use core::{ArcRequest, ArcRequest as Request, ArcResponse, ArcResponse as Response, Read, Write, head::ArcHead};
 
 pub use conn::H3Connection;
-pub use dmaterial::{CancelStream, Cancelled, Role, StopSending, Transport};
+pub use dbasis::{CancelStream, Cancelled, Role, StopSending, Transport};
 pub use error::{Error, H3Error, H3ErrorCode, Result};
 pub use frame::{Goaway, Settings};
 pub use polyfill::{Body, BoxError, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub use pool::Pool;
 pub(crate) use qpack::ArcQpack;
 
-/// A shared [`dmaterial::FutureResult`] whose error defaults to [`H3Error`].
+/// A shared [`dbasis::FutureResult`] whose error defaults to [`H3Error`].
 ///
 /// ```
 /// # futures::executor::block_on(async {
@@ -31,7 +31,7 @@ pub(crate) use qpack::ArcQpack;
 /// assert!(matches!(value.await, Err(Ok("unavailable"))));
 /// # });
 /// ```
-pub type FutureResult<T, E = H3Error> = dmaterial::FutureResult<T, E>;
+pub type FutureResult<T, E = H3Error> = dbasis::FutureResult<T, E>;
 
 /// SETTINGS identifier for the peer's QPACK dynamic-table capacity, in bytes.
 pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = frame::SETTINGS_QPACK_MAX_TABLE_CAPACITY as u64;

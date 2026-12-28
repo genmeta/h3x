@@ -10,7 +10,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use dmaterial::{
+use dbasis::{
     dir::Dir,
     role::{Client, Server},
     stream::{CancelStream, GetStreamId, StopSending, StreamId},

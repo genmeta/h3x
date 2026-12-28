@@ -1,6 +1,6 @@
 use std::{marker::PhantomData, sync::Arc};
 
-use dmaterial::{GetStreamId, StreamId};
+use dbasis::{GetStreamId, StreamId};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Uri,
     header::HOST,

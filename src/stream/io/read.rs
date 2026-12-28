@@ -1,6 +1,6 @@
 use std::{future::poll_fn, pin::pin, task::Poll};
 
-use dmaterial::{GetStreamId, StopSending};
+use dbasis::{GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{super::ArcH3ReadStream, BodyLength, ReadRequest, ReadResponse};

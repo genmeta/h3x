@@ -1,4 +1,4 @@
-use dmaterial::{CancelStream, GetStreamId, StopSending, StreamId};
+use dbasis::{CancelStream, GetStreamId, StopSending, StreamId};
 use futures::{StreamExt, stream::FuturesUnordered};
 use http::{Method, Uri};
 use tokio::sync::oneshot;

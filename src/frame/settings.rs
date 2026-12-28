@@ -1,7 +1,7 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use bytes::BufMut;
-use dmaterial::varint::{VarInt, WriteVarInt};
+use dbasis::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, MAX_BUFFERED_FRAME_PAYLOAD, Write, WriteFrameType};

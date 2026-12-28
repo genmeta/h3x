@@ -5,7 +5,7 @@ use std::{
 
 use std::{fmt, net::SocketAddr, sync::Arc};
 use dquic::{Dock, NameService, RootCerts, CertificateDer, Endpoint, PrivateKeyDer, Scope};
-use dquic::dmaterial::MaybeAppError;
+use dbasis::MaybeAppError;
 use dquic::qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use qtls::PemObject;
 use futures_util::{StreamExt, stream};
@@ -101,7 +101,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(*busy, H3ErrorCode::ExcessiveLoad.connection("HTTP/3 server busy"));
         // The server rejected this connection before starting HTTP/3.
         let closed = extra.close(H3ErrorCode::NoError.into(), "test complete").await;
-        let (code, reason) = closed.try_get_app_error().expect("expected the server's application close");
+        let (code, reason) = closed.is_app_error().expect("expected the server's application close");
         assert_eq!(code.inner(), busy.code.as_u64());
         assert_eq!(reason, busy.reason);
         let leaving = clients.pop().unwrap();

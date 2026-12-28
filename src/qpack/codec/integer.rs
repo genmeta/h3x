@@ -1,6 +1,6 @@
 //! Shared QPACK integer wire primitives (RFC 9204 section 4.1.1).
 use bytes::BufMut;
-use dmaterial::varint::VARINT_MAX;
+use dbasis::varint::VARINT_MAX;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{H3ErrorCode, Result};

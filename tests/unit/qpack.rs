@@ -23,7 +23,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use dmaterial::{CancelStream, Dir, StopSending, StreamId, VarInt};
+use dbasis::{CancelStream, Dir, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{

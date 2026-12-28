@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use dmaterial::{
+use dbasis::{
     dir::Dir,
     role::{Client, Server},
     stream::{CancelStream, StopSending, StreamId},

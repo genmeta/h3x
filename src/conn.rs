@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use dmaterial::{
+use dbasis::{
     role::{Client, Server},
     varint::VarInt,
 };

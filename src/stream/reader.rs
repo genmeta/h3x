@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use dmaterial::{GetStreamId, StopSending, VarInt};
+use dbasis::{GetStreamId, StopSending, VarInt};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::rejected;

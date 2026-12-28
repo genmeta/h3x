@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use dmaterial::{MaybeAppError, Transport, VarInt};
+use dbasis::{MaybeAppError, Transport, VarInt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u64)]
@@ -151,7 +151,7 @@ impl DerefMut for H3Error {
 /// A transport error reports a connection that has already closed.
 impl<E: MaybeAppError + std::error::Error> From<&E> for H3Error {
     fn from(error: &E) -> Self {
-        match error.try_get_app_error() {
+        match error.is_app_error() {
             Some((code, reason)) => {
                 H3ErrorCode::try_from(code.inner()).unwrap_or(H3ErrorCode::InternalError).connection(reason)
             }

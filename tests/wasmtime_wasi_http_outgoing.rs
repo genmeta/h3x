@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use dmaterial::StopSending;
+use dbasis::StopSending;
 use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{HeaderValue, Method};
 use http_body::Frame;
