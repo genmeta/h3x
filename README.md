@@ -16,8 +16,9 @@ h3x is an HTTP/3 library for transports that implement `dbasis::Transport`. It p
 
 ## Connection Lifecycle
 
-This checkout uses `../dquic/dbasis` from the sibling [dquic workspace](https://github.com/genmeta/dquic).
-`dbasis` always includes `Endpoint` and `Anonymous`. No endpoint feature is required.
+h3x 0.11 uses [dbasis 1.0.0](https://crates.io/crates/dbasis/1.0.0) from crates.io.
+Your QUIC transport must implement the same `dbasis::Transport` trait that h3x
+re-exports. If you use the published `dquic 0.12.0`, keep `h3x = "0.10"`.
 
 After negotiating ALPN `h3`, pass the established connection and the
 HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the

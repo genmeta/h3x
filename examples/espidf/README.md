@@ -350,7 +350,7 @@ python3 tools/test_network_state.py
 两个灯控路由使用标准 `http::Request` 和 `http::Response`。
 请将 `h3x` 和 `dquic` 检出到同一父目录，dquic 使用提交 `9bb331150`。
 crates.io 上的 dquic 0.12.0 尚未实现 `dbasis::Transport`。示例使用本地的
-`dquic` 和 `qtls`，并通过示例工作区的 `[patch.crates-io]` 让 h3x 和
+`dquic` 和 `qtls`，并通过示例工作区的 `[patch.crates-io]` 让 h3x 0.11 和
 dquic 共享本地的 dbasis 1.0.0。
 样例证书和生成脚本位于 `keychain/`。
 

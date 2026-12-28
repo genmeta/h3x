@@ -60,10 +60,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
                             return Err(H3ErrorCode::FrameUnexpected.connection("unexpected frame in CONNECT tunnel"));
                         }
                         let len = frame::be_frame_length(stream).await.map_err(H3Error::from_conn_io::<T>)?;
-                        frame::be_frame_payload(stream, ty, len)
-                            .await
-                            .map(Some)
-                            .map_err(H3Error::from_conn_io::<T>)
+                        frame::be_frame_payload(stream, ty, len).await.map(Some).map_err(H3Error::from_conn_io::<T>)
                     })
                     .await?;
                 match frame {
