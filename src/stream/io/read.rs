@@ -136,7 +136,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
 }
 
 impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T> {
-    async fn read_request(mut self, mut request: Request<Read>, qpack: ArcQpack) -> Result<()> {
+    async fn read_request(mut self, qpack: ArcQpack, mut request: Request<Read>) -> Result<()> {
         let (head, length) = self
             .read_head(&qpack, Request::parse_head)
             .await
@@ -160,9 +160,9 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T>
 impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T> {
     async fn read_response(
         mut self,
+        qpack: ArcQpack,
         mut response: Response<Read>,
         request: ArcHead<http::request::Parts>,
-        qpack: ArcQpack,
     ) -> Result<()> {
         let (head, length) = async {
             loop {

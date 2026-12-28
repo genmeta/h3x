@@ -7,7 +7,7 @@ use dmaterial::{
     role::{Client, Server},
     varint::VarInt,
 };
-use http::uri::Authority;
+use http::{HeaderMap, uri::Authority};
 
 use crate::{
     Goaway, H3Error, H3ErrorCode, Result, Transport,
@@ -17,6 +17,8 @@ use crate::{
     qpack::{ArcQpack, MAX_PENDING_INSTRUCTION, instruction_send_error},
     stream::ArcH3Streams,
 };
+
+pub(crate) type AddHeader = Arc<dyn Fn(&mut HeaderMap) + Send + Sync>;
 
 /// An HTTP/3 connection whose control and QPACK streams are driven automatically.
 /// Construct inside a Tokio runtime. Tasks run until the transport terminates.
@@ -30,6 +32,7 @@ pub struct H3Connection<T: Transport> {
     pub(crate) client_streams: ArcH3Streams<T, Client>,
     pub(crate) server_streams: ArcH3Streams<T, Server>,
     goaway_cb: Arc<dyn Fn(Goaway) + Send + Sync>,
+    pub(crate) add_header_cb: AddHeader,
 }
 
 impl<T: Transport> H3Connection<T> {
@@ -106,7 +109,35 @@ impl<T: Transport> H3Connection<T> {
             },
             goaway_cb.clone(),
         );
-        Ok(Self { quic_conn, authority, qpack, control, client_streams, server_streams, goaway_cb })
+        Ok(Self {
+            quic_conn,
+            authority,
+            qpack,
+            control,
+            client_streams,
+            server_streams,
+            goaway_cb,
+            add_header_cb: Arc::new(|_| {}),
+        })
+    }
+
+    /// The response writer calls this once on the submitted headers before validation and encoding.
+    /// Changes affect the outgoing response. The handler's submitted headers stay frozen.
+    /// Register before cloning the connection for the listener.
+    ///
+    /// ```
+    /// # fn configure<T: h3x::Transport>(conn: &mut h3x::H3Connection<T>, http_date: fn() -> http::HeaderValue) {
+    /// use http::{HeaderValue, header::{DATE, SERVER}};
+    ///
+    /// conn.on_header_responsed(move |headers| {
+    ///     headers.entry(SERVER).or_insert(HeaderValue::from_static("my-service"));
+    ///     headers.entry(DATE).or_insert_with(http_date);
+    /// });
+    /// # }
+    /// ```
+    pub fn on_header_responsed(&mut self, callback: impl Fn(&mut HeaderMap) + Send + Sync + 'static) -> &mut Self {
+        self.add_header_cb = Arc::new(callback);
+        self
     }
 
     /// Borrow the underlying transport.

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use dmaterial::CancelStream;
 use futures::FutureExt;
@@ -46,7 +46,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
             http::Request::new(ArcWndBuf::with_capacity(128)),
             http::uri::Authority::from_static("example.com"),
         );
-        let mut sending = Box::pin(send.write_request(request.clone(), qa.clone(), Default::default()));
+        let mut sending = Box::pin(send.write_request(qa.clone(), request.clone(), Default::default()));
         assert!(futures::poll!(&mut sending).is_pending());
         assert!(write.0.bytes.lock().unwrap().is_empty());
         let sending = tokio::spawn(sending);
@@ -59,7 +59,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         sending.await.unwrap().unwrap();
 
         let mut incoming = incoming_request();
-        let reading = tokio::spawn(accept.read_request(incoming.clone(), qb.clone()));
+        let reading = tokio::spawn(accept.read_request(qb.clone(), incoming.clone()));
         incoming.head_ready().await.unwrap();
         assert_eq!(incoming.method().unwrap(), Method::POST);
         assert_eq!(incoming.path().unwrap(), "/upload");
@@ -72,7 +72,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
 
         write_headers(&mut reply, &qb, &[field(b":status", b"103")]).await;
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(8)));
-        let sending = tokio::spawn(reply.write_response(response.clone(), incoming.head.clone(), qb));
+        let sending = tokio::spawn(reply.write_response(qb, response.clone(), incoming.head.clone(), Arc::new(|_| {})));
         response.set_status(StatusCode::CREATED);
         response.set_header(header::CONTENT_LENGTH, 2.into());
         response.write_all(b"ok").await.unwrap();
@@ -81,7 +81,7 @@ async fn four_message_tasks_share_heads_and_stream_bodies_and_trailers() {
         sending.await.unwrap().unwrap();
 
         let mut result = incoming_response();
-        let reading = tokio::spawn(recv.read_response(result.clone(), request.head.clone(), qa));
+        let reading = tokio::spawn(recv.read_response(qa, result.clone(), request.head.clone()));
         result.head_ready().await.unwrap();
         assert_eq!(result.status().unwrap(), StatusCode::CREATED);
         let mut received = Vec::new();
@@ -120,7 +120,7 @@ async fn request_length_errors_do_not_deliver_invalid_data_or_wait_for_trailers(
         send.write_data_frame(b"ab").await.unwrap();
         send.write_all(tail).await.unwrap();
         let mut request = incoming_request();
-        let error = recv.read_request(request.clone(), qpack()).now_or_never().unwrap().unwrap_err();
+        let error = recv.read_request(qpack(), request.clone()).now_or_never().unwrap().unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert!(!error.is_connection());
         if length == "+2" {
@@ -152,7 +152,7 @@ async fn outgoing_content_length_is_checked_before_headers_data_and_trailers() {
         request.write_all(b"ab").await.unwrap();
         request.set_trailer(header::ETAG, HeaderValue::from_static("done"));
         request.shutdown().await.unwrap();
-        let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
+        let error = send.write_request(qpack(), request, Default::default()).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         let bytes = std::mem::take(&mut *wire.0.bytes.lock().unwrap());
@@ -191,7 +191,7 @@ async fn outgoing_responses_reject_illegal_or_mismatched_content_length() {
         response.set_status(status).set_header(header::CONTENT_LENGTH, HeaderValue::from_static(length));
         response.write_all(b"ab").await.unwrap();
         response.shutdown().await.unwrap();
-        let error = reply.write_response(response, request_head(method), qpack()).await.unwrap_err();
+        let error = reply.write_response(qpack(), response, request_head(method), Arc::new(|_| {})).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         assert_eq!(wire.0.bytes.lock().unwrap().is_empty(), matches!(length, "0" | "-1"));
@@ -206,7 +206,7 @@ async fn connect_request_trailers_are_rejected_before_encoding() {
         let (_, (send, _)) = Active::new(client, qpack()).open_bi().await.unwrap();
         let message = http::Request::connect("example.org:443").body(ArcWndBuf::with_capacity(8)).unwrap();
         let mut request = Request::from_http(sid(8), message, http::uri::Authority::from_static("example.org"));
-        let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack(), Default::default()));
+        let mut sending = std::pin::pin!(send.write_request(qpack(), request.clone(), Default::default()));
         if late {
             request.write_all(b"data").await.unwrap();
             assert!(futures::poll!(&mut sending).is_pending());
@@ -229,8 +229,12 @@ async fn successful_connect_response_trailers_are_rejected_before_encoding() {
         let (_, wire) = server.queue(8);
         let (_, (reply, _)) = Passive::new(server, qpack()).accept_bi().await.unwrap();
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(8)));
-        let mut sending =
-            std::pin::pin!(reply.write_response(response.clone(), request_head(Method::CONNECT), qpack()));
+        let mut sending = std::pin::pin!(reply.write_response(
+            qpack(),
+            response.clone(),
+            request_head(Method::CONNECT),
+            Arc::new(|_| {})
+        ));
         if late {
             response.write_all(b"data").await.unwrap();
             assert!(futures::poll!(&mut sending).is_pending());
@@ -258,7 +262,7 @@ async fn connect_response_length_is_ignored_only_for_successful_tunnels() {
         write_headers(&mut reply, &qpack(), &[field(b":status", status), field(b"content-length", b"0")]).await;
         reply.write_data_frame(b"data").await.unwrap();
         let mut response = incoming_response();
-        let result = recv.read_response(response.clone(), request_head(Method::CONNECT), qpack()).await;
+        let result = recv.read_response(qpack(), response.clone(), request_head(Method::CONNECT)).await;
         if status == b"200" {
             result.unwrap();
             let mut data = Vec::new();
@@ -297,7 +301,7 @@ async fn invalid_outgoing_targets_never_reach_the_wire() {
             request.set_header(header::HOST, HeaderValue::from_static(host));
         }
         request.shutdown().await.unwrap();
-        let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
+        let error = send.write_request(qpack(), request, Default::default()).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         assert!(wire.0.bytes.lock().unwrap().is_empty());
@@ -313,7 +317,8 @@ async fn outgoing_responses_require_a_final_status() {
         let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
         response.set_status(StatusCode::from_u16(status).unwrap());
         response.shutdown().await.unwrap();
-        let error = reply.write_response(response, request_head(Method::GET), qpack()).await.unwrap_err();
+        let error =
+            reply.write_response(qpack(), response, request_head(Method::GET), Arc::new(|_| {})).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
         assert!(wire.0.bytes.lock().unwrap().is_empty());
@@ -333,7 +338,7 @@ async fn invalid_outgoing_fields_never_reach_the_wire() {
     request.set_header(header::TE, HeaderValue::from_static("trailers"));
     request.append_header(header::TE, HeaderValue::from_static("gzip"));
     request.shutdown().await.unwrap();
-    let error = send.write_request(request, qpack(), Default::default()).await.unwrap_err();
+    let error = send.write_request(qpack(), request, Default::default()).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::MessageError);
     assert!(!error.is_connection());
     assert!(wire.0.bytes.lock().unwrap().is_empty());
@@ -345,7 +350,7 @@ async fn invalid_outgoing_fields_never_reach_the_wire() {
     let mut response = Response::from_http(sid(8), http::Response::new(ArcWndBuf::with_capacity(1)));
     response.set_header(header::TE, HeaderValue::from_static("trailers"));
     response.shutdown().await.unwrap();
-    let error = reply.write_response(response, request_head(Method::GET), qpack()).await.unwrap_err();
+    let error = reply.write_response(qpack(), response, request_head(Method::GET), Arc::new(|_| {})).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::MessageError);
     assert!(wire.0.bytes.lock().unwrap().is_empty());
     assert_eq!(wire.codes(), [H3ErrorCode::MessageError.as_u64()]);
@@ -367,7 +372,7 @@ async fn invalid_trailers_fail_the_body_after_valid_headers() {
     // Inject an invalid field section without the sender's HTTP validation.
     write_headers(&mut reply, &qpack(), &[field(b"host", b"example.org")]).await;
     let mut response = incoming_response();
-    let error = recv.read_response(response.clone(), request_head(Method::GET), qpack()).await.unwrap_err();
+    let error = recv.read_response(qpack(), response.clone(), request_head(Method::GET)).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::MessageError);
     assert!(!error.is_connection());
     response.head_ready().await.unwrap();
@@ -385,7 +390,7 @@ async fn cancellation_before_submission_wakes_the_writer_without_sending_headers
         http::Request::new(ArcWndBuf::with_capacity(1)),
         http::uri::Authority::from_static("example.org"),
     );
-    let mut sending = std::pin::pin!(send.write_request(request.clone(), qpack(), Default::default()));
+    let mut sending = std::pin::pin!(send.write_request(qpack(), request.clone(), Default::default()));
     assert!(futures::poll!(&mut sending).is_pending());
     request.cancel(H3ErrorCode::RequestCancelled.into());
     let error = sending.now_or_never().unwrap().unwrap_err();
@@ -400,7 +405,7 @@ async fn missing_headers_signal_failure_to_both_head_and_body_waiters() {
     let (wire, _) = io.queue(8);
     let (_, (_, read)) = Passive::new(io, qpack()).accept_bi().await.unwrap();
     let mut request = incoming_request();
-    let error = read.read_request(request.clone(), qpack()).await.unwrap_err();
+    let error = read.read_request(qpack(), request.clone()).await.unwrap_err();
     assert_eq!(error.code, H3ErrorCode::RequestIncomplete);
     assert_eq!(request.head_ready().now_or_never(), Some(Err(error.clone())));
     assert_eq!(H3Error::from_stream_io(request.read_u8().await.unwrap_err()), error);
@@ -426,7 +431,7 @@ async fn get_finishes_at_headers_without_waiting_for_body_eof() {
     let mut blocked = std::pin::pin!(producer.write(b"y"));
     assert!(futures::poll!(&mut blocked).is_pending());
 
-    send.write_request(request.clone(), qpack(), Default::default())
+    send.write_request(qpack(), request.clone(), Default::default())
         .now_or_never()
         .expect("GET should finish without body EOF")
         .unwrap();
@@ -460,7 +465,7 @@ async fn options_responses_send_only_headers() {
     response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
     response.write_all(b"x").await.unwrap();
     reply
-        .write_response(response.clone(), request_head(Method::OPTIONS), qpack())
+        .write_response(qpack(), response.clone(), request_head(Method::OPTIONS), Arc::new(|_| {}))
         .now_or_never()
         .expect("headers should finish without body EOF")
         .unwrap();
@@ -491,11 +496,11 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
         response.set_trailer(header::ETAG, HeaderValue::from_static("ignored"));
         response.write_all(b"x").await.unwrap();
         let head = request_head(method);
-        reply.write_response(response, head.clone(), qpack()).now_or_never().unwrap().unwrap();
+        reply.write_response(qpack(), response, head.clone(), Arc::new(|_| {})).now_or_never().unwrap().unwrap();
 
         let wire = read.0.bytes.lock().unwrap().clone();
         let mut result = incoming_response();
-        recv.clone().read_response(result.clone(), head.clone(), qpack()).await.unwrap();
+        recv.clone().read_response(qpack(), result.clone(), head.clone()).await.unwrap();
         assert_eq!(result.status().unwrap(), status);
         if status != StatusCode::NO_CONTENT {
             assert_eq!(result.headers().unwrap()[header::CONTENT_LENGTH], "123");
@@ -505,7 +510,7 @@ async fn bodyless_responses_finish_at_headers_and_reject_incoming_data() {
 
         read.0.bytes.lock().unwrap().extend(wire);
         read.0.bytes.lock().unwrap().extend([0, 1, b'x']);
-        let error = recv.read_response(incoming_response(), head, qpack()).await.unwrap_err();
+        let error = recv.read_response(qpack(), incoming_response(), head).await.unwrap_err();
         assert_eq!(error.code, H3ErrorCode::MessageError);
         assert!(!error.is_connection());
     }
@@ -537,7 +542,7 @@ async fn truncated_data_and_frames_after_trailers_fail_the_body() {
             H3ErrorCode::FrameError
         };
         let mut request = incoming_request();
-        let error = recv.read_request(request.clone(), qpack()).now_or_never().unwrap().unwrap_err();
+        let error = recv.read_request(qpack(), request.clone()).now_or_never().unwrap().unwrap_err();
         assert_eq!(error.code, expected);
         assert!(error.is_connection());
         assert_eq!(request.method().unwrap(), Method::POST);
