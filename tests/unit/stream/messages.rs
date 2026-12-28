@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use dmaterial::CancelStream;
+use dbasis::CancelStream;
 use futures::FutureExt;
 use http::{HeaderValue, Method, StatusCode, header};
 use tokio::{

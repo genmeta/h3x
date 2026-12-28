@@ -349,7 +349,7 @@ python3 tools/test_network_state.py
 示例把 dquic 的 `ArcConnection` 直接传给 `H3Connection::new`，由 QUIC 连接提供本端角色。
 两个灯控路由使用标准 `http::Request` 和 `http::Response`。
 联调时请将 `h3x` 和 `dquic` 检出到同一父目录。示例使用本地的 `dquic` 和 `qtls`，
-让 `h3x` 与 `dquic` 共享同一份 `dmaterial`。
+让 `h3x` 与 `dquic` 共享同一份 `dbasis`。
 样例证书和生成脚本位于 `keychain/`。
 
 运行我们自己的 dquic+h3x 客户端（Mac Intel；其他主机替换原生 target）：

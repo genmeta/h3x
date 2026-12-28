@@ -1,4 +1,4 @@
-use dmaterial::{CancelStream, StopSending, VarInt};
+use dbasis::{CancelStream, StopSending, VarInt};
 use h3x::{ArcWndBuf, H3Error, H3ErrorCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

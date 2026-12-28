@@ -1,7 +1,7 @@
 use std::io;
 
 use bytes::{BufMut, Bytes};
-use dmaterial::varint::{VarInt, WriteVarInt};
+use dbasis::varint::{VarInt, WriteVarInt};
 use tokio::io::AsyncRead;
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, Write, WriteFrameType, read_payload};

@@ -11,7 +11,7 @@ use std::{
 };
 
 use close::Close;
-use dmaterial::{CancelStream, Dir, GetStreamId, StopSending, StreamId, VarInt};
+use dbasis::{CancelStream, Dir, GetStreamId, StopSending, StreamId, VarInt};
 use futures::task::AtomicWaker;
 use h3x::{H3Connection, H3Error, H3ErrorCode, Role, Settings, Transport};
 use tokio::{

@@ -1,5 +1,5 @@
 use bytes::BufMut;
-use dmaterial::varint::WriteVarInt;
+use dbasis::varint::WriteVarInt;
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, Write};
 

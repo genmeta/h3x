@@ -1,5 +1,5 @@
 use bytes::BufMut;
-use dmaterial::{
+use dbasis::{
     stream::StreamId,
     varint::{VarInt, WriteVarInt},
 };

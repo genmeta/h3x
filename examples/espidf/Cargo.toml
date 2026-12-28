@@ -37,6 +37,7 @@ nix = { version = "0.32", optional = true, features = ["net"] }
 esp-idf-sys = "0.39.0"
 
 [dev-dependencies]
+dbasis = { path = "../../../dquic/dbasis", version = "0.1.0" }
 tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]

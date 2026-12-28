@@ -1,4 +1,4 @@
-use dmaterial::varint::{VARINT_MAX, VarInt};
+use dbasis::varint::{VARINT_MAX, VarInt};
 
 use crate::{Settings, frame};
 

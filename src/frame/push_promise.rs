@@ -1,5 +1,5 @@
 use bytes::{BufMut, Bytes};
-use dmaterial::varint::{VarInt, WriteVarInt};
+use dbasis::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{

@@ -599,6 +599,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a2330da5de22e8a3cb63252ce2abb30116bf5265e89c0e01bc17015ce30a476"
 
 [[package]]
+name = "dbasis"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytes",
+ "derive_more",
+ "nom 8.0.0",
+ "qrustls",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "x509-parser",
+]
+
+[[package]]
 name = "der"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,25 +737,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "dmaterial"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "bytes",
- "derive_more",
- "nom 8.0.0",
- "qrustls",
- "serde",
- "thiserror 2.0.20",
- "tokio",
- "x509-parser",
-]
-
-[[package]]
 name = "dquic"
 version = "0.12.0"
 dependencies = [
- "dmaterial",
+ "dbasis",
  "qbase",
  "qconnection",
  "qdns",
@@ -755,6 +755,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
+ "dbasis",
  "dquic",
  "embuild",
  "esp-idf-sys",
@@ -1197,7 +1198,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "bytes",
- "dmaterial",
+ "dbasis",
  "futures",
  "httlib-huffman",
  "http",
@@ -1918,10 +1919,9 @@ name = "qbase"
 version = "0.11.0"
 dependencies = [
  "bytes",
+ "dbasis",
  "derive_more",
- "dmaterial",
  "enum_dispatch",
- "futures",
  "getset",
  "nom 8.0.0",
  "qmacro",
@@ -2022,8 +2022,8 @@ name = "qrecovery"
 version = "0.11.0"
 dependencies = [
  "bytes",
+ "dbasis",
  "derive_more",
- "dmaterial",
  "futures",
  "qbase",
  "qevent",
@@ -2070,8 +2070,8 @@ version = "0.6.0"
 dependencies = [
  "bytes",
  "dashmap",
+ "dbasis",
  "derive_more",
- "dmaterial",
  "futures",
  "portable-atomic",
  "qbase",

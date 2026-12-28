@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use dmaterial::{MaybeAppError, VarInt};
+use dbasis::{MaybeAppError, VarInt};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
@@ -16,7 +16,7 @@ impl Close {
 }
 
 impl MaybeAppError for Close {
-    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+    fn is_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
         Some((self.code, Cow::Borrowed(&self.reason)))
     }
 }

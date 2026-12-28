@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use dmaterial::{GetStreamId, StreamId};
+use dbasis::{GetStreamId, StreamId};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 use super::{

@@ -4,7 +4,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use dmaterial::{CancelStream, StopSending};
+use dbasis::{CancelStream, StopSending};
 use h3x::{Body, BoxError, H3ErrorCode, ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty, Full, StreamBody};

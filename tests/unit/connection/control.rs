@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dmaterial::{role::Client, varint::VarInt};
+use dbasis::{role::Client, varint::VarInt};
 
 use super::{Io, TestTransport, connection};
 use crate::{
@@ -27,7 +27,7 @@ async fn extended_connect_waiter_preserves_the_connection_error_before_settings(
         time::{Duration, timeout},
     };
 
-    let id = dmaterial::StreamId::from(vi(0));
+    let id = dbasis::StreamId::from(vi(0));
     let reader = Io { pending_read: true, ..Io::default() };
     let conn = connection(TestTransport::new(Some((id, (reader, Io::default()))), None));
     let (mut request, response) = conn.connect("/chat").await.unwrap();
@@ -97,7 +97,7 @@ async fn receive_control_skips_unknown_and_delivers_decreasing_goaway() {
     assert_eq!(*observed.lock().unwrap(), [8, 4]);
     let error = client.open_bi().await.err().unwrap();
     assert_eq!(error.code, H3ErrorCode::RequestRejected);
-    assert!(error.reason.contains(&dmaterial::StreamId::from(vi(4)).to_string()));
+    assert!(error.reason.contains(&dbasis::StreamId::from(vi(4)).to_string()));
 }
 
 #[tokio::test]

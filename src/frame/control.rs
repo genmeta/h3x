@@ -1,6 +1,6 @@
 //! Control frame variants and wire codec.
 use bytes::BufMut;
-use dmaterial::{
+use dbasis::{
     StopSending,
     varint::{VarInt, WriteVarInt},
 };

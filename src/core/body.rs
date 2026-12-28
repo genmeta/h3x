@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use dmaterial::VarInt;
+use dbasis::VarInt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::H3Error;
@@ -285,25 +285,25 @@ impl AsyncWrite for ArcWndBuf {
     }
 }
 
-impl dmaterial::StopSending for &ArcWndBuf {
+impl dbasis::StopSending for &ArcWndBuf {
     fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl dmaterial::StopSending for ArcWndBuf {
+impl dbasis::StopSending for ArcWndBuf {
     fn stop(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl dmaterial::CancelStream for &ArcWndBuf {
+impl dbasis::CancelStream for &ArcWndBuf {
     fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }
 }
 
-impl dmaterial::CancelStream for ArcWndBuf {
+impl dbasis::CancelStream for ArcWndBuf {
     fn cancel(&mut self, error_code: VarInt) {
         ArcWndBuf::cancel(self, error_code);
     }

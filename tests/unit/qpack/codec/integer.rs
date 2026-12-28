@@ -1,4 +1,4 @@
-use dmaterial::varint::VARINT_MAX;
+use dbasis::varint::VARINT_MAX;
 
 use crate::{
     H3ErrorCode,

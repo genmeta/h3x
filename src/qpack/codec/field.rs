@@ -1,6 +1,6 @@
 //! Fields and field-section wire format (RFC 9204 section 4.5).
 use bytes::{BufMut, Bytes};
-use dmaterial::varint::VARINT_MAX;
+use dbasis::varint::VARINT_MAX;
 
 use super::{
     integer::{WritePrefixedInteger, be_prefixed_integer},

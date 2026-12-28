@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use dmaterial::{CancelStream, GetStreamId, StopSending};
+use dbasis::{CancelStream, GetStreamId, StopSending};
 use h3x::{H3Error, H3ErrorCode, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -12,7 +12,7 @@ async fn both_halves_keep_the_transport_stream_id_after_shutdown_and_stop() {
     let (mut writer, mut reader) = server.post("/").await.unwrap();
     writer.flush().await.unwrap();
     let (peer_reader, peer_writer) = support::incoming(&client).await;
-    let id = dmaterial::StreamId::new(h3x::Role::Server, dmaterial::Dir::Bi, 0);
+    let id = dbasis::StreamId::new(h3x::Role::Server, dbasis::Dir::Bi, 0);
     assert_eq!(GetStreamId::stream_id(&peer_writer), id);
     assert_eq!(GetStreamId::stream_id(&peer_reader), id);
     writer.shutdown().await.unwrap();
