@@ -1,5 +1,5 @@
 use bytes::BufMut;
-use qbase::varint::WriteVarInt;
+use dmaterial::varint::WriteVarInt;
 
 use super::{EncodeSize, Frame, FrameType, GetFrameType, Write};
 

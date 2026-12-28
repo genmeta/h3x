@@ -1,7 +1,7 @@
 use std::task::{Context, Poll, Waker};
 
 use bytes::{Bytes, BytesMut};
-use qbase::varint::VARINT_MAX;
+use dmaterial::varint::VARINT_MAX;
 
 use crate::{
     H3ErrorCode,

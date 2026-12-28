@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use dmaterial::CancelStream;
 use futures::FutureExt;
 use http::{HeaderValue, Method, StatusCode, header};
-use qtransport::CancelStream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,

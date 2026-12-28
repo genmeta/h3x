@@ -1,6 +1,6 @@
+use dmaterial::{CancelStream, GetStreamId, StopSending, StreamId};
 use futures::{StreamExt, stream::FuturesUnordered};
 use http::{Method, Uri};
-use qtransport::{CancelStream, GetStreamId, StopSending, StreamId};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -209,10 +209,7 @@ where
 
     fn report(&self, error: H3Error, other: oneshot::Sender<H3Error>) {
         if error.is_connection() {
-            // accept_uni observes QUIC termination even when no requests are active.
-            if !error.is_transport() {
-                drop(self.quic_conn.close(error.code.into(), &error.reason));
-            }
+            drop(self.quic_conn.close(error.code.into(), &error.reason));
         } else if error.code == H3ErrorCode::NoError {
             return;
         }

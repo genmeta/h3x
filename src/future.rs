@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-pub use qbase::Cancelled;
+pub use dmaterial::Cancelled;
 
 enum FutureValueInner<T> {
     Pending(Vec<Option<Waker>>),

@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use qtransport::{CancelStream, GetStreamId, VarInt};
+use dmaterial::{CancelStream, GetStreamId, VarInt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::rejected;
@@ -57,14 +57,14 @@ impl<T: Transport<StreamWriter: GetStreamId>> ArcH3WriteStream<T> {
     pub(crate) async fn write_header_frame(&mut self, headers: Headers) -> crate::Result<()> {
         let mut encoded = Vec::with_capacity(9 + headers.field_section.len());
         encoded.put_frame(&Frame::new(headers)?);
-        self.write_all(&encoded).await.map_err(H3Error::from_stream_io)
+        self.write_all(&encoded).await.map_err(H3Error::from_conn_io::<T>)
     }
 
     pub(crate) async fn write_data_frame(&mut self, chunk: &[u8]) -> crate::Result<()> {
         let mut header = Vec::with_capacity(9);
         header.put_frame(&Frame::new(Data(chunk.len()))?);
-        self.write_all(&header).await.map_err(H3Error::from_stream_io)?;
-        self.write_all(chunk).await.map_err(H3Error::from_stream_io)
+        self.write_all(&header).await.map_err(H3Error::from_conn_io::<T>)?;
+        self.write_all(chunk).await.map_err(H3Error::from_conn_io::<T>)
     }
 
     pub(crate) async fn write_trailer_frame(&mut self, qpack: &ArcQpack, trailers: &Trailers) -> crate::Result<()> {

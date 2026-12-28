@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use qtransport::{GetStreamId, StopSending, VarInt};
+use dmaterial::{GetStreamId, StopSending, VarInt};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::rejected;
@@ -86,7 +86,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
         qpack: &ArcQpack,
         parse: impl FnMut(&mut dyn Iterator<Item = Field>) -> crate::Result<R>,
     ) -> crate::Result<Option<R>> {
-        match self.read_frame().await.map_err(H3Error::from_stream_io)? {
+        match self.read_frame().await.map_err(H3Error::from_conn_io::<T>)? {
             Some(H3Frame::Headers(frame)) => self.decode(qpack, frame.payload, parse).await.map(Some),
             Some(_) => Err(H3ErrorCode::FrameUnexpected.connection("expected HEADERS before message body")),
             None => Ok(None),

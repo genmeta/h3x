@@ -1,3 +1,6 @@
+#[path = "fixtures/close.rs"]
+mod close;
+
 use std::{
     future::pending,
     pin::Pin,
@@ -10,15 +13,14 @@ use std::{
 };
 
 use bytes::Bytes;
+use close::Close;
+use dmaterial::{
+    CancelStream, StopSending, StreamId,
+    varint::{VarInt, WriteVarInt},
+};
 use futures::task::AtomicWaker;
 use h3x::{Body, H3Connection, H3Error, H3ErrorCode, ReadResponse, Role, Settings, Transport};
 use http_body_util::BodyExt;
-use qbase::{
-    error::AppError,
-    frame::ResetStreamError,
-    varint::{VarInt, WriteVarInt},
-};
-use qtransport::{CancelStream, StopSending, StreamError, StreamId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::{mpsc, watch},
@@ -78,7 +80,7 @@ struct ReadProgress {
 struct Reader {
     wire: Bytes,
     end: ResponseEnd,
-    failure: watch::Receiver<Option<qtransport::Error>>,
+    failure: watch::Receiver<Option<Close>>,
     progress: Arc<ReadProgress>,
 }
 
@@ -107,8 +109,8 @@ impl AsyncRead for Reader {
             ResponseEnd::Fin => Poll::Ready(Ok(())),
             ResponseEnd::ConnectionError if self.failure.borrow().is_some() => {
                 let code = VarInt::try_from(H3ErrorCode::InternalError.as_u64()).unwrap();
-                let error = AppError::new(code, "connection closed during stream read");
-                Poll::Ready(Err(StreamError::Connection(qbase::error::Error::App(error)).into()))
+                let error = Close::new(code, "connection closed during stream read");
+                Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error)))
             }
             ResponseEnd::Pending | ResponseEnd::ConnectionError => Poll::Pending,
         }
@@ -116,62 +118,60 @@ impl AsyncRead for Reader {
 }
 
 #[test]
-fn stream_io_preserves_quic_reset_and_connection_errors() {
-    let code = VarInt::try_from(H3ErrorCode::RequestCancelled.as_u64()).unwrap();
-    let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(code, VarInt::from_u32(0))));
-    let reset = H3Error::from_stream_io(reset);
-    assert!(matches!(reset, H3Error::Stream(_)));
-    assert_eq!(reset.code, H3ErrorCode::RequestCancelled);
+fn stream_io_distinguishes_a_broken_stream_from_an_aborted_connection() {
+    use std::io::{Error, ErrorKind};
 
-    let connection = std::io::Error::from(StreamError::Connection(qbase::error::Error::App(AppError::new(
-        code,
-        "connection closed",
-    ))));
-    let connection = H3Error::from_stream_io(connection);
-    assert!(matches!(connection, H3Error::Connection(_)));
-    assert_eq!(connection.code, H3ErrorCode::RequestCancelled);
-    assert_eq!(connection.reason, "connection closed");
+    let stream = H3Error::from_stream_io(Error::new(ErrorKind::BrokenPipe, "stream reset"));
+    assert_eq!(stream, H3ErrorCode::InternalError.stream("stream reset"));
+
+    let connection = H3Error::from_stream_io(Error::new(ErrorKind::ConnectionAborted, "connection closed"));
+    assert_eq!(connection, H3ErrorCode::InternalError.connection("connection closed"));
+
+    let reset = H3ErrorCode::RequestCancelled.stream("cancelled");
+    assert_eq!(H3Error::from_stream_io(reset.clone().into()), reset);
 }
 
-fn connection_failure(reason: &'static str) -> qtransport::Error {
-    AppError::new(H3ErrorCode::InternalError.into(), reason).into()
+fn connection_failure(reason: &'static str) -> Close {
+    Close::new(H3ErrorCode::InternalError.into(), reason)
 }
 
 #[derive(Clone)]
 struct IoFailureTransport {
-    failure: watch::Sender<Option<qtransport::Error>>,
+    failure: watch::Sender<Option<Close>>,
     writers: Arc<std::sync::Mutex<Vec<watch::Receiver<bool>>>>,
 }
 
 impl Transport for IoFailureTransport {
+    type Error = Close;
     type StreamReader = Reader;
     type StreamWriter = Writer;
+
     fn role(&self) -> Role {
         Role::Client
     }
 
-    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, Self::Error> {
         pending().await
     }
 
-    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
+    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), Self::Error> {
         pending().await
     }
 
-    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, Self::Error> {
         let (dropped, receiver) = watch::channel(false);
         self.writers.lock().unwrap().push(receiver);
-        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Uni, 0), Writer::Critical(dropped))))
+        Ok(Some((StreamId::new(self.role(), dmaterial::Dir::Uni, 0), Writer::Critical(dropped))))
     }
 
-    async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
+    async fn accept_uni(&self) -> Result<(StreamId, Reader), Self::Error> {
         let mut failure = self.failure.subscribe();
         let error = failure.wait_for(Option::is_some).await.unwrap().clone().unwrap();
         Err(error)
     }
 
-    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
-        std::future::ready(AppError::new(code, reason.to_owned()).into())
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Self::Error> + Send + 'static {
+        std::future::ready(Close::new(code, reason))
     }
 }
 
@@ -182,19 +182,20 @@ struct ResponseTransport {
     progress: Arc<ReadProgress>,
 }
 
-impl qtransport::GetStreamId for Writer {
+impl dmaterial::GetStreamId for Writer {
     fn stream_id(&self) -> StreamId {
-        StreamId::new(Role::Client, qbase::sid::Dir::Bi, 0)
+        StreamId::new(Role::Client, dmaterial::Dir::Bi, 0)
     }
 }
 
-impl qtransport::GetStreamId for Reader {
+impl dmaterial::GetStreamId for Reader {
     fn stream_id(&self) -> StreamId {
-        StreamId::new(Role::Client, qbase::sid::Dir::Bi, 0)
+        StreamId::new(Role::Client, dmaterial::Dir::Bi, 0)
     }
 }
 
 impl Transport for ResponseTransport {
+    type Error = Close;
     type StreamReader = Reader;
     type StreamWriter = Writer;
 
@@ -202,26 +203,26 @@ impl Transport for ResponseTransport {
         self.io.role()
     }
 
-    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (Reader, Writer))>, Self::Error> {
         let reader = self.reader.lock().unwrap().take().unwrap();
         let writer = Writer::Request(self.progress.clone());
-        Ok(Some((StreamId::new(self.role(), qbase::sid::Dir::Bi, 0), (reader, writer))))
+        Ok(Some((StreamId::new(self.role(), dmaterial::Dir::Bi, 0), (reader, writer))))
     }
 
-    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), qtransport::Error> {
+    async fn accept_bi(&self) -> Result<(StreamId, (Reader, Writer)), Self::Error> {
         self.io.accept_bi().await
     }
 
-    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, Writer)>, Self::Error> {
         self.io.open_uni().await
     }
 
-    async fn accept_uni(&self) -> Result<(StreamId, Reader), qtransport::Error> {
+    async fn accept_uni(&self) -> Result<(StreamId, Reader), Self::Error> {
         // QUIC termination also wakes a pending stream read.
         self.io.accept_uni().await.inspect_err(|_| self.progress.reader.wake())
     }
 
-    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Self::Error> + Send + 'static {
         self.io.close(code, reason)
     }
 }

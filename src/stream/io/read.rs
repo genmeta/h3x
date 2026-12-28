@@ -1,6 +1,6 @@
 use std::{future::poll_fn, pin::pin, task::Poll};
 
-use qtransport::{GetStreamId, StopSending};
+use dmaterial::{GetStreamId, StopSending};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{super::ArcH3ReadStream, BodyLength, ReadRequest, ReadResponse};
@@ -53,14 +53,17 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             loop {
                 let frame = self
                     .receive(qpack, async |stream| {
-                        let Some(ty) = stream.next_known_type().await.map_err(H3Error::from_stream_io)? else {
+                        let Some(ty) = stream.next_known_type().await.map_err(H3Error::from_conn_io::<T>)? else {
                             return Ok(None);
                         };
                         if matches!(length, BodyLength::Tunnel) && ty != FrameType::Data {
                             return Err(H3ErrorCode::FrameUnexpected.connection("unexpected frame in CONNECT tunnel"));
                         }
-                        let len = frame::be_frame_length(stream).await.map_err(H3Error::from_stream_io)?;
-                        frame::be_frame_payload(stream, ty, len).await.map(Some).map_err(H3Error::from_stream_io)
+                        let len = frame::be_frame_length(stream).await.map_err(H3Error::from_conn_io::<T>)?;
+                        frame::be_frame_payload(stream, ty, len)
+                            .await
+                            .map(Some)
+                            .map_err(H3Error::from_conn_io::<T>)
                     })
                     .await?;
                 match frame {
@@ -90,8 +93,9 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             }
         }
         // Reject a second HEADERS before it can block on QPACK.
-        let next =
-            self.receive(qpack, async |stream| stream.next_known_type().await.map_err(H3Error::from_stream_io)).await?;
+        let next = self
+            .receive(qpack, async |stream| stream.next_known_type().await.map_err(H3Error::from_conn_io::<T>))
+            .await?;
         if let Some(ty) = next {
             if matches!(length, BodyLength::NoBody) && matches!(ty, FrameType::Data | FrameType::Headers) {
                 return Err(H3ErrorCode::MessageError.stream("response cannot have a body or trailers"));
@@ -109,7 +113,7 @@ impl<T: Transport<StreamReader: GetStreamId>> ArcH3ReadStream<T> {
             }
             let n = self
                 .receive(qpack, async |stream| {
-                    stream.take(len as u64).read_buf(&mut chunk).await.map_err(H3Error::from_stream_io)
+                    stream.take(len as u64).read_buf(&mut chunk).await.map_err(H3Error::from_conn_io::<T>)
                 })
                 .await?;
             if n == 0 {

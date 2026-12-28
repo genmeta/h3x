@@ -1,4 +1,4 @@
-use qbase::varint::{VARINT_MAX, VarInt};
+use dmaterial::varint::{VARINT_MAX, VarInt};
 
 use crate::{Settings, frame};
 

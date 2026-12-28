@@ -10,11 +10,11 @@ use axum::{
     routing::post,
 };
 use bytes::Bytes;
+use dmaterial::StopSending;
 use h3x::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use http::{Method, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
-use qtransport::StopSending;
 use support::{Connection, connection_pair};
 use tower::ServiceExt;
 use wasmtime::{

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use dmaterial::{CancelStream, GetStreamId};
 use http::Method;
-use qtransport::{CancelStream, GetStreamId};
 use tokio::io::AsyncWriteExt;
 
 use super::{super::ArcH3WriteStream, BodyLength, WriteRequest, WriteResponse};
@@ -98,7 +98,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteRequest for ArcH3WriteStream<
             };
             self.write_header_frame(headers).await?;
             self.write_body(&qpack, &mut request.body, &request.trailers, length).await?;
-            self.shutdown().await.map_err(H3Error::from_stream_io)
+            self.shutdown().await.map_err(H3Error::from_conn_io::<T>)
         }
         .await
         .inspect_err(|error| self.fail(&request.body, error))
@@ -141,7 +141,7 @@ impl<T: Transport<StreamWriter: GetStreamId>> WriteResponse for ArcH3WriteStream
             })??;
             self.write_header_frame(headers).await?;
             self.write_body(&qpack, &mut response.body, &response.trailers, length).await?;
-            self.shutdown().await.map_err(H3Error::from_stream_io)
+            self.shutdown().await.map_err(H3Error::from_conn_io::<T>)
         }
         .await
         .inspect_err(|error| self.fail(&response.body, error))

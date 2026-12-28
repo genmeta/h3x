@@ -9,8 +9,8 @@ use std::{
 };
 
 use bytes::Bytes;
+use dmaterial::StopSending;
 use h3x::{ArcWndBuf, H3Error, H3ErrorCode};
-use qtransport::StopSending;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 
 #[derive(Default)]

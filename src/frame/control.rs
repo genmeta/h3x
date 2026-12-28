@@ -1,7 +1,9 @@
 //! Control frame variants and wire codec.
 use bytes::BufMut;
-use qbase::varint::{VarInt, WriteVarInt};
-use qtransport::StopSending;
+use dmaterial::{
+    StopSending,
+    varint::{VarInt, WriteVarInt},
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{

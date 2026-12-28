@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
+use dmaterial::{GetStreamId, StreamId};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,

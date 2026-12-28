@@ -12,20 +12,20 @@
   <a href="https://github.com/genmeta/h3x/blob/main/.github/workflows/rust.yml"><img src="https://img.shields.io/badge/MSRV-1.89.0-blue" alt="MSRV" /></a>
 </p>
 
-h3x is an HTTP/3 library implemented for [dquic](https://github.com/genmeta/dquic). It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.
+h3x is an HTTP/3 library for transports that implement `dmaterial::Transport`. It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.
 
 ## Connection Lifecycle
 
-Use `h3x = "0.10"` with `dquic = "0.12"`. Both use qbase 0.11 and
-qtransport 0.6 from crates.io. Applications on dquic 0.10 can keep h3x 0.9.
+This checkout uses `../dquic/dmaterial` from the sibling [dquic workspace](https://github.com/genmeta/dquic).
+`dmaterial` always includes `Endpoint` and `Anonymous`. No endpoint feature is required.
 
-After negotiating ALPN `h3`, pass the `qtransport::ArcConnection` and the
+After negotiating ALPN `h3`, pass the established connection and the
 HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the
 port for a non-default origin, for example `example.org:8443`. The caller
 must authenticate the peer for that origin. The QUIC handshake sets the role.
 
 ```rust,no_run
-# fn open(native: qtransport::ArcConnection) -> h3x::Result<()> {
+# fn open(native: impl h3x::Transport + Clone) -> h3x::Result<()> {
 let connection = h3x::H3Connection::new(native, "example.org", h3x::Settings::default())?;
 # Ok(())
 # }
@@ -36,15 +36,17 @@ Each endpoint can initiate requests and listen for peer requests concurrently.
 Clone the connection to run `listen` in a spawned task. Calling `close(&self, ...)`
 on any handle starts closing the shared QUIC connection for every clone.
 Custom transports implement `Clone` and provide readers and writers implementing
-`qtransport::GetStreamId` in addition to their usual transport traits.
-`StopSending::stop` and `CancelStream::cancel` take a `qtransport::VarInt`.
-Transport shutdown must wake pending stream opens, accepts and I/O.
+`dmaterial::GetStreamId` in addition to their usual transport traits.
+`StopSending::stop` and `CancelStream::cancel` take a `dmaterial::VarInt`.
+`Transport::Error` is the native connection error. It implements
+`dmaterial::MaybeAppError` to expose the code and reason of an application close.
+Shutdown must wake pending opens, accepts and I/O.
 
 Use `reusable` to observe connection termination and the first GOAWAY in either
 direction. The callbacks are installed before the background tasks start.
 
 ```rust,no_run
-# fn observe(native: qtransport::ArcConnection) -> h3x::Result<()> {
+# fn observe(native: impl h3x::Transport + Clone) -> h3x::Result<()> {
 use std::sync::Arc;
 
 let connection = h3x::H3Connection::reusable(
@@ -59,11 +61,11 @@ let connection = h3x::H3Connection::reusable(
 ```
 
 The unidirectional accept loop invokes the error callback once when it observes
-QUIC termination, including a normal close with `NoError`. A connection-level
+QUIC termination, including a local close with `NoError`. A connection-level
 HTTP/3 protocol error starts QUIC close with its code and reason, waking pending
-opens and accepts. Calls to `get`, `post` and `listen` return their stream or
-transport errors directly. Like dquic, custom transports should preserve the
-first close reason and return a future for the same termination on repeated calls.
+opens and accepts. Calls to `get`, `post` and `listen` return HTTP/3 errors.
+Custom transports should preserve the first close reason and return a future
+for the same termination on repeated calls.
 
 Stream-local failures stay with the request. The first local or peer GOAWAY
 invokes the callback once across all clones. Later peer GOAWAY frames can
@@ -77,7 +79,8 @@ with the same stream ID. The names `Request` and `Response` remain available
 as aliases for these handles.
 
 ```rust,no_run
-# async fn fetch(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
+# async fn fetch<T>(connection: &h3x::H3Connection<T>) -> h3x::Result<()>
+# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 let (mut request, mut response) = connection.get("/items?page=1").await?;
@@ -122,7 +125,8 @@ header waiter can be pending per message.
   accesses the body window.
 
 ```rust,no_run
-# async fn serve(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> h3x::Result<()> {
+# async fn serve<T>(connection: &h3x::H3Connection<T>) -> h3x::Result<()>
+# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
 use h3x::{H3ErrorCode, StopSending};
 use tokio::io::AsyncWriteExt;
 
@@ -164,7 +168,7 @@ initiate requests. Receiving GOAWAY stops new local requests and rejects active
 ones at or above the peer's boundary.
 Call `connection.close(code, reason)` to start closing QUIC. Await the returned
 future to observe the terminal transport error.
-The accept loop closes both stream tables with the first error reported by QUIC.
+The accept loop closes both stream tables with the error reported by the transport.
 A GOAWAY can still enter the queue before the loop observes termination.
 
 ## Standard HTTP message adapters
@@ -174,7 +178,8 @@ The `polyfill` module defines `ReadRequest`, `ReadResponse`, `WriteRequest` and
 traits and the boxed `Body` are also available at the crate root.
 
 ```rust,no_run
-# async fn upload(connection: &h3x::H3Connection<qtransport::ArcConnection>) -> Result<(), h3x::BoxError> {
+# async fn upload<T>(connection: &h3x::H3Connection<T>) -> Result<(), h3x::BoxError>
+# where T: h3x::Transport<StreamReader: dmaterial::GetStreamId, StreamWriter: dmaterial::GetStreamId> + Clone {
 use bytes::Bytes;
 use h3x::polyfill::{ReadResponse, WriteRequest};
 use http_body_util::{BodyExt, Full};
@@ -213,8 +218,8 @@ response and reject 101 (Switching Protocols).
 descriptive `reason`. Use `error.code` for protocol decisions and `error.reason`
 for diagnostics. Its `Stream` and `Connection` variants specify whether handling
 the error aborts one request or the entire HTTP/3 connection. Error construction
-requires this scope to be selected explicitly. Outgoing Body failures retain their original error through `Error::source`;
-protocol failures keep their descriptive `reason`. Streams retain raw I/O errors until a protocol
+requires this scope to be selected explicitly. Outgoing Body failures include the producer's message in `reason`.
+The original error object is released after classification. Streams retain raw I/O errors until a protocol
 boundary classifies them. Wrapping an `H3Error` in `io::Error` preserves its scope,
 protocol code, and reason.
 
@@ -226,8 +231,16 @@ assert_eq!(error.code, H3ErrorCode::MessageError);
 assert_eq!(H3Error::from(std::io::Error::from(error.clone())), error);
 ```
 
-h3x maps QUIC errors from open, accept and stream I/O. It preserves application
-close reasons and treats a request stream reset as a stream failure.
+Awaiting `close` returns `T::Error` unchanged. When opening or accepting a stream
+fails, h3x calls `try_get_app_error()` on the transport error. For local and peer
+application closes, it preserves the reason and maps known codes to `H3ErrorCode`.
+Unknown codes map to `InternalError`. If the transport reports no application
+code, h3x uses `InternalError` with the transport error's display text.
+Request stream I/O uses `io::ErrorKind::ConnectionAborted` for connection loss.
+To preserve application closes during I/O, supply `T::Error` as the inner
+I/O error or as the inner error's `source()`.
+A reset on a request stream affects only that stream. Opaque I/O failures
+have no HTTP/3 code and use `InternalError`.
 Construct failures with `code.stream(reason)` or
 `code.connection(reason)`, supplying both the context and scope at the point of failure.
 

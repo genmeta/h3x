@@ -1,3 +1,6 @@
+#[path = "fixtures/close.rs"]
+mod close;
+
 use std::{
     pin::Pin,
     sync::{
@@ -7,10 +10,10 @@ use std::{
     task::{Context, Poll},
 };
 
+use close::Close;
+use dmaterial::{CancelStream, Dir, GetStreamId, StopSending, StreamId, VarInt};
 use futures::task::AtomicWaker;
 use h3x::{H3Connection, H3Error, H3ErrorCode, Role, Settings, Transport};
-use qbase::{error::AppError, sid::Dir};
-use qtransport::{CancelStream, GetStreamId, StopSending, StreamId, VarInt};
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex},
     sync::{Mutex, mpsc},
@@ -128,11 +131,12 @@ impl CancelStream for Stream {
     }
 }
 
-fn closed(reason: &'static str) -> qtransport::Error {
-    AppError::new(H3ErrorCode::InternalError.into(), reason).into()
+fn closed(reason: &'static str) -> Close {
+    Close::new(H3ErrorCode::InternalError.into(), reason)
 }
 
 impl Transport for Connection {
+    type Error = Close;
     type StreamReader = Stream;
     type StreamWriter = Stream;
 
@@ -140,18 +144,18 @@ impl Transport for Connection {
         self.0.role
     }
 
-    async fn open_bi(&self) -> Result<Option<BiStream>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<BiStream>, Self::Error> {
         let id = StreamId::new(self.role(), Dir::Bi, self.0.next_bi.fetch_add(1, Ordering::Relaxed));
         let (local, peer) = bi_stream(id);
         self.0.outgoing_bi.send((id, peer)).map_err(|_| closed("peer stopped accepting bidirectional streams"))?;
         Ok(Some((id, local)))
     }
 
-    async fn accept_bi(&self) -> Result<BiStream, qtransport::Error> {
+    async fn accept_bi(&self) -> Result<BiStream, Self::Error> {
         self.0.incoming_bi.lock().await.recv().await.ok_or_else(|| closed("peer closed the bidirectional stream queue"))
     }
 
-    async fn open_uni(&self) -> Result<Option<UniStream>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<UniStream>, Self::Error> {
         let id = StreamId::new(self.role(), Dir::Uni, self.0.next_uni.fetch_add(1, Ordering::Relaxed));
         let (writer, reader) = duplex(STREAM_CAPACITY);
         let direction = Arc::new(DirectionFailure::default());
@@ -162,7 +166,7 @@ impl Transport for Connection {
         Ok(Some((id, Stream::writer(id, writer, direction))))
     }
 
-    async fn accept_uni(&self) -> Result<UniStream, qtransport::Error> {
+    async fn accept_uni(&self) -> Result<UniStream, Self::Error> {
         self.0
             .incoming_uni
             .lock()
@@ -172,8 +176,8 @@ impl Transport for Connection {
             .ok_or_else(|| closed("peer closed the unidirectional stream queue"))
     }
 
-    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
-        std::future::ready(AppError::new(code, reason.to_owned()).into())
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Self::Error> + Send + 'static {
+        std::future::ready(Close::new(code, reason))
     }
 }
 

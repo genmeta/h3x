@@ -5,6 +5,7 @@ use std::{
 
 use std::{fmt, net::SocketAddr, sync::Arc};
 use dquic::{Dock, NameService, RootCerts, CertificateDer, Endpoint, PrivateKeyDer, Scope};
+use dquic::dmaterial::MaybeAppError;
 use dquic::qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use qtls::PemObject;
 use futures_util::{StreamExt, stream};
@@ -56,7 +57,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
                 include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").as_slice(), Scope::Loopback | Scope::Internal | Scope::External),
         ] {
             let identity = Endpoint::new(name, CertificateDer::pem_slice_iter(chain).collect::<Result<Vec<_>, _>>()?,
-                PrivateKeyDer::from_pem_slice(key)?, ocsp.to_vec())?;
+                qtls::load_private_key(PrivateKeyDer::from_pem_slice(key)?)?, ocsp.to_vec());
             let mut endpoint = QuicEndpoint::from(identity);
             configure(&mut endpoint, Role::Server)?;
             endpoint.listen(scopes, move |accepted| {
@@ -97,7 +98,12 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let extra = http3_connection(extra, remote.name())?;
         let busy = request(&extra, Method::GET, "/", b"").await.unwrap_err();
         let busy = busy.downcast::<h3x::H3Error>().unwrap();
-        assert_eq!(busy.code, H3ErrorCode::ExcessiveLoad);
+        assert_eq!(*busy, H3ErrorCode::ExcessiveLoad.connection("HTTP/3 server busy"));
+        // The server rejected this connection before starting HTTP/3.
+        let closed = extra.close(H3ErrorCode::NoError.into(), "test complete").await;
+        let (code, reason) = closed.try_get_app_error().expect("expected the server's application close");
+        assert_eq!(code.inner(), busy.code.as_u64());
+        assert_eq!(reason, busy.reason);
         let leaving = clients.pop().unwrap();
         leaving.close(H3ErrorCode::NoError.into(), "test complete").await;
         let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;

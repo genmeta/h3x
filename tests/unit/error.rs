@@ -19,3 +19,12 @@ fn conversions_preserve_protocol_errors_and_cover_every_registered_code() {
     assert_eq!(H3ErrorCode::try_from(42), Err(42));
     assert_eq!(H3ErrorCode::NoError.to_string(), "NoError (0x100)");
 }
+
+#[test]
+fn termination_preserves_the_reason_without_retaining_the_transport_error() {
+    use std::error::Error;
+
+    let transport = H3Error::from(&io::Error::other("idle timeout"));
+    assert_eq!(transport, H3ErrorCode::InternalError.connection("idle timeout"));
+    assert!(transport.source().is_none());
+}

@@ -61,7 +61,7 @@ fn publication_uses_the_certificate_device_sequences() -> Result<(), Error> {
             include_bytes!("../../keychain/walle.lamp/ssl/privkey.pem").as_slice(), include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").as_slice()),
     ] {
         let identity = Endpoint::new(name, CertificateDer::pem_slice_iter(chain).collect::<Result<Vec<_>, _>>()?,
-            PrivateKeyDer::from_pem_slice(key)?, ocsp.to_vec())?;
+            qtls::load_private_key(PrivateKeyDer::from_pem_slice(key)?)?, ocsp.to_vec());
         identities.push((identity, Scope::Loopback | Scope::Internal | Scope::External));
     }
     let mdns = Mdns::new(&identities)?;

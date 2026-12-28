@@ -9,13 +9,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(crate) use io::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
-use qbase::{
+use dmaterial::{
+    dir::Dir,
     role::{Client, Server},
-    sid::{Dir, StreamId},
+    stream::{CancelStream, StopSending, StreamId},
     varint::VarInt,
 };
-use qtransport::{CancelStream, StopSending};
+pub(crate) use io::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 pub(crate) use reader::ArcH3ReadStream;
 pub(crate) use writer::ArcH3WriteStream;
 
@@ -91,7 +91,7 @@ impl<T: Transport> ArcH3Streams<T, Client> {
     where
         T: Clone,
     {
-        let transport = {
+        let conn = {
             let state = self.0.lock().unwrap();
             let streams = state.as_ref().map_err(Clone::clone)?;
             if let Some(boundary) = streams.goaway {
@@ -100,11 +100,12 @@ impl<T: Transport> ArcH3Streams<T, Client> {
             streams.quic_conn.clone()
         };
 
-        let (id, (mut reader, mut writer)) = transport
+        let (id, (mut reader, mut writer)) = conn
             .open_bi()
-            .await?
+            .await
+            .map_err(|error| H3Error::from(&error))?
             .ok_or_else(|| H3ErrorCode::StreamCreationError.connection("bidirectional stream IDs exhausted"))?;
-        if id.role() != transport.role() || id.dir() != Dir::Bi {
+        if id.role() != conn.role() || id.dir() != Dir::Bi {
             return Err(H3ErrorCode::InternalError.connection("expected a local bidirectional stream"));
         }
         let boundary = {
@@ -158,12 +159,12 @@ impl<T: Transport> ArcH3Streams<T, Server> {
         T: Clone,
     {
         loop {
-            let transport = {
+            let conn = {
                 let state = self.0.lock().unwrap();
                 state.as_ref().map_err(Clone::clone)?.quic_conn.clone()
             };
-            let (id, (mut reader, mut writer)) = transport.accept_bi().await?;
-            if id.role() != !transport.role() || id.dir() != Dir::Bi {
+            let (id, (mut reader, mut writer)) = conn.accept_bi().await.map_err(|error| H3Error::from(&error))?;
+            if id.role() != !conn.role() || id.dir() != Dir::Bi {
                 return Err(H3ErrorCode::InternalError.connection("expected a peer bidirectional stream"));
             }
 

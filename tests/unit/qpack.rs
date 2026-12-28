@@ -23,8 +23,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use qbase::{error::AppError, sid::Dir};
-use qtransport::{CancelStream, StopSending, StreamId, VarInt};
+use dmaterial::{CancelStream, Dir, StopSending, StreamId, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{
@@ -129,6 +128,7 @@ impl TestTransport {
 }
 
 impl crate::Transport for TestTransport {
+    type Error = io::Error;
     type StreamReader = TestIo;
     type StreamWriter = TestIo;
 
@@ -136,29 +136,29 @@ impl crate::Transport for TestTransport {
         crate::Role::Client
     }
 
-    async fn open_bi(&self) -> Result<Option<(StreamId, (TestIo, TestIo))>, qtransport::Error> {
+    async fn open_bi(&self) -> Result<Option<(StreamId, (TestIo, TestIo))>, Self::Error> {
         Ok(None)
     }
 
-    async fn accept_bi(&self) -> Result<(StreamId, (TestIo, TestIo)), qtransport::Error> {
-        Err(AppError::new(H3ErrorCode::InternalError.into(), "unused").into())
+    async fn accept_bi(&self) -> Result<(StreamId, (TestIo, TestIo)), Self::Error> {
+        Err(io::Error::other("unused"))
     }
 
-    async fn open_uni(&self) -> Result<Option<(StreamId, TestIo)>, qtransport::Error> {
+    async fn open_uni(&self) -> Result<Option<(StreamId, TestIo)>, Self::Error> {
         match self.mode {
             0 => Ok(None),
             1 => Ok(Some((StreamId::new(self.role(), Dir::Uni, 0), TestIo))),
-            _ => Err(AppError::new(H3ErrorCode::InternalError.into(), "open failed").into()),
+            _ => Err(io::Error::other("open failed")),
         }
     }
 
-    async fn accept_uni(&self) -> Result<(StreamId, TestIo), qtransport::Error> {
-        Err(AppError::new(H3ErrorCode::InternalError.into(), "unused").into())
+    async fn accept_uni(&self) -> Result<(StreamId, TestIo), Self::Error> {
+        Err(io::Error::other("unused"))
     }
 
-    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = qtransport::Error> + Send + 'static {
+    fn close(&self, _: VarInt, reason: &str) -> impl Future<Output = Self::Error> + Send + 'static {
         self.closes.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(AppError::new(code, reason.to_owned()).into())
+        std::future::ready(io::Error::other(reason.to_owned()))
     }
 }
 

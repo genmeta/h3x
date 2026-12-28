@@ -33,15 +33,15 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
     let origin = Endpoint::new(
         "localhost",
         vec![CertificateDer::from(include_bytes!("../keychain/server.der").as_slice())],
-        PrivateKeyDer::try_from(include_bytes!("../keychain/server.key.der").as_slice())?,
+        qtls::load_private_key(PrivateKeyDer::try_from(include_bytes!("../keychain/server.key.der").as_slice())?)?,
         include_bytes!("../keychain/server.ocsp").to_vec(),
-    )?;
+    );
     let lamp = Endpoint::new(
         "walle.lamp.dhttp.net",
         CertificateDer::pem_slice_iter(include_bytes!("../keychain/walle.lamp/ssl/fullchain.crt")).collect::<Result<Vec<_>, _>>()?,
-        PrivateKeyDer::from_pem_slice(include_bytes!("../keychain/walle.lamp/ssl/privkey.pem"))?,
+        qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("../keychain/walle.lamp/ssl/privkey.pem"))?)?,
         include_bytes!("../keychain/walle.lamp/ssl/stapling.ocsp").to_vec(),
-    )?;
+    );
     let server = Dock::global().ephemeral_socket("127.0.0.1:0".parse()?)?;
     let authority = format!("localhost:{}", server.socket().address().port());
     let _client = Dock::global().use_socket("127.0.0.1:0".parse()?)?;

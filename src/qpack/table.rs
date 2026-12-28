@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use bytes::Bytes;
-use qbase::varint::VARINT_MAX;
+use dmaterial::varint::VARINT_MAX;
 
 use super::{Field, codec::instruction::EncoderInstruction};
 use crate::{H3ErrorCode, Result};

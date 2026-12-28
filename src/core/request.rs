@@ -1,11 +1,11 @@
 use std::{marker::PhantomData, sync::Arc};
 
+use dmaterial::{GetStreamId, StreamId};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Uri,
     header::HOST,
     uri::{self, Authority, PathAndQuery, Scheme},
 };
-use qtransport::{GetStreamId, StreamId};
 
 use super::{
     Read, Write,

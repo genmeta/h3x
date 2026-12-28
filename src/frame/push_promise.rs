@@ -1,5 +1,5 @@
 use bytes::{BufMut, Bytes};
-use qbase::varint::{VarInt, WriteVarInt};
+use dmaterial::varint::{VarInt, WriteVarInt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{
