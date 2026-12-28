@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.11.0] - 2026-12-28
+
+### Breaking changes
+
+- Use `dbasis 1.0.0` for QUIC transport and stream types. h3x re-exports
+  `Transport`, `Role`, `StopSending` and `CancelStream` from dbasis. Applications
+  using the published dquic 0.12.0 should keep `h3x = "0.10"`.
+- Implement `dbasis::MaybeAppError` for `Transport::Error`. Awaiting
+  `H3Connection::close` returns this native error. Use `H3Error::from(&error)`
+  to convert it. h3x retains the code and reason without storing the original
+  error as a source.
+- Import `FutureResult` and `Cancelled` from the crate root. The `h3x::future`
+  module has been removed. Replace `set(result)` with `with_result(result)`
+  and `with(factory)` with `with_async(factory)`. Await or spawn the returned
+  future to run the factory.
+
+### Added
+
+- Register `H3Connection::on_header_responsed` before cloning the listener
+  connection to edit outgoing response headers before validation and encoding.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.10.0 | 0.11.0 |
+
 ## [0.10.0] - 2026-12-25
 
 ### Breaking changes
