@@ -106,6 +106,21 @@ macro_rules! impl_message {
         }
 
         impl<IO: Close> $handle<IO> {
+            /// Clone local metadata from the shared HTTP parts, without waiting for headers.
+            pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> crate::Result<Option<T>> {
+                ArcHead::map(&self.head, |parts| parts.extensions.get::<T>().cloned())
+            }
+
+            /// Insert local metadata, including on an already received message.
+            /// On requests, `Arc<str>` is reserved for the Extended CONNECT protocol.
+            pub fn insert_extension<T: Clone + Send + Sync + 'static>(&self, value: T) -> crate::Result<Option<T>> {
+                if stringify!($module) == "request" && std::any::TypeId::of::<T>() == std::any::TypeId::of::<Arc<str>>()
+                {
+                    return Err(H3ErrorCode::MessageError.stream("use set_protocol for :protocol"));
+                }
+                self.head.map_metadata(|parts| parts.extensions.insert(value))
+            }
+
             pub(crate) fn new(message: $module::$message<IO>) -> Self {
                 Self(Arc::new($message(message)))
             }

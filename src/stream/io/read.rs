@@ -146,7 +146,10 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadRequest for ArcH3ReadStream<T>
                 request.head.error(error.clone());
                 error
             })?;
-        request.head.map_inplace(|parts| *parts = head);
+        request.head.map_inplace(|parts| {
+            let previous = std::mem::replace(parts, head);
+            parts.extensions.extend(previous.extensions);
+        });
         request.head.submit();
         self.read_body(&qpack, &mut request.body, &request.trailers, length)
             .await
@@ -184,7 +187,10 @@ impl<T: Transport<StreamReader: GetStreamId>> ReadResponse for ArcH3ReadStream<T
             error
         })?;
         drop(request);
-        response.head.map_inplace(|parts| *parts = head);
+        response.head.map_inplace(|parts| {
+            let previous = std::mem::replace(parts, head);
+            parts.extensions.extend(previous.extensions);
+        });
         response.head.submit();
         self.read_body(&qpack, &mut response.body, &response.trailers, length)
             .await
