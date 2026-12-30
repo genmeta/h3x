@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.12.0] - 2026-12-30
+
+### Breaking changes
+
+- Upgrade to Rust 1.100.0 or newer and `dbasis = "2.0.*"`. Update custom
+  transports and stream implementations together with h3x. Remove local
+  Cargo patches pointing to the former dquic workspace member.
+- Pair h3x 0.12 with dquic 0.14. Applications using dquic 0.13 should
+  keep `h3x = "0.11"` and dbasis 1.1.
+
+### Added
+
+- Share local metadata across request and response handles with
+  `insert_extension` and `extension`. Values survive header replacement and
+  stay local to each peer. Requests reserve `Arc<str>` for Extended CONNECT.
+
+### Changed
+
+- Build the ESP-IDF example with dquic 0.14.0 and qtls 0.5.1 from crates.io.
+  The example now shares dbasis 2.0 with h3x without a local dquic checkout.
+
+### Fixed
+
+- Wait for SNTP synchronization before publishing DDNS records in the
+  ESP-IDF Wi-Fi example.
+
+### Release versions
+
+| Package | Previous published version | Prepared version |
+| --- | --- | --- |
+| `h3x` | 0.11.0 | 0.12.0 |
+
 ## [0.11.0] - 2026-12-28
 
 ### Breaking changes

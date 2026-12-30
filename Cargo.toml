@@ -1,8 +1,9 @@
 [package]
 name = "h3x"
 description = "HTTP/3 message, frame, and stream primitives"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
+rust-version = "1.100.0"
 readme = "README.md"
 repository = "https://github.com/genmeta/h3x"
 license = "Apache-2.0"
