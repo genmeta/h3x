@@ -63,7 +63,10 @@ where
     async fn write_request(self, request: http::Request<B>) -> Result<()> {
         let (mut head, source) = request.into_parts();
         head.version = http::Version::HTTP_3;
-        self.head_map_replace(|parts| *parts = head);
+        self.head_map_replace(|parts| {
+            let previous = std::mem::replace(parts, head);
+            parts.extensions.extend(previous.extensions);
+        });
         self.head.submit();
         let trailers = self.trailers.clone();
         let mut body = self.body().clone();
@@ -103,7 +106,10 @@ impl WriteResponse for ArcResponse<Write> {
     async fn write_response(self, response: http::Response<Body>, method: Method) -> Result<()> {
         let (mut head, source) = response.into_parts();
         head.version = http::Version::HTTP_3;
-        self.head.map_inplace(|parts| *parts = head);
+        self.head.map_inplace(|parts| {
+            let previous = std::mem::replace(parts, head);
+            parts.extensions.extend(previous.extensions);
+        });
         self.head.submit();
         let status = self.status()?;
         let trailers = self.trailers.clone();

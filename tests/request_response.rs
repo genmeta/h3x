@@ -18,6 +18,33 @@ async fn collect(body: Body) -> Bytes {
 }
 
 #[tokio::test]
+async fn local_extensions_survive_head_replacement_and_stay_off_the_wire() {
+    let (client, server) = connection_pair();
+    let (request, response) = client.post("/").await.unwrap();
+    request.insert_extension(1u32).unwrap();
+    response.insert_extension(2u32).unwrap();
+    let outgoing = request.clone();
+    let incoming = response.clone();
+    let mut message = http::Request::post("/data").body(full(b"hello")).unwrap();
+    message.extensions_mut().insert(99u32);
+    request.write_request(message).await.unwrap();
+    assert_eq!(outgoing.extension::<u32>().unwrap(), Some(1));
+    let (request, response) = support::incoming(&server).await;
+    assert_eq!(request.extension::<u32>().unwrap(), None);
+    request.insert_extension(3u32).unwrap();
+    let received = request.read_request().await.unwrap();
+    assert_eq!(received.extensions().get::<u32>(), Some(&3));
+    assert_eq!(collect(received.into_body()).await, "hello");
+    response.insert_extension(4u32).unwrap();
+    let reply = response.clone();
+    response.write_response(http::Response::new(full(b"ok")), Method::POST).await.unwrap();
+    assert_eq!(reply.extension::<u32>().unwrap(), Some(4));
+    let received = incoming.read_response(Method::POST).await.unwrap();
+    assert_eq!(received.extensions().get::<u32>(), Some(&2));
+    assert_eq!(collect(received.into_body()).await, "ok");
+}
+
+#[tokio::test]
 async fn content_length_request_and_response() {
     let (client, server) = connection_pair();
     let serving = tokio::spawn(async move {

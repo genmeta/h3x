@@ -118,6 +118,13 @@ impl<H> ArcHead<H> {
         Ok(f(&head.parts))
     }
 
+    // Local extension metadata remains writable after the HTTP fields are frozen.
+    pub(crate) fn map_metadata<T>(&self, f: impl FnOnce(&mut H) -> T) -> Result<T> {
+        let mut state = self.0.lock().unwrap();
+        let head = state.as_mut().map_err(|e| e.clone())?;
+        Ok(f(&mut head.parts))
+    }
+
     pub(crate) fn map_inplace(&self, f: impl FnOnce(&mut H)) {
         let mut state = self.0.lock().unwrap();
         let Ok(head) = &mut *state else { return };
