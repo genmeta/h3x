@@ -19,7 +19,7 @@ target = root / "target" / targets[chip] / "debug"
 if binary == "wifi":
     target = root / "target/wifi" / targets[chip] / "release"
 elf = target / binary
-builds = list((target / "build").glob("esp-idf-sys-*/out/build/flasher_args.json"))
+builds = list((target / "build").glob("esp-idf-sys*/**/out/build/flasher_args.json"))
 if not elf.is_file() or not builds:
     raise SystemExit(f"build the firmware with tools/build.py first, selecting {chip}")
 sdk_build = max(builds, key=lambda p: p.stat().st_mtime).parent

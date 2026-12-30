@@ -1,12 +1,11 @@
 #![cfg(not(target_os = "espidf"))]
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use dquic::{
-    ArcAddrBook, CertificateDer, Dock, Endpoint, NameService, PrivateKeyDer, QuicEndpoint, RootCerts, Scope, SystemDNS,
-    qdns::EndpointAddr,
+    ArcAddrBook, ArcQuicEndpoint, CertificateDer, Dock, Endpoint, PrivateKeyDer, RootCerts, Scope, dbasis::EndpointAddr,
 };
 use dquic_esp_idf::{Error, publish};
 use h3x::{H3Connection, ReadRequest, WriteResponse};
@@ -29,7 +28,6 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
     let mut roots = CertificateDer::pem_slice_iter(include_bytes!("../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?;
     roots.push(CertificateDer::from(include_bytes!("../keychain/ca.der").as_slice()));
     RootCerts::set(roots)?;
-    NameService::add(Arc::new(SystemDNS));
     let origin = Endpoint::new(
         "localhost",
         vec![CertificateDer::from(include_bytes!("../keychain/server.der").as_slice())],
@@ -46,7 +44,7 @@ async fn lamp_publishes_signed_external_endpoints() -> Result<(), Error> {
     let authority = format!("localhost:{}", server.socket().address().port());
     let _client = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
     let (tx, mut rx) = mpsc::channel(1);
-    QuicEndpoint::from(origin).listen(Scope::Loopback, move |accepted| { let _ = tx.try_send(accepted); })?;
+    ArcQuicEndpoint::from(origin).listen(Scope::Loopback, move |accepted| { let _ = tx.try_send(accepted); })?;
 
     let book = ArcAddrBook::global();
     let lan = "192.168.1.2:4433".parse()?;

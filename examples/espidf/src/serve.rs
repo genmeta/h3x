@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use dquic::{ArcConnection, ParameterId, QuicEndpoint, qbase::datagram::MAX_DATAGRAM_SIZE};
+use dquic::{ArcConnection, ArcQuicEndpoint, ParameterId, qbase::datagram::MAX_DATAGRAM_SIZE};
 use h3x::{ALPN, Body, H3ErrorCode, H3Connection, ReadRequest, Role, Settings, StopSending, WriteResponse};
 #[cfg(not(target_os = "espidf"))]
 use h3x::{ReadResponse, WriteRequest};
@@ -32,9 +32,9 @@ const HTTP3_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE_BODY_SIZE: usize = 16 * 1024;
 
 #[cfg(not(target_os = "espidf"))]
-pub fn client_endpoint() -> Result<QuicEndpoint, Error> {
-    let mut endpoint = QuicEndpoint::anonymous();
-    configure(&mut endpoint, Role::Client)?;
+pub fn client_endpoint() -> Result<ArcQuicEndpoint, Error> {
+    let endpoint = ArcQuicEndpoint::anonymous();
+    configure(&endpoint, Role::Client)?;
     Ok(endpoint)
 }
 
@@ -100,8 +100,8 @@ pub(crate) fn http3_connection(native: ArcConnection, authority: &str) -> h3x::R
     H3Connection::new(native, authority, Settings::new(MAX_FIELD_SECTION_SIZE.into(), 0u32.into(), 0u32.into()))
 }
 
-pub fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {
-    endpoint.set_alpn(vec![ALPN.to_vec()]);
+pub fn configure(endpoint: &ArcQuicEndpoint, role: Role) -> Result<(), Error> {
+    endpoint.set_alpn(vec![ALPN.to_vec()])?;
     for (id, value) in [
         (ParameterId::InitialMaxStreamsBidi, 2u32),
         (ParameterId::InitialMaxStreamsUni, 3),

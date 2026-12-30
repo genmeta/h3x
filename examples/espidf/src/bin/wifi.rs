@@ -7,7 +7,7 @@ use std::{
 };
 
 use dquic::{
-    CertificateDer, Dock, Endpoint, NameService, PrivateKeyDer, QuicEndpoint, RootCerts, Scope, SystemDNS,
+    ArcQuicEndpoint, CertificateDer, Dock, Endpoint, PrivateKeyDer, RootCerts, Scope, ddns::SystemDns,
     qprotocol::addr_book::Candidate,
 };
 use esp_idf_sys::network::{dquic_network_snapshot, dquic_network_start, dquic_network_state, dquic_network_interface};
@@ -102,8 +102,7 @@ fn bindings(state: &dquic_network_state) -> Vec<NetworkBinding> {
 
 async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     RootCerts::set(CertificateDer::pem_slice_iter(include_bytes!("../../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?)?;
-    let dns = Arc::new(SystemDNS);
-    NameService::add(dns.clone());
+    let dns = Arc::new(SystemDns);
     let init_identity = Endpoint::new(
         "init.device.dhttp.net",
         CertificateDer::pem_slice_iter(include_bytes!("../../keychain/init.device/ssl/fullchain.crt")).collect::<Result<Vec<_>, _>>()?,
@@ -116,8 +115,8 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("../../keychain/walle.lamp/ssl/privkey.pem"))?)?,
         include_bytes!("../../keychain/walle.lamp/ssl/stapling.ocsp").to_vec(),
     );
-    let mut init = QuicEndpoint::from(init_identity.clone());
-    serve::configure(&mut init, h3x::Role::Server)?;
+    let init = ArcQuicEndpoint::from(init_identity.clone());
+    serve::configure(&init, h3x::Role::Server)?;
     init.listen(Scope::Loopback | Scope::Internal, |accepted| {
         tokio::spawn(async move {
             if let Err(error) = serve::serve_connection(accepted, provisioning::respond).await {
@@ -125,8 +124,8 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
             }
         });
     })?;
-    let mut lamp = QuicEndpoint::from(lamp_identity.clone());
-    serve::configure(&mut lamp, h3x::Role::Server)?;
+    let lamp = ArcQuicEndpoint::from(lamp_identity.clone());
+    serve::configure(&lamp, h3x::Role::Server)?;
     lamp.listen(Scope::Loopback | Scope::Internal | Scope::External, |accepted| {
         tokio::spawn(async move {
             if let Err(error) = serve::serve_connection(accepted, |request| serve::lamp(request, set_lamp)).await {

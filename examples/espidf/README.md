@@ -57,10 +57,14 @@ IPv6 公网通信。
 
 ## 构建
 
-需要 Rust 1.88.0 的 `rust-src`、Python 3.11、`ldproxy`、CMake 3、Ninja
+需要 Rust 1.100.0 的 `rust-src`、Python 3.11、`ldproxy`、CMake 3、Ninja
 和 libclang。目录中的 `rust-toolchain.toml` 固定 Rust 版本，`Cargo.lock`
 固定 Rust 依赖。首次安装 SDK 应从非虚拟环境的 Python 启动，或使用已有
 ESP-IDF 环境。SDK 和工具放在 `.embuild/`；完整首次安装建议预留至少 6 GiB。
+
+锁文件保留 `libc 0.2.191` 和 `rustix 1.1.6`。`libc 0.2.192` 移除了
+ESP-IDF 的 `flock` 声明，导致 `esp-idf-sys 0.39.0` 的编译期检查失败。
+`rustix 1.1.7` 要求 `libc 0.2.192` 或更高版本。
 
 ```sh
 cargo install ldproxy --locked
@@ -83,9 +87,8 @@ SDK 配置分别存放在 `target/esp32c3/`、`target/esp32c6/`。
 `build.py` 自动启用 `firmware` 特性，使主机集成测试可以跳过三个固件目标。
 直接用 Cargo 构建固件时也需要启用该特性。
 `build.py` 先构建 SDK，再让 ring 使用其 GCC。它还生成含绝对分区表路径的
-本地 sdkconfig defaults。Rust 1.88 通过 `RUSTC_BOOTSTRAP=1` 使用 `build-std`；
-应用代码使用稳定 Rust。使用该版本可避开本机较新 nightly 已复现的 ESP-IDF
-`std`/libc 文件时间字段不兼容。
+本地 sdkconfig defaults。脚本通过 `RUSTC_BOOTSTRAP=1` 启用 Cargo 的
+`build-std`，应用代码使用稳定 Rust。
 
 `.cargo/config.toml` 对此目标启用 `espidf_time64`，并为 Espressif GCC 14
 补充与 `-mabi=ilp32` 一致的 `__ILP32__` 宏，供 ring 识别 CPU 字宽。
@@ -126,7 +129,7 @@ python3 tools/build.py echo
 GPIO6 输出高电平时点亮 LED，板载 RGB 灯不参与灯控。主频设为 240 MHz。
 S3 使用 Xtensa 架构，需要支持 Xtensa 的 Rust、rust-src、libclang 和
 `xtensa-esp-elf` GCC。可用 [espup](https://github.com/esp-rs/espup) 安装
-工具链并加载它生成的环境脚本。Intel Mac 可使用 Xtensa Rust 1.88.0.0。
+工具链并加载它生成的环境脚本。Xtensa 工具链需要支持 Rust 1.100.0 或更高版本。
 
 在 `examples/espidf` 中运行，`PORT` 为 COM 口对应的串口路径，
 `python` 使用 ESP-IDF 的 Python 环境。打开串口可能触发复位，看到
@@ -307,14 +310,14 @@ python -m esptool --chip esp32c6 --port PORT erase_region 0x9000 0x6000
   SoftAP 仍延迟 15 秒关闭，完成标志的保存不依赖这段延迟。
 - USB 供电的灯控示例使用 `WIFI_PS_NONE`，以提高 mDNS 多播接收的及时性。
   这会增加功耗；参见 [ESP-IDF Wi-Fi 省电说明](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32c6/api-guides/wifi.html)。
-- 启动即注册两个原生 `QuicEndpoint::listen` 监听器，HTTP/3 配网不等待外网或 SNTP。
+- 启动即注册两个原生 `ArcQuicEndpoint::listen` 监听器，HTTP/3 配网不等待外网或 SNTP。
   `init.device.dhttp.net` 使用 Loopback/Internal，`walle.lamp.dhttp.net` 使用 Loopback/Internal/External。
 - 根证书来自 `keychain/root-bundle.pem`；各域名加载对应目录中的 fullchain、私钥和 OCSP。
   TLS SNI 和 HTTP authority 保留 `.dhttp.net`。
 - ESP 自带的 mDNS 按网卡和地址族管理多播 socket，与远程上报共用 E=266 记录编码、主证书标记和设备序号。
   `init.device.dhttp.net` 映射为 `init.device._dhttp.local`，灯控同理。
   每个网络只发布该网卡上的实际 QUIC 地址，地址变化时撤回旧记录。
-- STA 连上 Wi-Fi 并获得地址后，两个任务分别用 SystemDNS 查询 `bootstrap.genmeta.net:20002`
+- STA 连上 Wi-Fi 并获得地址后，两个任务分别用 `SystemDns` 查询 `bootstrap.genmeta.net:20002`
   的 A 和 AAAA。每族独立将非空结果传给 `Dock::bootstrap4` 或 `Dock::bootstrap6` 后退出。
   空结果、错误或超时按 10 秒间隔重试。STA 地址变化时取消旧任务并清除旧引导地址。
   此处是 dquic 的 STUN 服务，不是通用 RFC STUN。串口输出本地/公网映射和 NAT 类型。
@@ -351,10 +354,10 @@ python3 tools/test_network_state.py
 
 示例把 dquic 的 `ArcConnection` 直接传给 `H3Connection::new`，由 QUIC 连接提供本端角色。
 两个灯控路由使用标准 `http::Request` 和 `http::Response`。
-请将 `h3x` 和 `dquic` 检出到同一父目录，dquic 使用提交 `9bb331150`。
-crates.io 上的 dquic 0.12.0 尚未实现 `dbasis::Transport`。示例使用本地的
-`dquic` 和 `qtls`，并通过示例工作区的 `[patch.crates-io]` 让 h3x 0.11 和
-dquic 共享本地的 dbasis 1.0.0。
+示例使用本仓库的 h3x 0.11 和 crates.io 的 dquic 0.14.0、qtls 0.5.1，
+共同使用 dbasis 2.0.0。无需另外检出 dquic。
+灯控客户端通过 `NameServices::insert` 指定设备地址，保留原始域名进行 TLS 验证。
+当前示例未接入 DoH3。
 样例证书和生成脚本位于 `keychain/`。
 
 运行我们自己的 dquic+h3x 客户端（Mac Intel；其他主机替换原生 target）：

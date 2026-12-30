@@ -1,17 +1,14 @@
-use std::{fmt::{self, Write}, sync::Arc, time::{Duration, UNIX_EPOCH}};
+use std::{fmt::Write, sync::Arc, time::{Duration, UNIX_EPOCH}};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use dquic::{
-    ArcAddrBook, ArcConnection, Endpoint, QuicEndpoint, Scope,
-    qdns::{EndpointAddr, Publish, PublishFuture},
-};
+use dquic::{ArcAddrBook, ArcConnection, ArcQuicEndpoint, Endpoint, Scope, dbasis::EndpointAddr};
 use h3x::{H3ErrorCode, H3Connection, ReadResponse, StopSending, WriteRequest};
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
 use qtls::SignatureScheme;
 use ring::digest::{SHA256, digest};
-use tokio::{sync::watch, time::{sleep, timeout}};
+use tokio::time::{sleep, timeout};
 
 use crate::{Error, mdns, serve};
 
@@ -19,43 +16,19 @@ const RECORD_TTL: u32 = 30;
 const REFRESH: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(5);
 
-#[derive(Debug)]
-struct Addresses(watch::Sender<Vec<EndpointAddr>>);
-
-impl fmt::Display for Addresses {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("lamp DDNS") }
-}
-
-impl Publish for Addresses {
-    fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        // ArcAddrBook supplies sorted, unique endpoints. Ignore changes confined to the LAN.
-        let next: Vec<_> = endpoints.collect();
-        self.0.send_if_modified(|current| {
-            if *current == next { return false; }
-            *current = next;
-            true
-        });
-        Box::pin(std::future::ready(Ok(())))
-    }
+fn external(endpoints: &[EndpointAddr]) -> impl Iterator<Item = EndpointAddr> {
+    endpoints.iter().copied().filter(|addr| addr.scope() == Some(Scope::External))
 }
 
 /// Observe and renew the lamp's external addresses for the lifetime of this STA network.
 pub async fn maintain(lamp: Arc<Endpoint>, authority: String) {
-    let (tx, rx) = watch::channel(Vec::new());
-    let book = ArcAddrBook::global().clone();
-    tokio::select! {
-        _ = book.change_then_publish_with_scope(Arc::new(Addresses(tx)), Scope::External.into()) => {}
-        _ = renew(lamp, &authority, rx) => {}
-    }
-}
-
-async fn renew(lamp: Arc<Endpoint>, authority: &str, mut addresses: watch::Receiver<Vec<EndpointAddr>>) {
+    let mut addresses = ArcAddrBook::global().watch_endpoints();
     let sequence = match mdns::primary_sequence(&lamp) {
         Ok(sequence) => sequence,
         Err(error) => { eprintln!("DDNS: invalid lamp identity: {error}"); return; }
     };
     loop {
-        let current = addresses.borrow_and_update().clone();
+        let current: Vec<_> = external(&addresses.borrow_and_update()).collect();
         if current.is_empty() {
             if addresses.changed().await.is_err() { return; }
             continue;
@@ -63,8 +36,8 @@ async fn renew(lamp: Arc<Endpoint>, authority: &str, mut addresses: watch::Recei
         #[cfg(target_os = "espidf")]
         crate::report_heap("DDNS starting");
         let send = async {
-            let request = signed_request(&lamp, sequence, authority, &current)?;
-            Session::connect(lamp.clone(), authority).await?.send(request).await
+            let request = signed_request(&lamp, sequence, &authority, &current)?;
+            Session::connect(lamp.clone(), &authority).await?.send(request).await
         };
         let delay = match timeout(Duration::from_secs(10), send).await {
             Ok(Ok(lease)) => {
@@ -79,7 +52,8 @@ async fn renew(lamp: Arc<Endpoint>, authority: &str, mut addresses: watch::Recei
         #[cfg(target_os = "espidf")]
         crate::report_heap("DDNS finished");
         tokio::select! {
-            changed = addresses.changed() => if changed.is_err() { return; },
+            // Ignore changes confined to the LAN until the next renewal.
+            changed = addresses.wait_for(|next| external(next).ne(current.iter().copied())) => if changed.is_err() { return; },
             _ = sleep(delay) => {}
         }
     }
@@ -121,8 +95,8 @@ struct Session(H3Connection<ArcConnection>);
 
 impl Session {
     async fn connect(lamp: Arc<Endpoint>, authority: &str) -> Result<Self, Error> {
-        let mut endpoint = QuicEndpoint::from(lamp);
-        serve::configure(&mut endpoint, h3x::Role::Client)?;
+        let endpoint = ArcQuicEndpoint::from(lamp);
+        serve::configure(&endpoint, h3x::Role::Client)?;
         let (_, _, native) = endpoint.connect(authority.to_owned()).await?;
         if native.alpn() != h3x::ALPN {
             drop(native.close(H3ErrorCode::GeneralProtocolError.into(), "DDNS requires h3"));

@@ -15,7 +15,7 @@ if binary not in ("dependencies", "echo"):
     raise SystemExit("usage: python tools/qemu.py [dependencies|echo]")
 tools = root / ".embuild/espressif"
 sdk = tools / "esp-idf/v5.4.2"
-builds = list((root / "target/riscv32imc-esp-espidf/debug/build").glob("esp-idf-sys-*/out/build/flasher_args.json"))
+builds = list((root / "target/riscv32imc-esp-espidf/debug/build").glob("esp-idf-sys*/**/out/build/flasher_args.json"))
 if not builds:
     raise SystemExit("build the firmware first")
 sdk_build = max(builds, key=lambda p: p.stat().st_mtime).parent

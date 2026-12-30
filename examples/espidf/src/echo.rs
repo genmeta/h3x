@@ -1,6 +1,6 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
-use dquic::{CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope, SystemDNS};
+use dquic::{ArcQuicEndpoint, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, Role, RootCerts, Scope};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -22,11 +22,10 @@ pub async fn run() -> Result<(), Error> {
     let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
     let client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
     let server_addr = server_socket.socket().address();
-    NameService::add(Arc::new(SystemDNS));
-    let mut server = QuicEndpoint::from(identity);
-    let mut client = QuicEndpoint::anonymous();
-    configure(&mut server, Role::Server)?;
-    configure(&mut client, Role::Client)?;
+    let server = ArcQuicEndpoint::from(identity);
+    let client = ArcQuicEndpoint::anonymous();
+    configure(&server, Role::Server)?;
+    configure(&client, Role::Client)?;
     let (accepted, mut incoming) = mpsc::channel(1);
     server.listen(Scope::Loopback, move |connection| {
         let _ = accepted.try_send(connection);
@@ -67,11 +66,11 @@ pub async fn run() -> Result<(), Error> {
         Ok::<(), Error>(())
     })
     .await?;
-    dquic::qconnection::ServerRegistry::global().remove("localhost");
+    server.dismiss();
     result
 }
 
-fn configure(endpoint: &mut QuicEndpoint, role: Role) -> Result<(), Error> {
+fn configure(endpoint: &ArcQuicEndpoint, role: Role) -> Result<(), Error> {
     for (id, value) in [
         (ParameterId::InitialMaxStreamsBidi, 2u32),
         (ParameterId::InitialMaxStreamsUni, 0),

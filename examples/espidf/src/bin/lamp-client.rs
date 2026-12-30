@@ -1,42 +1,17 @@
 // Native dquic + h3x client for the ESP32 lamp endpoints.
 use std::{
-    fmt,
     net::{SocketAddr, UdpSocket},
-    sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
 
-use dquic::{
-    CertificateDer, Dock, NameService, RootCerts,
-    qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source},
-};
-use futures_util::{FutureExt, StreamExt, stream};
+use dquic::{CertificateDer, Dock, NameServices, RootCerts, dbasis::EndpointAddr};
 use tokio::time::timeout;
 use qtls::PemObject;
 use http::Method;
 
 type Error = dquic_esp_idf::Error;
-
-#[derive(Debug)]
-struct LampTarget(SocketAddr);
-
-impl fmt::Display for LampTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("explicit lamp target")
-    }
-}
-
-impl Resolve for LampTarget {
-    fn lookup<'a>(&'a self, _: &'a str, _: &'a str, _: Option<Family>) -> ResolveFuture<'a> {
-        async move { Ok(stream::iter([(Source::System, EndpointAddr::direct(self.0))]).boxed()) }.boxed()
-    }
-}
-
-impl Publish for LampTarget {
-    fn publish<'a>(&'a self, _: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        async { Ok(()) }.boxed()
-    }
-}
 
 #[cfg(target_os = "macos")]
 fn interface_index(local: SocketAddr) -> Result<u32, Error> {
@@ -77,7 +52,6 @@ async fn main() -> Result<(), Error> {
     local.set_port(0);
     drop(route);
     RootCerts::set(CertificateDer::pem_slice_iter(include_bytes!("../../keychain/root-bundle.pem")).collect::<Result<Vec<_>, _>>()?)?;
-    NameService::add(Arc::new(LampTarget(target)));
     #[cfg(target_os = "macos")]
     {
         let index = interface_index(local)?;
@@ -85,6 +59,7 @@ async fn main() -> Result<(), Error> {
     }
     let socket = Dock::global().use_socket(local)?;
     let name = if matches!(args[1].as_str(), "on" | "off" | "lamp-page") { "walle.lamp.dhttp.net" } else { "init.device.dhttp.net" };
+    NameServices::global()?.insert(name, std::iter::once(EndpointAddr::direct(target)));
     let path = match args[1].as_str() { "on" => "/lamp/on", "off" => "/lamp/off", "page" | "lamp-page" => "/", "scan" => "/scan", "status" => "/status", _ => "/configure" };
     let method = if matches!(args[1].as_str(), "on" | "off" | "configure") { Method::POST } else { Method::GET };
     let mut body = Vec::new();
@@ -97,9 +72,9 @@ async fn main() -> Result<(), Error> {
     let started = Instant::now();
     let mut phase = "QUIC handshake";
     let result = timeout(Duration::from_secs(20), async {
-        let mut endpoint = dquic_esp_idf::serve::client_endpoint()?;
+        let endpoint = dquic_esp_idf::serve::client_endpoint()?;
         endpoint.set_keylog(std::env::var_os("SSLKEYLOGFILE").is_some());
-        let connection = endpoint.connect(format!("{name}:{}", target.port())).await?;
+        let connection = endpoint.connect(name.to_owned()).await?;
         eprintln!("QUIC handshake complete in {:?}", started.elapsed());
         phase = "HTTP/3 request, response and connection shutdown";
         dquic_esp_idf::serve::fetch(connection, method, path, &body).await
