@@ -3,32 +3,13 @@ use std::{
     time::Duration,
 };
 
-use std::{fmt, net::SocketAddr, sync::Arc};
-use dquic::{Dock, NameService, RootCerts, CertificateDer, Endpoint, PrivateKeyDer, Scope};
-use dbasis::MaybeAppError;
-use dquic::qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
+use dquic::{Dock, NameServices, RootCerts, CertificateDer, Endpoint, PrivateKeyDer, QuicEndpointRegistry, Scope};
+use dbasis::{EndpointAddr, MaybeAppError};
 use qtls::PemObject;
-use futures_util::{StreamExt, stream};
 use futures_util::FutureExt;
 use tokio::time::timeout;
 
 use super::*;
-
-#[derive(Debug)]
-struct Targets(SocketAddr);
-impl fmt::Display for Targets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("test mDNS targets") }
-}
-impl Resolve for Targets {
-    fn lookup<'a>(&'a self, _: &'a str, _: &'a str, _: Option<Family>) -> ResolveFuture<'a> {
-        async move { Ok(stream::iter([(Source::Mdns { nic_ip: self.0.ip() }, EndpointAddr::direct(self.0))]).boxed()) }.boxed()
-    }
-}
-impl Publish for Targets {
-    fn publish<'a>(&'a self, _: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        async { Ok(()) }.boxed()
-    }
-}
 
 static LAMP: AtomicBool = AtomicBool::new(false);
 static WRITES: AtomicUsize = AtomicUsize::new(0);
@@ -47,7 +28,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
         let _client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
         let bound = server_socket.socket().address();
-        NameService::add(Arc::new(Targets(bound)));
+        let names = NameServices::global()?;
         for (name, chain, key, ocsp, scopes) in [
             ("init.device.dhttp.net", include_bytes!("../../keychain/init.device/ssl/fullchain.crt").as_slice(),
                 include_bytes!("../../keychain/init.device/ssl/privkey.pem").as_slice(),
@@ -58,8 +39,9 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         ] {
             let identity = Endpoint::new(name, CertificateDer::pem_slice_iter(chain).collect::<Result<Vec<_>, _>>()?,
                 qtls::load_private_key(PrivateKeyDer::from_pem_slice(key)?)?, ocsp.to_vec());
-            let mut endpoint = QuicEndpoint::from(identity);
-            configure(&mut endpoint, Role::Server)?;
+            names.insert(name, std::iter::once(EndpointAddr::direct(bound)));
+            let endpoint = ArcQuicEndpoint::from(identity);
+            configure(&endpoint, Role::Server)?;
             endpoint.listen(scopes, move |accepted| {
                 tokio::spawn(async move {
                     if name == "init.device.dhttp.net" {
@@ -70,12 +52,11 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
                 });
             })?;
         }
-        let registry = dquic::qconnection::ServerRegistry::global();
-        assert!(!registry.get(Some("init.device.dhttp.net")).unwrap().scopes.contains(Scope::External));
-        assert!(registry.get(Some("walle.lamp.dhttp.net")).unwrap().scopes.contains(Scope::External));
-        let mut endpoint = QuicEndpoint::anonymous();
-        configure(&mut endpoint, Role::Client)?;
-        let (_, remote, native) = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+        let registry = QuicEndpointRegistry::global();
+        assert!(!registry.listener(Some("init.device.dhttp.net")).unwrap().scopes().unwrap().contains(Scope::External));
+        assert!(registry.listener(Some("walle.lamp.dhttp.net")).unwrap().scopes().unwrap().contains(Scope::External));
+        let endpoint = client_endpoint()?;
+        let (_, remote, native) = endpoint.connect("walle.lamp.dhttp.net".into()).await?;
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "walle.lamp.dhttp.net");
         let connection = http3_connection(native.clone(), remote.name())?;
@@ -89,12 +70,12 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         // Keep the first lamp connection open across other clients and both identities.
         let mut clients = Vec::new();
         for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net", "walle.lamp.dhttp.net"] {
-            let (_, _, other) = endpoint.connect(format!("{name}:{}", bound.port())).await?;
+            let (_, _, other) = endpoint.connect(name.into()).await?;
             let client = http3_connection(other, name)?;
             assert_eq!(request(&client, Method::GET, "/", b"").await?.0, StatusCode::OK);
             clients.push(client);
         }
-        let (_, remote, extra) = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let (_, remote, extra) = endpoint.connect("init.device.dhttp.net".into()).await?;
         let extra = http3_connection(extra, remote.name())?;
         let busy = request(&extra, Method::GET, "/", b"").await.unwrap_err();
         let busy = busy.downcast::<h3x::H3Error>().unwrap();
@@ -106,7 +87,7 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert_eq!(reason, busy.reason);
         let leaving = clients.pop().unwrap();
         leaving.close(H3ErrorCode::NoError.into(), "test complete").await;
-        let next = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let next = endpoint.connect("init.device.dhttp.net".into()).await?;
         assert_eq!(fetch(next, Method::GET, "/", b"").await?.0, StatusCode::OK);
 
         // The writer must enforce the field-section limit advertised by the lamp.
@@ -140,24 +121,24 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         native.close(0u32.into(), "test complete").await;
 
         for on in [true, false] {
-            let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+            let connected = endpoint.connect("walle.lamp.dhttp.net".into()).await?;
             let native = connected.2.clone();
             let (status, _) = control(connected, on).await?;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(LAMP.load(Ordering::SeqCst), on);
             assert!(native.close(0u32.into(), "test complete").now_or_never().is_some(), "control returned before QUIC termination");
         }
-        let connected = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let connected = endpoint.connect("init.device.dhttp.net".into()).await?;
         let (_, page) = fetch(connected, Method::GET, "/", b"").await?;
         let page = std::str::from_utf8(&page)?;
         assert!(page.contains("<select id=\"ssid\""));
         assert!(!page.contains("192.168.4.1"));
-        let connected = endpoint.connect(format!("init.device.dhttp.net:{}", bound.port())).await?;
+        let connected = endpoint.connect("init.device.dhttp.net".into()).await?;
         assert_eq!(fetch(connected, Method::POST, "/lamp/on", b"").await?.0, StatusCode::NOT_FOUND);
         assert!(!LAMP.load(Ordering::SeqCst));
-        let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+        let connected = endpoint.connect("walle.lamp.dhttp.net".into()).await?;
         assert_eq!(fetch(connected, Method::GET, "/configure", b"").await?.0, StatusCode::NOT_FOUND);
-        let connected = endpoint.connect(format!("walle.lamp.dhttp.net:{}", bound.port())).await?;
+        let connected = endpoint.connect("walle.lamp.dhttp.net".into()).await?;
         let (status, page) = fetch(connected, Method::GET, "/", b"").await?;
         assert_eq!(status, StatusCode::OK);
         let page = std::str::from_utf8(&page)?;
@@ -165,8 +146,10 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         assert!(page.contains("<h1>DHttp-E 灯控</h1>"));
         assert!(page.contains("/lamp/"));
         assert!(!LAMP.load(Ordering::SeqCst));
-        registry.remove("init.device.dhttp.net");
-        registry.remove("walle.lamp.dhttp.net");
+        for name in ["init.device.dhttp.net", "walle.lamp.dhttp.net"] {
+            registry.listener(Some(name)).unwrap().dismiss();
+            names.insert(name, std::iter::empty());
+        }
         Ok::<(), Error>(())
     })
     .await?

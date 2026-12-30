@@ -1,10 +1,9 @@
-use std::{fmt, sync::atomic::{AtomicUsize, Ordering}, time::Duration};
+use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering}, time::Duration};
 
 use dquic::{
-    qdns::{EndpointAddr, ResolveFuture, Source},
+    ddns::{AddrByIp, AddrResult, Endpoint, EndpointAddr, HostId},
     qprotocol::{ForwardProtocol, QuicProtocol, StunProtocol, topology::Topology},
 };
-use futures_util::{FutureExt, StreamExt, stream};
 use tokio::time::{Instant, timeout};
 
 use super::*;
@@ -16,30 +15,24 @@ struct Dns {
     stall_v4: bool,
 }
 
-impl fmt::Display for Dns {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("test DNS") }
-}
-
 impl Resolve for Dns {
-    fn lookup<'a>(&'a self, host: &'a str, port: &'a str, family: Option<Family>) -> ResolveFuture<'a> {
-        assert_eq!((host, port), ("bootstrap.genmeta.net", "20002"));
-        async move {
-            let answers = match family.unwrap() {
-                Family::V4 => {
-                    self.v4.fetch_add(1, Ordering::SeqCst);
-                    if self.stall_v4 { std::future::pending::<()>().await; }
-                    vec!["1.2.3.4:20002", "1.2.3.5:20002"]
-                }
-                Family::V6 => match self.v6.fetch_add(1, Ordering::SeqCst) {
-                    0 => vec![],
-                    1 => return Err(std::io::ErrorKind::NotFound.into()),
-                    _ => vec!["[2001:db8::1]:20002"],
-                },
-            };
-            Ok(stream::iter(answers.into_iter().map(|address|
-                (Source::System, EndpointAddr::direct(address.parse().unwrap()))
-            )).boxed())
-        }.boxed()
+    async fn resolve(&self, name: &str, family: Option<Family>, _: Option<Arc<Endpoint>>) -> io::Result<HashMap<HostId, AddrByIp>> {
+        assert_eq!(name, "bootstrap.genmeta.net:20002");
+        let answers = match family.unwrap() {
+            Family::V4 => {
+                self.v4.fetch_add(1, Ordering::SeqCst);
+                if self.stall_v4 { std::future::pending::<()>().await; }
+                vec!["1.2.3.4:20002", "1.2.3.5:20002"]
+            }
+            Family::V6 => match self.v6.fetch_add(1, Ordering::SeqCst) {
+                0 => return Ok(HashMap::new()),
+                1 => return Err(io::ErrorKind::NotFound.into()),
+                _ => vec!["[2001:db8::1]:20002"],
+            },
+        };
+        let addresses = answers.into_iter().map(|address| EndpointAddr::direct(address.parse().unwrap())).collect();
+        let result = AddrResult { addresses, expire_at: None };
+        Ok(HashMap::from([(HostId::new(true, 0u8.into()), AddrByIp::from([(None, result)]))]))
     }
 }
 

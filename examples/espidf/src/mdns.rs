@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6}, sync::Arc};
 
 use bytes::BufMut;
-use dquic::{Endpoint, qbase::{net::route::Scopes, varint::{VarInt, WriteVarInt}}, qdns::EndpointAddr};
+use dquic::{Endpoint, Scopes, dbasis::{EndpointAddr, varint::{VarInt, WriteVarInt}}};
 use socket2::{Domain, Socket, Type};
 use tokio::{net::UdpSocket, task::JoinHandle};
 use x509_cert::{Certificate, der::Decode, ext::pkix::SubjectKeyIdentifier};

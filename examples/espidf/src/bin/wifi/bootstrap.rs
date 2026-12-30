@@ -1,13 +1,12 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use dquic::{Dock, qdns::{Family, Resolve}};
-use futures_util::StreamExt;
+use dquic::{Dock, ddns::{Family, Resolve}};
 use tokio::{task::JoinSet, time::{Instant, sleep_until, timeout_at}};
 
-const STUN_HOST: &str = "bootstrap.genmeta.net";
+const STUN_HOST: &str = "bootstrap.genmeta.net:20002";
 const RETRY: Duration = Duration::from_secs(10);
 
-pub(super) fn start(tasks: &mut JoinSet<()>, dock: &Arc<Dock>, dns: Arc<dyn Resolve>) {
+pub(super) fn start(tasks: &mut JoinSet<()>, dock: &Arc<Dock>, dns: Arc<impl Resolve + 'static>) {
     for family in [Family::V4, Family::V6] {
         let dock = dock.clone();
         let dns = dns.clone();
@@ -25,11 +24,11 @@ pub(super) fn start(tasks: &mut JoinSet<()>, dock: &Arc<Dock>, dns: Arc<dyn Reso
     }
 }
 
-async fn bootstrap(dock: &Arc<Dock>, dns: &dyn Resolve, family: Family) -> io::Result<()> {
-    let mut records = dns.lookup(STUN_HOST, "20002", Some(family)).await?;
+async fn bootstrap(dock: &Arc<Dock>, dns: &impl Resolve, family: Family) -> io::Result<()> {
+    let records = dns.resolve(STUN_HOST, Some(family), None).await?;
     let mut ipv4 = Vec::new();
     let mut ipv6 = Vec::new();
-    while let Some((_, endpoint)) = records.next().await {
+    for endpoint in records.into_values().flat_map(|hosts| hosts.into_values()).flat_map(|result| result.addresses) {
         match (family, endpoint.addr()) {
             (Family::V4, SocketAddr::V4(addr)) => ipv4.push(addr),
             (Family::V6, SocketAddr::V6(addr)) => ipv6.push(addr),

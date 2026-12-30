@@ -10,7 +10,6 @@ keywords = ["async", "quic", "http3"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
 http = "1.5"
@@ -19,7 +18,7 @@ http-body-util = "0.1"
 async-stream = "0.3"
 httlib-huffman = "0.3"
 thiserror = "2"
-dbasis = "1.0.0"
+dbasis = "2.0.*"
 tokio = { version = "1", features = ["macros", "rt", "io-util", "sync", "time"] }
 tracing = "0.1"
 

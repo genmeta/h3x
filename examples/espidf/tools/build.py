@@ -16,7 +16,7 @@ if len(sys.argv) > 3 or binary not in ("dependencies", "echo", "wifi") or chip n
     raise SystemExit("usage: python3 tools/build.py [dependencies|echo|wifi] [esp32c3|esp32c6|esp32s3]")
 
 env = os.environ.copy()
-env["RUSTC_BOOTSTRAP"] = "1"  # Rust 1.88's build-std; application code is stable.
+env["RUSTC_BOOTSTRAP"] = "1"  # Cargo's build-std; application code is stable.
 env["MCU"] = chip
 env.setdefault("CARGO_BUILD_JOBS", "2")
 for variable in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH"):
