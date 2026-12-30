@@ -9,16 +9,16 @@
   <a href="https://crates.io/crates/h3x"><img src="https://img.shields.io/crates/v/h3x.svg" alt="crates.io" /></a>
   <a href="https://docs.rs/h3x/"><img src="https://docs.rs/h3x/badge.svg" alt="Documentation" /></a>
   <a href="https://github.com/genmeta/h3x/network/dependencies"><img src="https://img.shields.io/deps-rs/repo/github/genmeta/h3x" alt="Dependencies" /></a>
-  <a href="https://github.com/genmeta/h3x/blob/main/.github/workflows/rust.yml"><img src="https://img.shields.io/badge/MSRV-1.89.0-blue" alt="MSRV" /></a>
+  <a href="https://github.com/genmeta/h3x/blob/main/.github/workflows/rust.yml"><img src="https://img.shields.io/badge/MSRV-1.100.0-blue" alt="MSRV" /></a>
 </p>
 
 h3x is an HTTP/3 library for transports that implement `dbasis::Transport`. It provides familiar APIs for `Request` and `Response`. It is not recommended for direct use; use [dhttp](https://github.com/genmeta/dhttp) instead.
 
 ## Connection Lifecycle
 
-h3x 0.11 uses [dbasis 1.0.0](https://crates.io/crates/dbasis/1.0.0) from crates.io.
+h3x 0.12 requires Rust 1.100.0 and [dbasis 2.0](https://crates.io/crates/dbasis/2.0.0).
 Your QUIC transport must implement the same `dbasis::Transport` trait that h3x
-re-exports. If you use the published `dquic 0.12.0`, keep `h3x = "0.10"`.
+re-exports. Pair h3x 0.12 with dquic 0.14. For dquic 0.13, keep `h3x = "0.11"`.
 
 After negotiating ALPN `h3`, pass the established connection and the
 HTTPS authority to `H3Connection::new` inside a Tokio runtime. Include the
@@ -113,6 +113,11 @@ changes emit a warning and are ignored. Body I/O reports subsequent errors.
 Clone either handle to move it into a task or keep a way to cancel an operation.
 Clones share the same headers and body. Only one read, one write and one
 header waiter can be pending per message.
+
+Use `insert_extension(value)` and `extension::<T>()` to share local metadata
+across clones, even after headers are frozen. These values stay off the wire.
+When writing an HTTP message, values already on the handle take precedence
+over extensions of the same type. Requests reserve `Arc<str>` for Extended CONNECT.
 
 - Dropping the last writer before submitting headers cancels the stream with
   `RequestCancelled`. After submission, dropping the last writer signals EOF

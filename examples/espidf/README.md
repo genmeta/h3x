@@ -354,7 +354,7 @@ python3 tools/test_network_state.py
 
 示例把 dquic 的 `ArcConnection` 直接传给 `H3Connection::new`，由 QUIC 连接提供本端角色。
 两个灯控路由使用标准 `http::Request` 和 `http::Response`。
-示例使用本仓库的 h3x 0.11 和 crates.io 的 dquic 0.14.0、qtls 0.5.1，
+示例使用本仓库的 h3x 0.12 和 crates.io 的 dquic 0.14.0、qtls 0.5.1，
 共同使用 dbasis 2.0.0。无需另外检出 dquic。
 灯控客户端通过 `NameServices::insert` 指定设备地址，保留原始域名进行 TLS 验证。
 当前示例未接入 DoH3。
